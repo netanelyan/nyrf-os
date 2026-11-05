@@ -1,9 +1,11 @@
-/* nyrf OS kernel - the whole POC kernel.
+/* nyrf OS kernel - kernel_main, the order everything comes up in.
  *
- * It receives boot_info_t, draws one static test pattern straight into the
- * framebuffer and halts. No descriptor tables, no paging, no allocator, no
- * scheduler: those all live above a kernel that has already booted, which is
- * precisely what this POC is trying to prove is possible.
+ * It receives boot_info_t and brings up, in dependency order, features 2 and
+ * 3 of the research document: our own GDT, TSS and IDT; the physical memory
+ * manager; our own page tables with the kernel in the higher half; the heap;
+ * the ACPI MADT; the legacy PICs silenced and the Local APIC enabled. Each
+ * layer runs a self-test on every boot. Then it draws one static test pattern
+ * into the framebuffer and halts. No timer and no scheduler yet.
  *
  * The pattern is graded on purpose (section 3.4):
  *   - three vertical bars, one per colour channel, each a dark-to-bright ramp.
@@ -29,23 +31,30 @@
 #include <kernel/gdt.h>     /* next to the serial.h include */
 #include <kernel/idt.h>
 #include <kernel/pmm.h>
+#include <kernel/vmm.h>
+#include <kernel/heap.h>
+#include <kernel/acpi.h>
+#include <kernel/pic.h>
+#include <kernel/lapic.h>
+#include <kernel/cpu.h>
 
 /* Deliberate fault, to prove the exception path actually runs.
  *
  *   0   off - normal boot, draws the test pattern and halts
  *   1   divide by zero              -> #DE, vector 0,  no error code
  *   2   write to an unmapped address -> #PF, vector 14, error code and CR2
+ *   3   write into kernel .text      -> #PF, error 0x3: present, write
+ *   4   call into kernel .bss        -> #PF, error 0x11: present, fetch (NX)
+ *   5   read through a null pointer  -> #PF, error 0x0, CR2 = 0
  *
  * Not a vector number, because 0 is a real vector and would collide with
- * "off". The two cases are chosen to exercise both stub shapes - one pushes a
- * dummy error code, the other does not - which is the part most likely to be
- * wrong and the hardest to spot by reading.
- *
- * Case 2 is not the obvious null-pointer write, because that would probably
- * not fault: UEFI leaves paging on with low memory identity-mapped, page zero
- * included, so *(uint32_t *)0 = x quietly succeeds on most firmware and would
- * look like a handler that never ran. An address far above any real mapping is
- * unambiguous.
+ * "off". Cases 1 and 2 exercise both stub shapes - one pushes a dummy error
+ * code, the other does not - which is the part most likely to be wrong and the
+ * hardest to spot by reading. Cases 3 to 5 run after vmm_init() and prove the
+ * page tables enforce what they claim: read-only code, non-executable data,
+ * and no mapping at all at address 0. Case 5 could not work before our own
+ * page tables: the firmware identity-maps page 0, so a null read used to
+ * quietly succeed.
  *
  * Overridable from the build, so proving it does not mean editing the file:
  *   make run-fat KERNEL_CFLAGS_EXTRA=-DNYRF_TEST_FAULT=2
@@ -77,8 +86,17 @@ static inline uint32_t pack(uint32_t format, uint8_t r, uint8_t g, uint8_t b)
                : ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
 }
 
-/* Called from _start with bi already in RDI. Never returns. */
-void kernel_main(boot_info_t *bi)
+#if NYRF_TEST_FAULT == 4
+/* Will hold a ret instruction: perfectly valid code, on a page mapped
+ * read/write and non-executable. The byte is stored at runtime on purpose -
+ * an initialised array that is never written is one clang promotes to a
+ * constant and moves into .rodata, which would test the wrong page. */
+static uint8_t data_code[16];
+#endif
+
+/* Called from _start with the physical address of boot_info_t in RDI. Never
+ * returns. */
+void kernel_main(boot_info_t *bi_phys)
 {
     /* Re-initialised rather than inherited: the kernel cannot assume the
      * bootloader left the UART in any particular state, and serial_init is
@@ -101,8 +119,9 @@ void kernel_main(boot_info_t *bi)
      * reset. Immediately after the GDT because it depends on it twice - gates
      * name a code selector from it, and the TSS descriptor lives in it.
      *
-     * Interrupts stay masked. This installs handlers for the 32 CPU
-     * exceptions; hardware IRQs need the APIC and come later. */
+     * Interrupts stay masked. Every vector gets a gate; the exceptions dump
+     * and halt, and the rest are claimed below through
+     * idt_register_handler(). */
     idt_init();
 
 #if NYRF_TEST_FAULT == 1
@@ -131,12 +150,20 @@ void kernel_main(boot_info_t *bi)
      * exists at all: that the pointer in RDI really is our struct. Everything
      * after this line treats bi as authoritative, so a wrong pointer caught
      * here is a clean stop, while one caught later is a wild write into video
-     * memory - or into something that is not video memory. */
-    if (bi == NULL || bi->magic != NYRF_BOOTINFO_MAGIC) {
+     * memory - or into something that is not video memory.
+     *
+     * The bootloader passed a physical address. From here the kernel reaches
+     * physical memory only through the direct map, so the pointer is moved
+     * there first - the boot tables already provide it, and our own tables
+     * will keep it at the same address. */
+    if (bi_phys == NULL) {
+        serial_puts("[kern]  null BootInfo, refusing to draw\n");
+        cpu_halt_forever();
+    }
+    const boot_info_t *bi = phys_to_virt((uint64_t)(uintptr_t)bi_phys);
+    if (bi->magic != NYRF_BOOTINFO_MAGIC) {
         serial_puts("[kern]  bad BootInfo magic, refusing to draw\n");
-        for (;;) {
-            __asm__ __volatile__("hlt");
-        }
+        cpu_halt_forever();
     }
 
     /* Roadmap step 3: take ownership of RAM. After the magic check rather
@@ -150,6 +177,45 @@ void kernel_main(boot_info_t *bi)
     pmm_init(bi);
     pmm_self_test();
 
+    /* Roadmap step 4: our own page tables, built from PMM pages. After this
+     * there is no identity map: the kernel runs at 0xFFFFFFFF80xxxxxx with
+     * per-section permissions, and physical memory is reached through the
+     * direct map only. */
+    vmm_init(bi);
+    vmm_self_test();
+
+#if NYRF_TEST_FAULT == 3
+    serial_puts("[kern]  provoking a write into kernel .text\n");
+    *(volatile uint8_t *)(uintptr_t)&kernel_main = 0x90;
+#elif NYRF_TEST_FAULT == 4
+    serial_puts("[kern]  provoking an instruction fetch from kernel data\n");
+    *(volatile uint8_t *)data_code = 0xC3;
+    ((void (*)(void))(uintptr_t)data_code)();
+#elif NYRF_TEST_FAULT == 5
+    serial_puts("[kern]  provoking a null pointer read\n");
+    (void)*(volatile uint64_t *)0;
+#endif
+
+    /* Small allocations on top of the PMM. Nothing uses it yet; the scheduler
+     * will, for task structures and stacks. */
+    heap_self_test();
+
+    /* Feature 2, the interrupt controllers. After the VMM rather than with
+     * the descriptor tables, because both steps need it: the ACPI tables are
+     * read through the direct map, and the Local APIC's registers have to be
+     * mapped uncached. A missing MADT is survivable - the Local APIC's
+     * address comes from its MSR anyway - so it is reported, not fatal. */
+    acpi_init(bi->rsdp);
+
+    /* Only now can boot services memory be handed to the PMM: the CPU has
+     * stopped walking the firmware's page tables, and ACPI has been read in
+     * case the firmware kept anything of it there. */
+    pmm_reclaim_boot_memory(bi);
+
+    pic_disable();
+    lapic_init(acpi_madt.lapic_address);
+    lapic_self_test();
+
     serial_printf("[kern]  fb=%x %ux%u stride=%u\n",
                   bi->fb_base, (uint64_t)bi->width,
                   (uint64_t)bi->height, (uint64_t)bi->stride);
@@ -161,7 +227,7 @@ void kernel_main(boot_info_t *bi)
      * The rest are copied into locals out of the packed struct. Reading a
      * packed member is not free - the compiler cannot assume alignment - and
      * these are read in the innermost loop. */
-    volatile uint32_t *fb     = (volatile uint32_t *)(uintptr_t)bi->fb_base;
+    volatile uint32_t *fb     = (volatile uint32_t *)phys_to_virt(bi->fb_base);
     const uint32_t     fmt    = bi->pixel_format;
     const uint32_t     width  = bi->width;
     const uint32_t     height = bi->height;
@@ -228,10 +294,10 @@ void kernel_main(boot_info_t *bi)
     /* The string make check greps for. Ten runs have to reach this line. */
     serial_puts("[kern]  test pattern drawn, halting\n");
 
-    /* Halt forever. Interrupts are still masked from _start and there is no
-     * IDT, so there is nothing to wake up for - and nothing this kernel could
-     * usefully do next. The loop is around hlt because an NMI would resume
-     * execution past it. */
+    /* Halt forever. Interrupts are masked again after the APIC self-test and
+     * the timer is not running, so there is nothing to wake up for - and
+     * nothing this kernel could usefully do next until the scheduler exists.
+     * The loop is around hlt because an NMI would resume execution past it. */
     for (;;) {
         __asm__ __volatile__("hlt");
     }

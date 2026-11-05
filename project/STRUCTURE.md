@@ -33,20 +33,29 @@ project/
 │   ├── bootinfo.h                THE handoff contract (read this first)
 │   ├── uefi.h                    vendored UEFI types/protocols we touch
 │   └── kernel/                   kernel headers: serial.h (used by both
-│                                 halves), gdt.h, tss.h, idt.h, pmm.h
+│                                 halves), gdt.h, tss.h, idt.h, pic.h,
+│                                 lapic.h, acpi.h, pmm.h, vmm.h, heap.h,
+│                                 memmap.h, cpu.h, string.h
 ├── boot/                         the UEFI application — runs first
 │   ├── main.c                    efi_main, boot stages 0-5, the jump
 │   ├── elf.c                     ELF64 parse + PT_LOAD placement
 │   └── elf.h                     one function: elf_load_kernel()
 └── kernel/                       the ELF kernel — runs after the jump
-    ├── arch/x86_64/entry.asm     _start: stack setup, then call into C
+    ├── arch/x86_64/entry.asm     _start: boot page tables, jump to the higher
+    │                             half, stack setup, call into C
     ├── arch/x86_64/gdt.c, tss.c  our own GDT and TSS (IST1 for #DF)
-    ├── arch/x86_64/idt.c, isr.asm  exception stubs + register dump
-    ├── main.c                    kernel_main: tables, memory, test pattern, halt
+    ├── arch/x86_64/idt.c, isr.asm  256 stubs, handler registration, dump
+    ├── arch/x86_64/pic.c         8259s remapped to 32-47 and masked
+    ├── arch/x86_64/lapic.c       Local APIC enable, EOI, self-IPI test
+    ├── acpi/acpi.c               RSDP -> XSDT -> MADT
+    ├── main.c                    kernel_main: bring-up order, test pattern, halt
     ├── mm/pmm.c                  physical memory manager (bitmap, 4 KiB pages)
+    ├── mm/vmm.c                  our own 4-level page tables, direct map, W^X
+    ├── mm/heap.c                 kmalloc/kfree: size classes + mapped pages
     ├── lib/string.c              memset/memcpy the compiler may emit calls to
     ├── dev/serial.c              16550 UART driver (compiled into BOTH halves)
-    └── link.ld                   fixed load address 0x100000, section layout
+    └── link.ld                   loaded at 0x100000, linked at
+                                  0xFFFFFFFF80100000; section layout
 ```
 
 ## Read them in this order
@@ -143,9 +152,15 @@ Self-contained ELF64 reader; local `elf64_ehdr_t` / `elf64_phdr_t`, no
 
 ## `kernel/arch/x86_64/entry.asm` — `_start`
 
-34 lines. `cli` (no IDT yet), `cld` (System V wants DF clear), point RSP at its
-own 16 KiB `.bss` stack, zero RBP to terminate the frame chain, `call
-kernel_main` with RDI untouched. Hangs on `hlt` if C ever returns.
+`_start` runs at physical `0x100000` on the firmware's identity map, but the
+rest of the kernel is linked at `0xFFFFFFFF80100000`. So before anything else
+it builds throwaway boot page tables in `.boot.bss` (2 MiB pages over the
+first 4 GiB, visible three ways: identity, direct map at
+`0xFFFF800000000000`, and the kernel window at `0xFFFFFFFF80000000`), loads
+CR3, and jumps to the high half with an absolute `mov rax, …; jmp rax`. There
+it points RSP at its own 16 KiB `.bss` stack and calls `kernel_main` with RDI
+(the physical `boot_info_t*`) untouched. `vmm_init()` replaces these tables a
+few milliseconds later.
 
 Its own section `.text.entry` exists so `link.ld` can place it **first** —
 `_start` then sits at exactly `0x100000`, making "is RIP even in the kernel?" a
@@ -167,9 +182,16 @@ pattern, then halt. The pattern is chosen to fail visibly:
 A single filled rectangle would have caught neither. `pack()` handles both byte
 orders so the kernel never needs `uefi.h`.
 
-Since the POC it also loads its own GDT, TSS and IDT and brings up the
-physical memory manager before drawing. Still no paging of its own and no
-scheduler.
+Since the POC it brings up, in this order, before drawing: GDT/TSS/IDT,
+the PMM, the VMM (own page tables, switch to them), the heap, ACPI, boot
+memory reclaim, PIC masking, the Local APIC. Each runs a self-test on every
+boot. The framebuffer is now written through the direct map. Still no timer
+and no scheduler.
+
+`NYRF_TEST_FAULT=1..5` (via `KERNEL_CFLAGS_EXTRA`) provokes, in turn: #DE,
+#PF on an unmapped address, #PF writing into `.text`, #PF executing from
+`.bss` (NX), and #PF on a null read - the last three prove the page tables
+enforce what they claim.
 
 ## `kernel/mm/pmm.c` — physical memory manager
 
@@ -180,8 +202,9 @@ A bitmap, one bit per 4 KiB page, 1 = used, built from the UEFI memory map in
   PCI windows; the bitmap covers only up to the highest conventional /
   boot-services / loader-code page.
 - **Starts all-used, carves out free.** Only `EfiConventionalMemory` is marked
-  free. Boot-services memory is covered but stays reserved: it holds the page
-  tables the CPU is still using. Reclaiming it is part of the paging step.
+  free at first. Boot-services memory and the bootloader's code are covered
+  but stay reserved until `pmm_reclaim_boot_memory()`, which runs after the
+  kernel is on its own page tables and has read ACPI (about 44 MiB on QEMU).
 - **Always reserved:** the first MiB (so page 0 is never handed out, `0` can
   mean "out of memory", and an SMP trampoline has somewhere to go later), the
   kernel image (`__kernel_start`..`__kernel_end` from `link.ld`), and the
@@ -196,8 +219,68 @@ A bitmap, one bit per 4 KiB page, 1 = used, built from the UEFI memory map in
 - `pmm_self_test` runs on every boot (allocate 3, write/read a tag, free,
   check the count), so `make check` covers the allocator too.
 
-Physical addresses are usable as pointers only because the firmware's identity
-map is still live. That stops being true at the paging step.
+It hands out physical addresses; they are touched through the direct map
+(`phys_to_virt()`), never used as pointers directly.
+
+## `kernel/mm/vmm.c` — our own page tables
+
+Four levels (PML4 → PDPT → PD → PT), every table a zeroed PMM page reached
+through the direct map. The address space it builds:
+
+| range | what | pages |
+| --- | --- | --- |
+| `0` … | nothing — no identity map survives, so null faults | — |
+| `0xFFFF800000000000 + phys` | direct map of all RAM in the memory map, RW, NX | 2 MiB where aligned |
+| `0xFFFF800000000000 + phys` | framebuffer, RW, NX | 2 MiB |
+| same, on demand | MMIO (LAPIC) via `vmm_map_phys()`, uncached | 4 KiB |
+| `0xFFFFC00000000000` … | large `kmalloc` blocks + guard pages | 4 KiB |
+| `0xFFFFFFFF80000000 + phys` | kernel: `.text` RX, `.rodata` R, `.data/.bss` RW NX | 4 KiB |
+
+- **W^X is enforced**: `vmm_map_page` halts on a writable+executable request,
+  and the kernel image is cut out of the direct map so `.text` has no writable
+  alias.
+- **NX and WP are switched on** (EFER.NXE, CR0.WP) before CR3 is loaded; WP is
+  what makes ring 0 obey read-only pages at all.
+- **2 MiB pages** for the direct map and framebuffer — the answer to open
+  question 1.6: one TLB entry per 2 MiB instead of 512. Adjacent RAM
+  descriptors are merged first so seams do not force 4 KiB pages. The kernel
+  stays on 4 KiB pages because its sections need different permissions.
+- **Huge pages are split on demand** when a 4 KiB mapping lands inside one.
+- **The switch is safe** because the code doing it (high `.text`) and its stack
+  are mapped at the same address in the boot tables and ours. CR4.PGE is
+  toggled afterwards to flush any global entries the firmware left.
+- `vmm_translate` returns 0 for "unmapped"; that is unambiguous because
+  physical page 0 is mapped nowhere.
+
+## `kernel/mm/heap.c` — kmalloc / kfree
+
+Seven size classes (32 … 2048 bytes, 16-byte header included), each a LIFO
+free list plus a bump pointer into its current PMM page: O(1) except when a
+class needs a new page. Larger requests take whole pages, mapped contiguously
+at `VMM_HEAP_BASE` with an unmapped guard page after each block. A magic word
+in the header catches double frees and foreign pointers.
+
+## `kernel/arch/x86_64/idt.c`, `isr.asm` — interrupts
+
+`isr.asm` generates one stub for each of the 256 vectors (error-code vectors:
+8, 10-14, 17, 21, 29, 30) and exports `isr_stub_table`. Every stub reaches
+`interrupt_dispatch()`, which calls the handler registered for that vector
+with `idt_register_handler()` and then returns through `iretq`; an unclaimed
+vector dumps registers and halts as before.
+
+## `kernel/arch/x86_64/pic.c`, `lapic.c`, `kernel/acpi/acpi.c`
+
+- **PIC**: remapped to vectors 32-47 (their power-on vectors overlap the
+  exceptions), then every line masked via ports 0x21/0xA1. IRQ 7 / 15
+  spurious interrupts are recognised through the ISR and dropped.
+- **ACPI**: RSDP (checksummed) → XSDT (or RSDT on ACPI 1.0) → MADT, every
+  table checksummed. The MADT's CPUs, IO APICs and IRQ overrides are copied
+  into `acpi_madt`; `acpi_find_table()` is there for the HPET later.
+- **Local APIC**: base from MSR 0x1B (cross-checked against the MADT), mapped
+  uncached, enabled through the spurious vector register (0xFF), timer and
+  LINT0 masked, error vector 0xFE. `lapic_self_test()` sends itself an IPI on
+  vector 0xF0 and checks it was delivered once, handled, EOI'd and returned
+  from — the whole interrupt path, end to end, without any device.
 
 ## `kernel/dev/serial.c` — 16550 UART on COM1
 
@@ -214,8 +297,13 @@ explicit casts at the call sites.
 ## `kernel/link.ld`
 
 `ENTRY(_start)`, load address `KERNEL_PHYS_BASE = 0x100000` (1 MiB — everything
-below is legacy/firmware territory). Sections in order: `.text` (with
-`.text.entry` first), `.rodata`, `.data`, `.bss`, then `__kernel_end`.
+below is legacy/firmware territory). Two regions: a low `.boot` + `.boot.bss`
+(VMA = LMA) for `_start` and the boot tables, then `.text`, `.rodata`, `.data`,
+`.bss` linked at `KERNEL_VMA_OFFSET = 0xFFFFFFFF80000000` above their load
+address via `AT()`. Every section is page aligned and bracketed by
+`__*_start/_end` symbols, because `vmm.c` maps each with its own permissions.
+`__kernel_phys_start/_end` give the PMM the physical extent. The bootloader
+needed no change: it already loads by `p_paddr` and jumps to `e_entry`.
 `/DISCARD/` drops `.comment`, `.note*`, `.eh_frame*` — nothing needed at
 runtime, and it keeps the `PT_LOAD` list short enough to read at a glance in
 the log.
@@ -230,7 +318,8 @@ Two toolchain paths per half, selected by `TOOLCHAIN=gcc|clang|zig`:
   all, and MSYS2's LLD is built COFF-only — so neither can link `kernel.elf`.
   Zig bundles an LLD with the ELF backend. (This is why the recent commits are
   about adding a zig toolchain.)
-- Flags that matter: `-mno-red-zone` (an interrupt would silently corrupt it),
+- Flags that matter: `-mcmodel=kernel` (the kernel lives in the top 2 GiB),
+  `-mno-red-zone` (an interrupt would silently corrupt it),
   `-fshort-wchar` for the EFI side (UEFI wants 16-bit `L""`), and
   `-mgeneral-regs-only` for the kernel — no SSE is ever enabled, so a
   vectorised drawing loop would fault on the first `xmm`.
@@ -253,8 +342,10 @@ Two toolchain paths per half, selected by `TOOLCHAIN=gcc|clang|zig`:
 
 ## Where the next work goes
 
-Done: GDT/TSS/IDT, physical memory manager. Next, in order: our own page
-tables (built from `pmm_alloc_page`, after which boot-services memory can be
-reclaimed) → Local APIC timer. `kernel/dev/` is where the timer driver goes,
-and `boot_info_t` already carries the RSDP it needs. Neither requires touching
-the bootloader.
+Done: features 2.1-2.3 of the research document — UEFI boot, descriptor
+tables and interrupt controllers (GDT/TSS/IDT, handler registration, PIC
+masked, MADT, Local APIC), and memory management (PMM, own page tables in the
+higher half, heap). Next is feature 2.4: calibrate the Local APIC timer
+against the HPET (`acpi_find_table("HPET")` is ready for it), run it
+periodic, and build the deterministic scheduler on top. The IO APIC (whose
+address and overrides `acpi_madt` already holds) comes with the input layer.

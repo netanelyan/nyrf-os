@@ -13,9 +13,16 @@
  * then a triple fault resetting the machine. Installing the table turns every
  * such fault into a register dump on the serial line instead.
  *
- * This step is CPU exceptions only. Interrupts stay masked - there is no sti
- * anywhere, and no PIC or APIC has been touched - so nothing above vector 31
- * can fire yet.
+ * Vectors 0-31 are the CPU's exceptions. 32-255 are free for hardware and
+ * software interrupts, and the rest of the kernel claims them through
+ * idt_register_handler() rather than by touching the table: the PIC's lines
+ * land at 32-47 (and are masked), the APIC test vector and its spurious and
+ * error vectors sit near the top.
+ *
+ * Every gate points at its own stub in isr.asm, permanently. What registration
+ * changes is the C function that stub's dispatch calls - a handler cannot be
+ * a gate target directly, because it is an ordinary C function and the CPU
+ * does not call it like one.
  */
 #ifndef NYRF_IDT_H
 #define NYRF_IDT_H
@@ -29,13 +36,12 @@
 #define IDT_VECTOR_DOUBLE_FAULT 8
 #define IDT_VECTOR_PAGE_FAULT   14
 
-/* Vector pushed by the shared stub, which cannot know its own number. Chosen
- * as 0xFF because it is outside the exception range and so cannot collide with
- * a real one. */
-#define IDT_VECTOR_UNKNOWN      0xFF
+/* The first vector not reserved for CPU exceptions. */
+#define IDT_VECTOR_FIRST_IRQ    32
 
 /* Everything the stubs in isr.asm leave on the stack, in the order it lands
- * there. This structure is not a hardware layout but an ABI between that file
+ * there. A handler may modify it: whatever is in it when the handler returns
+ * is what iretq resumes with. This structure is not a hardware layout but an ABI between that file
  * and this one, and it is just as unforgiving: the field order here has to
  * mirror the push order there exactly, in reverse.
  *
@@ -76,29 +82,45 @@ typedef struct {
     uint64_t rflags;
     uint64_t rsp;
     uint64_t ss;
-} exception_frame_t;
+} interrupt_frame_t;
 
 /* Asserted rather than trusted, because nothing else would catch a mismatch:
  * adding a field here without adding a push there produces a handler that
  * prints plausible-looking nonsense, shifted by one register. The offsets pin
  * the three boundaries that matter - where the registers start, where the
  * stub's own pushes begin, and where the CPU's frame begins. */
-_Static_assert(sizeof(exception_frame_t) == 176, "exception_frame_t must match the push order in isr.asm");
-_Static_assert(offsetof(exception_frame_t, r15) == 0, "r15 must be pushed last");
-_Static_assert(offsetof(exception_frame_t, rax) == 112, "rax must be pushed first");
-_Static_assert(offsetof(exception_frame_t, vector) == 120, "vector follows the saved registers");
-_Static_assert(offsetof(exception_frame_t, rip) == 136, "the CPU frame follows the error code");
-_Static_assert(offsetof(exception_frame_t, ss) == 168, "ss is the top of the CPU frame");
+_Static_assert(sizeof(interrupt_frame_t) == 176, "interrupt_frame_t must match the push order in isr.asm");
+_Static_assert(offsetof(interrupt_frame_t, r15) == 0, "r15 must be pushed last");
+_Static_assert(offsetof(interrupt_frame_t, rax) == 112, "rax must be pushed first");
+_Static_assert(offsetof(interrupt_frame_t, vector) == 120, "vector follows the saved registers");
+_Static_assert(offsetof(interrupt_frame_t, rip) == 136, "the CPU frame follows the error code");
+_Static_assert(offsetof(interrupt_frame_t, ss) == 168, "ss is the top of the CPU frame");
 
 /* Builds the 256-entry table, points every vector at a stub, and loads it with
  * lidt. Also brings up the TSS first, because gate 8 refers to an IST slot and
  * that slot has to exist before the gate can name it. */
 void idt_init(void);
 
+/* A registered handler. Runs with interrupts disabled (every gate is an
+ * interrupt gate) and must be short: whatever time it takes is added directly
+ * to the latency of whatever it interrupted. A hardware IRQ handler is also
+ * responsible for its own end-of-interrupt. */
+typedef void (*interrupt_handler_t)(interrupt_frame_t *frame);
+
+/* Installs handler for vector, replacing any previous one; NULL removes it.
+ * The single place the rest of the kernel touches interrupt routing - the
+ * scheduler's timer tick and the input layer will both come through here.
+ *
+ * An exception vector can be claimed too (the page fault handler will be,
+ * once there is something to page in); if its handler returns, the faulting
+ * instruction is retried. */
+void idt_register_handler(uint8_t vector, interrupt_handler_t handler);
+
 /* The single C entry point for every vector. Called from isr_common in
  * isr.asm with a pointer to the frame described above; declared here because
- * that file and this structure are two halves of one contract. Never
- * returns. */
-void exception_dispatch(exception_frame_t *frame);
+ * that file and this structure are two halves of one contract. Returns only
+ * if a registered handler dealt with the vector; otherwise dumps the
+ * registers and halts. */
+void interrupt_dispatch(interrupt_frame_t *frame);
 
 #endif /* NYRF_IDT_H */

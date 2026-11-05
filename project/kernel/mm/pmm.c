@@ -2,39 +2,15 @@
  * include/kernel/pmm.h for the interface and why a bitmap. */
 
 #include <kernel/pmm.h>
+#include <kernel/memmap.h>
+#include <kernel/vmm.h>
+#include <kernel/cpu.h>
 #include <kernel/serial.h>
 
 #include <stddef.h>
 
-/* One entry of the UEFI memory map, declared here because the kernel never
- * includes uefi.h (see bootinfo.h). This is EFI_MEMORY_DESCRIPTOR, field for
- * field, from the UEFI 2.10 spec section 7.2.
- *
- * Not packed, on purpose: the spec layout has 4 bytes of padding after type,
- * which natural alignment reproduces. The asserts pin that down.
- *
- * Never index an array of these. The firmware's descriptors are desc_size
- * apart (48 on OVMF), and desc_size is allowed to be larger than this struct -
- * see the walk in for_each_desc(). */
-typedef struct {
-    uint32_t type;
-    uint32_t pad;
-    uint64_t phys_start;
-    uint64_t virt_start;
-    uint64_t num_pages;
-    uint64_t attribute;
-} efi_mem_desc_t;
-
-_Static_assert(offsetof(efi_mem_desc_t, phys_start) == 8, "PhysicalStart at 8");
-_Static_assert(offsetof(efi_mem_desc_t, num_pages) == 24, "NumberOfPages at 24");
-_Static_assert(sizeof(efi_mem_desc_t) == 40, "EFI_MEMORY_DESCRIPTOR is 40 bytes");
-
-/* The EFI_MEMORY_TYPE values this file cares about. The full list is in
- * uefi.h; the numbers are fixed by the spec. */
-#define EFI_LOADER_CODE         1
-#define EFI_BOOT_SERVICES_CODE  3
-#define EFI_BOOT_SERVICES_DATA  4
-#define EFI_CONVENTIONAL_MEMORY 7
+/* The UEFI memory map is read through include/kernel/memmap.h, shared with
+ * the virtual memory manager. */
 
 /* Everything below 1 MiB stays reserved even where the map says it is free.
  *
@@ -45,10 +21,11 @@ _Static_assert(sizeof(efi_mem_desc_t) == 40, "EFI_MEMORY_DESCRIPTOR is 40 bytes"
  * to never give them away than to get one back. 256 pages is nothing. */
 #define LOW_MEMORY_LIMIT 0x100000ULL
 
-/* The kernel image, from kernel/link.ld. Declared as arrays so that their
- * address is the value - these are symbols with no storage behind them. */
-extern char __kernel_start[];
-extern char __kernel_end[];
+/* The kernel image as loaded, from kernel/link.ld - physical addresses, since
+ * that is what the bitmap counts in. Declared as arrays so that their address
+ * is the value: these are symbols with no storage behind them. */
+extern char __kernel_phys_start[];
+extern char __kernel_phys_end[];
 
 /* The bitmap itself: bit n of the array is page n, 1 = used. Words rather
  * than bytes so that a fully used stretch of 64 pages is skipped with one
@@ -124,21 +101,16 @@ static void reserve_range(uint64_t base, uint64_t size)
 
 /* -- walking the map ------------------------------------------------------ */
 
-static const efi_mem_desc_t *desc_at(const boot_info_t *bi, uint64_t i)
-{
-    /* Byte arithmetic in desc_size steps, never sizeof - see bootinfo.h. */
-    return (const efi_mem_desc_t *)(uintptr_t)(bi->mmap_ptr + i * bi->desc_size);
-}
-
 /* Types whose pages the bitmap must cover, because they are free now or can
  * be reclaimed later.
  *
- * Only conventional memory is actually marked free today. The other three
- * become free in principle once ExitBootServices has run, but not yet in
- * practice: boot services data holds the page tables the CPU is still
- * walking, and loader code is the bootloader that is still, technically, our
- * caller's caller. They are reclaimed after the kernel has its own page tables
- * (roadmap step 4). Covering them now means that step needs no bitmap resize.
+ * pmm_init() marks only conventional memory free. The other three become free
+ * in principle once ExitBootServices has run, but not yet in practice: boot
+ * services data holds the firmware page tables the CPU was still walking at
+ * that point, and loader code is the bootloader that is, technically, our
+ * caller's caller. pmm_reclaim_boot_memory() hands them over once the kernel
+ * runs on its own page tables. Covering them from the start means that step
+ * needs no bitmap resize.
  *
  * Everything else - ACPI tables, runtime services, MMIO - is never general
  * RAM. Including MMIO would be actively harmful: on this machine the map runs
@@ -151,14 +123,14 @@ static int may_become_free(uint32_t type)
 
 void pmm_init(const boot_info_t *bi)
 {
-    const uint64_t entries = bi->mmap_size / bi->desc_size;
+    const uint64_t entries = memmap_count(bi);
 
     /* Pass 1: how far up does memory worth tracking go? The bitmap starts at
      * address 0 and stops here, so a page number is just an address shifted
      * right - no base to subtract, and no per-region lookup. */
     uint64_t top = 0;
     for (uint64_t i = 0; i < entries; i++) {
-        const efi_mem_desc_t *d = desc_at(bi, i);
+        const efi_mem_desc_t *d = memmap_entry(bi, i);
         if (may_become_free(d->type)) {
             uint64_t end = d->phys_start + d->num_pages * PMM_PAGE_SIZE;
             if (end > top) {
@@ -176,15 +148,16 @@ void pmm_init(const boot_info_t *bi)
      * above the low megabyte that is big enough; the bitmap then reserves its
      * own pages below, like any other allocation.
      *
-     * Writing to it is safe only because the firmware's identity map is still
-     * in force - this is a physical address used as a pointer. */
+     * The bitmap is written through the direct map. That works before
+     * vmm_init() as well, because the boot tables in entry.asm map the first
+     * 4 GiB there - and the first fitting region is always far below that. */
     bitmap = NULL;
     for (uint64_t i = 0; i < entries && bitmap == NULL; i++) {
-        const efi_mem_desc_t *d = desc_at(bi, i);
+        const efi_mem_desc_t *d = memmap_entry(bi, i);
         if (d->type == EFI_CONVENTIONAL_MEMORY &&
             d->phys_start >= LOW_MEMORY_LIMIT &&
             d->num_pages * PMM_PAGE_SIZE >= bitmap_bytes) {
-            bitmap = (uint64_t *)(uintptr_t)d->phys_start;
+            bitmap = (uint64_t *)phys_to_virt(d->phys_start);
         }
     }
     if (bitmap == NULL) {
@@ -206,7 +179,7 @@ void pmm_init(const boot_info_t *bi)
      * not overlap, so no page is counted twice. */
     uint64_t regions = 0;
     for (uint64_t i = 0; i < entries; i++) {
-        const efi_mem_desc_t *d = desc_at(bi, i);
+        const efi_mem_desc_t *d = memmap_entry(bi, i);
         if (d->type == EFI_CONVENTIONAL_MEMORY) {
             uint64_t first = d->phys_start >> PMM_PAGE_SHIFT;
             for (uint64_t p = first; p < first + d->num_pages; p++) {
@@ -221,17 +194,43 @@ void pmm_init(const boot_info_t *bi)
      * costs nothing and survives a bootloader change that forgets to. The
      * bitmap is not optional: it sits in conventional memory by construction. */
     reserve_range(0, LOW_MEMORY_LIMIT);
-    reserve_range((uint64_t)(uintptr_t)__kernel_start,
-                  (uint64_t)(uintptr_t)(__kernel_end - __kernel_start));
-    reserve_range((uint64_t)(uintptr_t)bitmap, bitmap_bytes);
+    reserve_range((uint64_t)(uintptr_t)__kernel_phys_start,
+                  (uint64_t)(uintptr_t)(__kernel_phys_end - __kernel_phys_start));
+    reserve_range(virt_to_phys(bitmap), bitmap_bytes);
 
     next_word = 0;
 
     serial_printf("[pmm]   bitmap at %x, %u bytes, tracks %u pages (%u MiB)\n",
-                  (uint64_t)(uintptr_t)bitmap, bitmap_bytes, page_count,
+                  virt_to_phys(bitmap), bitmap_bytes, page_count,
                   (page_count * PMM_PAGE_SIZE) >> 20);
     serial_printf("[pmm]   %u free regions, %u pages free (%u MiB)\n",
                   regions, free_pages, (free_pages * PMM_PAGE_SIZE) >> 20);
+}
+
+void pmm_reclaim_boot_memory(const boot_info_t *bi)
+{
+    const uint64_t before = free_pages;
+
+    for (uint64_t i = 0; i < memmap_count(bi); i++) {
+        const efi_mem_desc_t *d = memmap_entry(bi, i);
+        if (d->type == EFI_BOOT_SERVICES_CODE || d->type == EFI_BOOT_SERVICES_DATA ||
+            d->type == EFI_LOADER_CODE) {
+            uint64_t first = d->phys_start >> PMM_PAGE_SHIFT;
+            for (uint64_t p = first; p < first + d->num_pages && p < page_count; p++) {
+                mark_free(p);
+            }
+        }
+    }
+
+    /* The same exceptions as in pmm_init(). None of them should be boot
+     * services memory, but the low megabyte on some firmware is, and it is
+     * cheaper to re-reserve than to argue about it. */
+    reserve_range(0, LOW_MEMORY_LIMIT);
+    reserve_range((uint64_t)(uintptr_t)__kernel_phys_start,
+                  (uint64_t)(uintptr_t)(__kernel_phys_end - __kernel_phys_start));
+
+    serial_printf("[pmm]   reclaimed %u pages of boot services memory, %u pages free (%u MiB)\n",
+                  free_pages - before, free_pages, (free_pages * PMM_PAGE_SIZE) >> 20);
 }
 
 /* Next-fit over whole words: a word equal to ~0 is 64 used pages and is
@@ -330,13 +329,13 @@ void pmm_self_test(void)
 
         /* First and last word of the page, tagged with the address, so a
          * page that aliases another would read back the wrong tag. */
-        volatile uint64_t *p = (volatile uint64_t *)(uintptr_t)pages[i];
+        volatile uint64_t *p = (volatile uint64_t *)phys_to_virt(pages[i]);
         p[0]   = pages[i] ^ 0xA5A5A5A5A5A5A5A5ULL;
         p[511] = pages[i];
     }
 
     for (int i = 0; i < SELF_TEST_PAGES; i++) {
-        volatile uint64_t *p = (volatile uint64_t *)(uintptr_t)pages[i];
+        volatile uint64_t *p = (volatile uint64_t *)phys_to_virt(pages[i]);
         if (p[0] != (pages[i] ^ 0xA5A5A5A5A5A5A5A5ULL) || p[511] != pages[i]) {
             pmm_fatal("self-test: page did not hold its pattern", pages[i]);
         }

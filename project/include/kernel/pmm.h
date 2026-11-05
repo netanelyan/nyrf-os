@@ -11,10 +11,10 @@
  * and at 512 MiB it costs 16 KiB. The price is that allocation is a scan; see
  * pmm_alloc_page() for why that is acceptable for now and what replaces it.
  *
- * This hands out *physical* addresses. They are only usable as pointers
- * because the firmware left paging on with RAM identity-mapped, and the
- * kernel has not replaced those page tables yet. Once it does (roadmap
- * step 4), a physical address and a pointer stop being the same thing.
+ * This hands out *physical* addresses, and a physical address is not a
+ * pointer. To touch a page, go through the direct map: phys_to_virt() in
+ * include/kernel/vmm.h. Every page this allocator can return is RAM, and all
+ * RAM is in the direct map.
  */
 #ifndef NYRF_PMM_H
 #define NYRF_PMM_H
@@ -40,6 +40,12 @@ void pmm_init(const boot_info_t *bi);
  * 0 can double as the failure value because page 0 is never handed out: the
  * whole first MiB is reserved in pmm_init(). */
 uint64_t pmm_alloc_page(void);
+
+/* Marks boot services code and data, and the bootloader's own code, free.
+ * Only safe once the kernel runs on its own page tables (vmm_init()) and has
+ * finished reading the firmware's ACPI tables: until then the CPU, or the
+ * kernel, may still be using what is in them. */
+void pmm_reclaim_boot_memory(const boot_info_t *bi);
 
 /* Returns a page from pmm_alloc_page(). Halts on an unaligned address, one
  * outside tracked memory, or a page that is already free - a double free is

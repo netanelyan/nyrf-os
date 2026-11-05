@@ -76,8 +76,14 @@ EFI_CFLAGS := $(COMMON_CFLAGS) -fshort-wchar
 # KERNEL_CFLAGS_EXTRA is a hook for one-off defines from the command line,
 # without editing this file:
 #   make run-fat KERNEL_CFLAGS_EXTRA=-DNYRF_TEST_FAULT=2
+#
+# -mcmodel=kernel because the kernel is linked in the top 2 GiB of the address
+# space (see kernel/link.ld). The default small model assumes every symbol is
+# below 2 GiB and would fail to link with relocation overflows; the kernel
+# model assumes the opposite, so addresses still fit sign-extended 32-bit
+# immediates.
 KERNEL_CFLAGS := $(COMMON_CFLAGS) -fno-pic -fno-pie -mgeneral-regs-only \
-                 $(KERNEL_CFLAGS_EXTRA)
+                 -mcmodel=kernel $(KERNEL_CFLAGS_EXTRA)
 
 # Globbed, so a new .c or .asm anywhere in the tree needs no edit here.
 #
