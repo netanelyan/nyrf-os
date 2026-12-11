@@ -35,7 +35,8 @@ project/
 │   └── kernel/                   kernel headers: serial.h (used by both
 │                                 halves), gdt.h, tss.h, idt.h, pic.h,
 │                                 lapic.h, acpi.h, pmm.h, vmm.h, heap.h,
-│                                 memmap.h, cpu.h, string.h
+│                                 memmap.h, cpu.h, string.h, hpet.h,
+│                                 timer.h, histogram.h, sched.h
 ├── boot/                         the UEFI application — runs first
 │   ├── main.c                    efi_main, boot stages 0-5, the jump
 │   ├── elf.c                     ELF64 parse + PT_LOAD placement
@@ -48,7 +49,13 @@ project/
     ├── arch/x86_64/pic.c         8259s remapped to 32-47 and masked
     ├── arch/x86_64/lapic.c       Local APIC enable, EOI, self-IPI test
     ├── acpi/acpi.c               RSDP -> XSDT -> MADT
-    ├── main.c                    kernel_main: bring-up order, test pattern, halt
+    ├── dev/hpet.c                the clock the other clocks are calibrated with
+    ├── time/timer.c              calibration, the 1000 Hz tick, jitter statistics
+    ├── sched/sched.c             fixed-priority preemptive scheduler
+    ├── sched/sched_test.c        its self-test; also shows how to write a task
+    ├── lib/histogram.c           constant-time recording, median / p99 / max
+    ├── main.c                    kernel_main: bring-up order, test pattern,
+    │                             then the periodic jitter report
     ├── mm/pmm.c                  physical memory manager (bitmap, 4 KiB pages)
     ├── mm/vmm.c                  our own 4-level page tables, direct map, W^X
     ├── mm/heap.c                 kmalloc/kfree: size classes + mapped pages
@@ -184,14 +191,16 @@ orders so the kernel never needs `uefi.h`.
 
 Since the POC it brings up, in this order, before drawing: GDT/TSS/IDT,
 the PMM, the VMM (own page tables, switch to them), the heap, ACPI, boot
-memory reclaim, PIC masking, the Local APIC. Each runs a self-test on every
-boot. The framebuffer is now written through the direct map. Still no timer
-and no scheduler.
+memory reclaim, PIC masking, the Local APIC, the HPET and the tick, the
+scheduler. Each runs a self-test on every boot. The framebuffer is now written
+through the direct map. `sched_init()` turns `kernel_main` into the task
+"main", which ends in a loop that sleeps and prints the tick statistics.
 
-`NYRF_TEST_FAULT=1..5` (via `KERNEL_CFLAGS_EXTRA`) provokes, in turn: #DE,
+`NYRF_TEST_FAULT=1..6` (via `KERNEL_CFLAGS_EXTRA`) provokes, in turn: #DE,
 #PF on an unmapped address, #PF writing into `.text`, #PF executing from
-`.bss` (NX), and #PF on a null read - the last three prove the page tables
-enforce what they claim.
+`.bss` (NX), #PF on a null read, and #DF from a task that overflows its stack.
+3 to 5 prove the page tables enforce what they claim; 6 proves the page below a
+task's stack is unmapped and that IST1 does its job.
 
 ## `kernel/mm/pmm.c` — physical memory manager
 
@@ -268,6 +277,11 @@ in the header catches double frees and foreign pointers.
 with `idt_register_handler()` and then returns through `iretq`; an unclaimed
 vector dumps registers and halts as before.
 
+`interrupt_dispatch()` returns the frame to resume, and `isr_common` loads it
+into RSP before popping. Normally it is the frame that came in. When the
+scheduler picks another task it is that task's frame, and that one `mov` is the
+context switch.
+
 ## `kernel/arch/x86_64/pic.c`, `lapic.c`, `kernel/acpi/acpi.c`
 
 - **PIC**: remapped to vectors 32-47 (their power-on vectors overlap the
@@ -275,12 +289,62 @@ vector dumps registers and halts as before.
   spurious interrupts are recognised through the ISR and dropped.
 - **ACPI**: RSDP (checksummed) → XSDT (or RSDT on ACPI 1.0) → MADT, every
   table checksummed. The MADT's CPUs, IO APICs and IRQ overrides are copied
-  into `acpi_madt`; `acpi_find_table()` is there for the HPET later.
+  into `acpi_madt`; `acpi_find_table()` finds the others, like the HPET.
 - **Local APIC**: base from MSR 0x1B (cross-checked against the MADT), mapped
   uncached, enabled through the spurious vector register (0xFF), timer and
   LINT0 masked, error vector 0xFE. `lapic_self_test()` sends itself an IPI on
   vector 0xF0 and checks it was delivered once, handled, EOI'd and returned
   from — the whole interrupt path, end to end, without any device.
+
+## `kernel/dev/hpet.c`, `kernel/time/timer.c` — the tick
+
+Three clocks, each for what it is good at: the **HPET** states its own
+frequency but is slow to read, the **Local APIC timer** raises the interrupt
+from inside the core, the **TSC** is what every measurement reads.
+
+- **Calibration**: the APIC timer and the TSC are counted over 10 ms of HPET
+  time, five times, and the median is used. One disturbed run cannot spoil it.
+- **The tick**: 1000 Hz, vector 0xE0, divisor 1 for the best resolution.
+- **Statistics**: each tick records the interval since the last one, its
+  distance from 1 ms (the jitter) and the handler's own length, in TSC cycles.
+  They are converted only when printed, so there is no division in the handler.
+- **Lost ticks**: the APIC holds one pending interrupt per vector, so two ticks
+  due while interrupts are closed arrive as one. The handler reads how far the
+  timer is into its current period, which gives the time the tick was *due*;
+  due times are whole periods apart, so a gap is exact. Looking at intervals
+  instead was tried first and undercounts: a handler that is always 0.4 periods
+  late sees ordinary intervals and still loses ticks.
+- **No HPET is fatal**: there is no second way to calibrate.
+
+## `kernel/lib/histogram.c`
+
+32 buckets per power of two, so a bucket is at most 1/32 of the value in it,
+from one cycle up to 2^64. Recording is one increment plus exact min and max.
+
+## `kernel/sched/sched.c` — the scheduler
+
+Highest priority runs, equal priorities take turns of one tick.
+
+- **O(1) choice**: a queue per priority and a 32-bit mask of non-empty ones;
+  `bsr` finds the highest. The self-test compares a switch with 2 and with 32
+  tasks ready and fails if the second costs twice as much.
+- **New tasks** start from a hand-built `interrupt_frame_t`, as if interrupted
+  just before their first instruction.
+- **Sleeping** uses 256 slots indexed by wake tick, so a tick only looks at
+  tasks that may be due.
+- **Periods**: `sched_set_period()` / `sched_wait_period()`. The end of a period
+  is its deadline; a late task is told how many it missed and continues at the
+  next boundary, keeping the phase.
+- **Stacks** are 16 KiB `kmalloc` blocks, so the page below is always unmapped.
+  `idle` frees the stacks of tasks that ended, since none can free its own.
+- **Locking**: queues are protected with `cli`, and the longest such section is
+  measured and printed. The PMM, VMM and heap use `sched_preempt_disable()`
+  instead, which holds back the switch but not the tick. Neither is enough for
+  a second core.
+- **Not there yet**: mutexes or any other way for tasks to wait for each other,
+  per-task address spaces (they come with ring 3), and cutting off a task that
+  overruns - an overrun is only reported. `serial_printf` from two tasks at once
+  will mix their lines.
 
 ## `kernel/dev/serial.c` — 16550 UART on COM1
 
@@ -310,7 +374,8 @@ the log.
 
 ## `Makefile`
 
-Targets: `all`, `run`, `run-fat`, `debug`, `check`, `clean`.
+Targets: `all`, `run`, `run-fat`, `debug`, `check`, `check-fat`, `jitter`,
+`clean`.
 
 Two toolchain paths per half, selected by `TOOLCHAIN=gcc|clang|zig`:
 
@@ -336,16 +401,24 @@ Two toolchain paths per half, selected by `TOOLCHAIN=gcc|clang|zig`:
   ASCII.
 - **`make check` is the consistency test**: 10 headless runs, greps each log for
   `"test pattern drawn"`, requires 10/10. A single failure means the code
-  depends on timing — most likely the memory-map refresh loop.
+  depends on timing — most likely the memory-map refresh loop. `check-fat` is
+  the same test without `parted` and `mtools`, for Windows. Every boot starts
+  from a fresh copy of the firmware's variable store.
+- **`make jitter` measures the kernel alone**: QEMU's `-icount` lets time pass
+  by the instruction, so the host cannot make a tick late. The output is
+  identical on every run, which makes it the thing to compare before and after
+  a change. It has no caches or bus delays, so it is not a prediction for real
+  hardware.
 
 ---
 
 ## Where the next work goes
 
-Done: features 2.1-2.3 of the research document — UEFI boot, descriptor
-tables and interrupt controllers (GDT/TSS/IDT, handler registration, PIC
-masked, MADT, Local APIC), and memory management (PMM, own page tables in the
-higher half, heap). Next is feature 2.4: calibrate the Local APIC timer
-against the HPET (`acpi_find_table("HPET")` is ready for it), run it
-periodic, and build the deterministic scheduler on top. The IO APIC (whose
-address and overrides `acpi_madt` already holds) comes with the input layer.
+Done: features 1-4 of the research document — UEFI boot, descriptor tables and
+interrupt controllers, memory management, the calibrated tick and the
+deterministic scheduler — and the measuring part of feature 7. Next is feature
+5, graphics: a back buffer, drawing primitives and an 8x16 font. The font
+matters beyond the game, because most PCs have no serial port: on-screen text
+is what makes it possible to read the jitter numbers on real hardware. The IO
+APIC (whose address and overrides `acpi_madt` already holds) comes with the
+input layer, feature 6.

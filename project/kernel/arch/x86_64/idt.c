@@ -5,6 +5,7 @@
 #include <kernel/idt.h>
 #include <kernel/gdt.h>
 #include <kernel/tss.h>
+#include <kernel/sched.h>
 #include <kernel/serial.h>
 
 /* One IDT gate, 16 bytes in long mode - twice the width of a GDT entry,
@@ -200,10 +201,11 @@ void idt_register_handler(uint8_t vector, interrupt_handler_t handler)
 
 /* Prints what happened and stops - the fate of any vector nobody claimed.
  *
- * Nothing is recoverable at this stage of the kernel: there is no scheduler to
- * kill a task, nothing to page in, and no userspace to blame. So the only
- * useful thing to do is describe the machine's state precisely enough to find
- * the bug from the log, then halt before anything overwrites the evidence.
+ * Nothing is recoverable at this stage of the kernel: every task runs in ring
+ * 0, so a fault in one may have damaged all of them, and there is nothing to
+ * page in. So the only useful thing to do is describe the machine's state
+ * precisely enough to find the bug from the log, then halt before anything
+ * overwrites the evidence.
  *
  * Every argument is cast to uint64_t because serial_printf reads exactly that
  * width for %x and %u and cannot check its own format string - the struct
@@ -218,7 +220,7 @@ static void unhandled(interrupt_frame_t *frame)
     serial_puts(frame->vector < 32 ? "\n[idt]   *** CPU EXCEPTION - halting ***\n"
                                    : "\n[idt]   *** UNEXPECTED INTERRUPT - halting ***\n");
     serial_printf("[idt]   vector=%u  %s\n", frame->vector, name);
-    serial_printf("[idt]   error=%x\n", frame->error_code);
+    serial_printf("[idt]   error=%x  task=%s\n", frame->error_code, sched_current_name());
 
     /* CR2 holds the linear address whose access faulted, and is meaningful
      * only for a page fault. It is a register rather than part of the frame,
@@ -254,14 +256,17 @@ static void unhandled(interrupt_frame_t *frame)
     }
 }
 
-/* Every vector lands here. */
-void interrupt_dispatch(interrupt_frame_t *frame)
+/* Every vector lands here. The scheduler gets the last word: any handler may
+ * have made a task ready, and this is the one place where switching to it is
+ * safe, with the old task's state complete in its frame. */
+interrupt_frame_t *interrupt_dispatch(interrupt_frame_t *frame)
 {
     const interrupt_handler_t handler = handlers[frame->vector & 0xFF];
 
     if (handler != NULL) {
         handler(frame);
-        return;
+        return sched_switch(frame);
     }
     unhandled(frame);
+    return frame; /* not reached */
 }

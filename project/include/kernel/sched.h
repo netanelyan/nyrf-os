@@ -1,0 +1,102 @@
+/* The scheduler - feature 4 of the research document, and the one the project
+ * is named for: fixed priorities, preemptive, and a bounded cost per tick.
+ *
+ * The rule is short. The ready task with the highest priority runs. Tasks of
+ * equal priority take turns, one tick each. A task stops running when a tick
+ * finds something better to run, or when it gives the CPU up by sleeping,
+ * yielding or ending.
+ *
+ * "Deterministic" means that the time it takes to apply that rule does not
+ * depend on how many tasks there are. There is one queue per priority and one
+ * bit per queue saying whether it is empty, so picking the next task is one
+ * instruction to find the highest bit and one list operation.
+ *
+ * All tasks run in ring 0 and share the kernel's address space. Switching CR3
+ * belongs here too, once feature 8 puts the game in ring 3; until there is a
+ * second address space there is nothing to switch to.
+ */
+#ifndef NYRF_SCHED_H
+#define NYRF_SCHED_H
+
+#include <kernel/idt.h>
+
+#include <stdint.h>
+
+/* 32, so that "which queues have someone in them" fits one register. A larger
+ * number wins. Priority 0 is taken by the idle task. */
+#define SCHED_PRIORITIES 32
+#define SCHED_PRIO_LOW   8
+#define SCHED_PRIO_MAIN  16 /* kernel_main, once sched_init() has run */
+#define SCHED_PRIO_HIGH  24
+
+/* Raised by int, not by hardware, to enter the scheduler voluntarily. */
+#define SCHED_VECTOR_YIELD 0x81
+
+typedef void (*task_entry_t)(void *arg);
+
+/* Turns the code that calls it into the first task, named "main", and creates
+ * the idle task. Requires timer_init() and the heap. */
+void sched_init(void);
+
+/* Starts entry(arg) as a new task with its own 16 KiB stack, which has an
+ * unmapped page below it. Runs at once if its priority is above the caller's.
+ * name is kept as a pointer, so pass a literal. Returns 0, or -1 if memory
+ * ran out. */
+int sched_create(const char *name, task_entry_t entry, void *arg, uint32_t priority);
+
+/* Goes to the back of the queue for the caller's own priority. */
+void sched_yield(void);
+
+/* Sleeps until ticks more ticks have passed. */
+void sched_sleep(uint64_t ticks);
+
+/* Ends the calling task. Returning from its entry function does the same. */
+void sched_exit(void) __attribute__((noreturn));
+
+/* For a task that has to do something every so many ticks, like a frame of a
+ * game. sched_set_period() makes now the start of the first period. Each
+ * sched_wait_period() then sleeps until the next one starts.
+ *
+ * The end of a period is also its deadline. A task that calls in too late gets
+ * back the number of periods it missed, and resumes at the next boundary
+ * still ahead: the schedule keeps its phase instead of sliding. 0 means on
+ * time. */
+void     sched_set_period(uint64_t ticks);
+uint64_t sched_wait_period(void);
+
+/* Between these two, the calling task is not switched away from. Interrupts
+ * stay open, so ticks are still counted on time; only the switch waits. That
+ * is why the allocators use this and not cli: their work takes too long to
+ * hold a tick back for. They nest. Sleeping inside is an error and halts. */
+void sched_preempt_disable(void);
+void sched_preempt_enable(void);
+
+/* How many ticks arrived while the calling task was running. */
+uint64_t sched_ticks_used(void);
+
+/* Tasks that exist, including main, idle, and ended ones not yet freed. */
+uint32_t sched_task_count(void);
+
+/* The longest the scheduler has kept interrupts closed outside an interrupt
+ * handler, in TSC cycles. */
+uint64_t sched_longest_section(void);
+
+/* For the fault dump. "none" before sched_init(). */
+const char *sched_current_name(void);
+
+/* -- called by the interrupt layer ------------------------------------------ */
+
+/* From the tick handler: charges the running task for the tick, wakes the
+ * sleepers that are due, and asks for a switch. */
+void sched_tick(void);
+
+/* At the end of every interrupt, with the frame of what it interrupted.
+ * Returns the frame to resume: the same one, or another task's. */
+interrupt_frame_t *sched_switch(interrupt_frame_t *frame);
+
+/* Fair sharing, register preservation, periodic release, deadline misses,
+ * and the cost of a switch with 2 and with 32 tasks. Takes about a second.
+ * Halts on failure. */
+void sched_self_test(void);
+
+#endif /* NYRF_SCHED_H */

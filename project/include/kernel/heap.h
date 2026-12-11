@@ -35,7 +35,10 @@
  * header. */
 #define HEAP_SMALL_MAX (2048 - 16)
 
-/* Returns NULL when memory is exhausted or size is 0. Contents undefined. */
+/* Returns NULL when memory is exhausted or size is 0. Contents undefined.
+ *
+ * Any task may call this and kfree(), but an interrupt handler may not: it may
+ * have interrupted the heap halfway through an update. */
 void *kmalloc(size_t size);
 
 /* Same, zero-filled. */

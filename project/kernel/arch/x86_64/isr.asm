@@ -28,7 +28,8 @@
 ; The return path. A handler registered with idt_register_handler() returns,
 ; and then so does this: the registers are restored in reverse, the vector and
 ; error code are dropped, and iretq resumes the interrupted code exactly where
-; it was. That is the path every timer tick will take.
+; it was. That is the path every timer tick takes, and where one task is
+; exchanged for another: see isr_common.
 
 bits 64
 
@@ -116,6 +117,12 @@ isr_common:
     ; which is the address of its first field.
     mov rdi, rsp
     call interrupt_dispatch
+
+    ; It returns the frame to resume. Usually that is the one we passed in,
+    ; and this changes nothing. When the scheduler picked another task it is
+    ; the frame on *that* task's stack, and this one instruction is the whole
+    ; context switch: everything below restores from wherever RSP points.
+    mov rsp, rax
 
     ; interrupt_dispatch returned, so a registered handler dealt with this
     ; vector. Undo the pushes in exact reverse, drop the vector and error

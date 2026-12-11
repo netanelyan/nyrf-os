@@ -5,6 +5,9 @@
 #   make run-fat    same, but with QEMU's virtual FAT (no parted/mtools needed)
 #   make debug      boot halted with a GDB stub on :1234
 #   make check      ten headless runs, the boot consistency test
+#   make check-fat  same, but with QEMU's virtual FAT (no parted/mtools needed)
+#   make jitter     one run on a simulated clock: the kernel's own jitter
+#                   without the host's, and the same numbers every time
 #   make clean      remove build/
 #
 # Toolchains:
@@ -124,9 +127,18 @@ OVMF_VARS_CANDIDATES := /usr/share/OVMF/OVMF_VARS.fd \
                         /mingw64/share/qemu/edk2-i386-vars.fd
 OVMF_VARS ?= $(firstword $(wildcard $(OVMF_VARS_CANDIDATES)))
 
-QEMU_FLAGS := -machine q35 -m 512M -cpu qemu64 -net none \
-              -drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) \
-              -drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS.fd
+# The firmware writes to its variable store, and what it saves - a boot order,
+# for one - changes the next boot. That is right for run and debug, which behave
+# like one machine being switched on again. The tests instead copy a fresh store
+# before every boot, so that no run can depend on the one before it, or on a
+# boot order left over from weeks ago that leads to the UEFI shell.
+VARS_FILE := $(BUILD)/OVMF_VARS.fd
+check check-fat jitter: VARS_FILE := $(BUILD)/OVMF_VARS-test.fd
+
+# = and not :=, so that the line above is seen when a recipe expands it.
+QEMU_FLAGS = -machine q35 -m 512M -cpu qemu64 -net none \
+             -drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) \
+             -drive if=pflash,format=raw,file=$(VARS_FILE)
 
 # QEMU on Windows cannot enumerate a vvfat directory whose path contains
 # non-ASCII characters. It does not report an error either - it just presents
@@ -141,7 +153,7 @@ ESP_QEMU := $(or $(shell cygpath -w -s "$(CURDIR)/$(ESP)" 2>/dev/null),$(ESP))
 # .DELETE_ON_ERROR removes a target whose recipe failed partway. Without it a
 # half-written disk image would be left behind looking newer than its sources,
 # and the next make would consider it up to date and boot it.
-.PHONY: all run run-fat debug check clean
+.PHONY: all run run-fat debug check check-fat jitter clean
 .DELETE_ON_ERROR:
 
 all: $(IMAGE)
@@ -254,21 +266,59 @@ debug: $(IMAGE) $(BUILD)/OVMF_VARS.fd
 # -display none makes it headless, and the serial log goes to a file per run.
 # `|| true` swallows the timeout's exit status so one hung run does not abort
 # the loop; the grep for the kernel's last line is the real verdict, and the
-# final `test` is what sets the exit code make reports.
-check: $(IMAGE) $(BUILD)/OVMF_VARS.fd
+# final `test` is what sets the exit code make reports. The log is emptied first:
+# if QEMU does not even start, the previous run's log would pass the test.
+#
+# Each run also prints what the kernel measured: how the tick behaved with three
+# busy tasks, and what a context switch cost. Here those numbers are mostly the
+# host's. QEMU is a program like any other, and when the host wakes it late, the
+# tick is late. They are shown, not judged - see the jitter target below.
+#
+# $(1) is the drive QEMU boots from.
+define TEN_RUNS
 	@pass=0; \
 	for i in 1 2 3 4 5 6 7 8 9 10; do \
-	  log=$(BUILD)/run-$$i.log; \
-	  timeout 30 $(QEMU) $(QEMU_FLAGS) -drive format=raw,file=$(IMAGE) \
+	  log=$(BUILD)/run-$$i.log; : > $$log; \
+	  cp $(OVMF_VARS) $(VARS_FILE); \
+	  timeout 30 $(QEMU) $(QEMU_FLAGS) -drive 'format=raw,file=$(1)' \
 	    -display none -serial file:$$log >/dev/null 2>&1 || true; \
-	  if grep -q "test pattern drawn" $$log 2>/dev/null; then \
+	  if grep -q "test pattern drawn" $$log; then \
 	    pass=$$((pass+1)); echo "run $$i: PASS"; \
+	    grep -E "load: (jitter|[0-9])|switch with" $$log; \
 	  else \
 	    echo "run $$i: FAIL (see $$log)"; \
+	    grep -E "FATAL|vector=" $$log; \
 	  fi; \
 	done; \
 	echo "$$pass/10 passed"; \
 	test $$pass -eq 10
+endef
+
+check: $(IMAGE) $(BUILD)/OVMF_VARS.fd
+	$(call TEN_RUNS,$(IMAGE))
+
+check-fat: esp $(BUILD)/OVMF_VARS.fd
+	$(call TEN_RUNS,fat:rw:$(ESP_QEMU))
+
+# The kernel's own jitter. With -icount QEMU stops following the host's clock
+# and lets time pass by the instruction instead, 4 ns each (shift=2). The host
+# can then be as late as it likes without the kernel noticing, so whatever
+# jitter is left was caused by this code - by a section that keeps interrupts
+# closed too long, for example - and it comes out the same on every run. That
+# makes it the number to compare before and after a change.
+#
+# It is still not what real hardware will show: every instruction costs the
+# same here, so caches, page walks and bus delays do not exist.
+#
+# No tick may be lost on a clock that cannot be late, hence the last grep.
+jitter: esp $(BUILD)/OVMF_VARS.fd
+	@log=$(BUILD)/jitter.log; : > $$log; \
+	cp $(OVMF_VARS) $(VARS_FILE); \
+	timeout 60 $(QEMU) $(QEMU_FLAGS) -icount shift=2,sleep=off \
+	  -drive 'format=raw,file=fat:rw:$(ESP_QEMU)' \
+	  -display none -serial file:$$log >/dev/null 2>&1 || true; \
+	grep -E "FATAL|vector=|(idle|load): |self-test: " $$log; \
+	grep -q "test pattern drawn" $$log && grep -q "ticks + 0 lost" $$log
 
 clean:
 	rm -rf $(BUILD)

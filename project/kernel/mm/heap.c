@@ -6,6 +6,7 @@
 #include <kernel/vmm.h>
 #include <kernel/cpu.h>
 #include <kernel/string.h>
+#include <kernel/sched.h>
 #include <kernel/serial.h>
 
 /* Written into every header, and changed on free. A pointer that kmalloc()
@@ -131,7 +132,13 @@ void *kmalloc(size_t size)
         return NULL;
     }
     const int c = class_for(size);
-    return (c < CLASSES) ? small_alloc(c) : large_alloc(size);
+
+    /* One task at a time: another one entering halfway through a list update
+     * would be handed the same block. */
+    sched_preempt_disable();
+    void *p = (c < CLASSES) ? small_alloc(c) : large_alloc(size);
+    sched_preempt_enable();
+    return p;
 }
 
 void *kzalloc(size_t size)
@@ -143,12 +150,8 @@ void *kzalloc(size_t size)
     return p;
 }
 
-void kfree(void *ptr)
+static void free_block(void *ptr)
 {
-    if (ptr == NULL) {
-        return;
-    }
-
     block_t *b = (block_t *)ptr - 1;
 
     if (b->magic == MAGIC_SMALL && b->size < CLASSES) {
@@ -177,6 +180,16 @@ void kfree(void *ptr)
 
     heap_fatal(b->magic == MAGIC_FREE ? "double free" : "kfree of a pointer kmalloc did not return",
                (uint64_t)(uintptr_t)ptr);
+}
+
+void kfree(void *ptr)
+{
+    if (ptr == NULL) {
+        return;
+    }
+    sched_preempt_disable();
+    free_block(ptr);
+    sched_preempt_enable();
 }
 
 void heap_self_test(void)

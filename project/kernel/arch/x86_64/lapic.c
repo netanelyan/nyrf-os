@@ -20,9 +20,14 @@
 #define LAPIC_LVT_TIMER 0x320
 #define LAPIC_LVT_LINT0 0x350
 #define LAPIC_LVT_ERROR 0x370
+#define LAPIC_TIMER_INITIAL 0x380 /* writing it starts the count           */
+#define LAPIC_TIMER_CURRENT 0x390
+#define LAPIC_TIMER_DIVIDE  0x3E0
 
 #define SVR_ENABLE        (1u << 8)
 #define LVT_MASKED        (1u << 16)
+#define LVT_PERIODIC      (1u << 17) /* timer only: reload at zero        */
+#define TIMER_DIVIDE_BY_1 0xB        /* the encoding is not the divisor   */
 #define ICR_PENDING       (1u << 12) /* delivery status: not yet accepted */
 #define ICR_DEST_SELF     (1u << 18) /* shorthand 01: this CPU only       */
 
@@ -191,4 +196,34 @@ void lapic_self_test(void)
     }
     serial_printf("[apic]  self-test: IPI on vector %x delivered, handled, EOI'd, iretq returned\n",
                   (uint64_t)LAPIC_VECTOR_SELFTEST);
+}
+
+/* -- the timer ---------------------------------------------------------------
+ *
+ * A 32-bit counter that runs down from whatever is written to the initial
+ * count register. The divisor in front of it is set to 1 everywhere: dividing
+ * only throws away resolution, and the undivided clock still fits a 32-bit
+ * count for any period this kernel needs. */
+
+void lapic_timer_count_start(void)
+{
+    lapic_write(LAPIC_TIMER_DIVIDE, TIMER_DIVIDE_BY_1);
+    lapic_write(LAPIC_LVT_TIMER, LVT_MASKED);
+    lapic_write(LAPIC_TIMER_INITIAL, UINT32_MAX);
+}
+
+uint32_t lapic_timer_count(void)
+{
+    /* The initial count reads back as written. Both registers are inside the
+     * core, so these are not bus accesses. */
+    return lapic_read(LAPIC_TIMER_INITIAL) - lapic_read(LAPIC_TIMER_CURRENT);
+}
+
+void lapic_timer_start(uint8_t vector, uint32_t count)
+{
+    /* The vector before the count: the write to the initial count register is
+     * what starts the timer, so everything it needs has to be in place. */
+    lapic_write(LAPIC_TIMER_DIVIDE, TIMER_DIVIDE_BY_1);
+    lapic_write(LAPIC_LVT_TIMER, LVT_PERIODIC | vector);
+    lapic_write(LAPIC_TIMER_INITIAL, count);
 }

@@ -3,8 +3,8 @@
  * Every core has one. It receives interrupts - from the IO APIC, from other
  * cores, from its own timer - and presents them to its core by vector
  * number, with priorities, and it is what the core acknowledges once a
- * handler is done (end of interrupt, EOI). Roadmap step 5's timer is one of
- * its registers; that is why it comes up now, with the timer still masked.
+ * handler is done (end of interrupt, EOI). The timer that drives the scheduler
+ * is one of its registers; kernel/time/timer.c calibrates and starts it.
  *
  * It is programmed through a 4 KiB page of memory-mapped registers whose
  * physical address is in MSR 0x1B. Those registers are not memory: a read can
@@ -25,6 +25,7 @@
 #define LAPIC_VECTOR_SPURIOUS 0xFF
 #define LAPIC_VECTOR_ERROR    0xFE
 #define LAPIC_VECTOR_SELFTEST 0xF0
+#define LAPIC_VECTOR_TIMER    0xE0
 
 /* Enables the Local APIC: globally through the MSR, then in software
  * through the spurious vector register, with the timer and LINT0 masked and
@@ -45,5 +46,21 @@ uint32_t lapic_id(void);
  * path, handler registration and the EOI all work - without needing any
  * device. Halts on failure. */
 void lapic_self_test(void);
+
+/* The APIC's own timer. It sits inside the core, so reading it and taking its
+ * interrupt never wait for a bus.
+ *
+ * Starts a count that raises nothing, to measure the timer's frequency with:
+ * nobody knows it in advance. It lasts 2^32 timer clocks, seconds on any
+ * machine. */
+void lapic_timer_count_start(void);
+
+/* Raises vector every count timer clocks from now on. */
+void lapic_timer_start(uint8_t vector, uint32_t count);
+
+/* Timer clocks since the count last started over. After lapic_timer_start()
+ * that is the time since the latest tick was due, whether or not its
+ * interrupt has been delivered yet. */
+uint32_t lapic_timer_count(void);
 
 #endif /* NYRF_LAPIC_H */

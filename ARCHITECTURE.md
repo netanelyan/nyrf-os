@@ -11,7 +11,7 @@ not an image.
 
 ## Boot flow
 
-Which file is running, from power-on to the halt.
+Which file is running, from power-on to the running scheduler.
 
 ```mermaid
 flowchart TD
@@ -34,8 +34,10 @@ flowchart TD
         ENTRY --> KMAIN["<b>kernel/main.c</b> - kernel_main<br/>GDT/TSS/IDT, check the magic"]
         KMAIN --> MM["<b>kernel/mm/</b><br/>PMM bitmap, own page tables (CR3), heap"]
         MM --> IRQ["<b>acpi/acpi.c, arch/x86_64/pic.c, lapic.c</b><br/>MADT, PIC masked, Local APIC enabled"]
-        IRQ --> DRAW["draw the RGB test pattern<br/>through the direct map"]
-        DRAW --> HLT([hlt forever])
+        IRQ --> TICK["<b>dev/hpet.c, time/timer.c</b><br/>calibrate against the HPET, 1000 Hz tick,<br/>jitter statistics"]
+        TICK --> SCHED["<b>sched/sched.c</b><br/>kernel_main becomes a task,<br/>idle task, self-test"]
+        SCHED --> DRAW["draw the RGB test pattern<br/>through the direct map"]
+        DRAW --> LOOP([sleep, report jitter, repeat])
     end
 
     SER["<b>kernel/dev/serial.c</b><br/>COM1, polled"]
@@ -104,7 +106,7 @@ and carries `_Static_assert` on every field offset.
 **`Makefile`**
 
 - Compiles the tree twice, once per ABI, and links both binaries.
-- Builds the GPT disk image and the QEMU targets (`run`, `run-fat`, `debug`, `check`).
+- Builds the GPT disk image and the QEMU targets (`run`, `run-fat`, `debug`, `check`, `check-fat`, `jitter`).
 - Picks a toolchain with `TOOLCHAIN=gcc|clang|zig`. `zig` is the one that works on Windows, because mingw binutils cannot emit ELF and MSYS2's LLD is built COFF-only.
 - Source lists are globbed, so a new `.c` or `.asm` anywhere in the tree needs no edit here.
 
@@ -176,7 +178,7 @@ and carries `_Static_assert` on every field offset.
 - Checks the magic in `boot_info_t` and refuses to draw on a mismatch, turning a wrong pointer into a clean stop.
 - Draws three vertical bars, one per colour channel, each a dark-to-bright ramp, plus a one pixel white frame.
 - The pattern is diagnostic, not decorative: a swapped RGB/BGR order shows up as red and blue trading places, and confusing `stride` with `width` makes the frame run diagonally instead of square.
-- Halts forever.
+- Ends as the "main" task: it sleeps, and prints the tick statistics every ten seconds.
 
 **`kernel/arch/x86_64/gdt.c`, `tss.c`, `idt.c`, `isr.asm`**
 
@@ -188,6 +190,23 @@ and carries `_Static_assert` on every field offset.
 - The 8259 PICs are remapped off the exception vectors and fully masked.
 - ACPI: RSDP to XSDT to MADT, every table checksummed; CPUs, IO APICs and IRQ overrides recorded.
 - The Local APIC is mapped uncached and enabled with the timer masked; a self-IPI proves delivery, handling, EOI and return.
+- The APIC timer itself: count silently (for calibration), or raise a vector periodically.
+
+**`kernel/dev/hpet.c`, `kernel/time/timer.c`**
+
+- HPET: found through ACPI, used only as a ruler, because it is the one clock that states its own frequency.
+- Calibrates the APIC timer and the TSC against it: five runs of 10 ms, the median wins.
+- Runs the tick at 1000 Hz and records when each one really arrived. Also counts ticks that never arrived, by asking the APIC when the current one was due.
+
+**`kernel/lib/histogram.c`**
+
+- Records a measurement in constant time without allocating, so an interrupt handler can use it. Exact minimum and maximum, median and p99 within 3%.
+
+**`kernel/sched/sched.c`, `sched_test.c`**
+
+- Fixed-priority preemptive scheduler, 32 levels, round robin within a level. Picking the next task is one `bsr` and one list operation, however many tasks exist.
+- A switch is `isr_common` returning through a different task's interrupt frame. Being preempted and yielding use the same path.
+- Sleeping, periodic tasks with deadlines, and `sched_preempt_disable()`, which the PMM, VMM and heap use to stay consistent.
 
 **`kernel/mm/pmm.c`, `vmm.c`, `heap.c`**
 
@@ -207,10 +226,19 @@ and carries `_Static_assert` on every field offset.
 2. ~~IDT, exception handlers, handler registration, PIC masked, MADT, Local APIC enabled~~ done
 3. ~~physical memory manager, built on the memory map already in `boot_info_t`~~ done
 4. ~~paging, our own page tables, higher-half kernel, heap~~ done
-5. Local APIC timer and its calibration against the HPET
+5. ~~Local APIC timer and its calibration against the HPET~~ done
+6. ~~jitter measurement: histograms, min/median/p99/max, `make jitter`~~ done
+7. ~~deterministic scheduler~~ done
+8. graphics layer: back buffer, drawing primitives, on-screen text
+9. IO APIC and keyboard input, then the reference game as a scheduled task
 
-Steps 1 to 4 are features 2.1 to 2.3 of the research document. Step 5 is where
-timing consistency, the metric the project is judged on, becomes measurable.
+Steps 1 to 4 are features 2 and 3 of the research document, 5 and 7 are feature
+4, and 6 is most of feature 7 - its on-screen display waits for step 8.
+
+Timing consistency, the metric the project is judged on, is now measured on
+every boot. What the numbers mean depends on where they come from: `make check`
+shows mostly the host's jitter, `make jitter` shows only the kernel's, and
+neither is a real machine. That measurement is still to be made.
 
 `poc1/` is frozen. It is the evidence for the research document and stays
 buildable on its own.

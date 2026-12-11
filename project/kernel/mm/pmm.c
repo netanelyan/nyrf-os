@@ -5,6 +5,7 @@
 #include <kernel/memmap.h>
 #include <kernel/vmm.h>
 #include <kernel/cpu.h>
+#include <kernel/sched.h>
 #include <kernel/serial.h>
 
 #include <stddef.h>
@@ -246,7 +247,11 @@ void pmm_reclaim_boot_memory(const boot_info_t *bi)
  * the source of truth. */
 uint64_t pmm_alloc_page(void)
 {
-    for (uint64_t n = 0; n < bitmap_words; n++) {
+    uint64_t phys = 0;
+
+    /* Between finding the bit and setting it, no other task may look. */
+    sched_preempt_disable();
+    for (uint64_t n = 0; n < bitmap_words && phys == 0; n++) {
         uint64_t w = next_word + n;
         if (w >= bitmap_words) {
             w -= bitmap_words;
@@ -259,10 +264,11 @@ uint64_t pmm_alloc_page(void)
              * set in pmm_init() and nothing ever clears them. */
             mark_used(page);
             next_word = w;
-            return page << PMM_PAGE_SHIFT;
+            phys      = page << PMM_PAGE_SHIFT;
         }
     }
-    return 0;
+    sched_preempt_enable();
+    return phys;
 }
 
 void pmm_free_page(uint64_t phys)
@@ -275,6 +281,8 @@ void pmm_free_page(uint64_t phys)
     if (page >= page_count) {
         pmm_fatal("free of an address outside tracked memory", phys);
     }
+
+    sched_preempt_disable();
     if (!page_is_used(page)) {
         pmm_fatal("double free", phys);
     }
@@ -286,6 +294,7 @@ void pmm_free_page(uint64_t phys)
     if (page / 64 < next_word) {
         next_word = page / 64;
     }
+    sched_preempt_enable();
 }
 
 uint64_t pmm_free_count(void)

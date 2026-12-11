@@ -24,6 +24,7 @@
 #include <kernel/memmap.h>
 #include <kernel/pmm.h>
 #include <kernel/cpu.h>
+#include <kernel/sched.h>
 #include <kernel/string.h>
 #include <kernel/serial.h>
 
@@ -179,6 +180,9 @@ void vmm_map_page(uint64_t virt, uint64_t phys, uint64_t flags)
         vmm_fatal("writable and executable page refused", virt);
     }
 
+    /* Two tasks adding the same missing table at once would each link their
+     * own, and one of them would lose the mappings it put there. */
+    sched_preempt_disable();
     uint64_t *pte = walk(virt, 0, 1, (flags & VMM_USER) != 0);
     const uint64_t old = *pte;
 
@@ -190,10 +194,12 @@ void vmm_map_page(uint64_t virt, uint64_t phys, uint64_t flags)
          * has a stale TLB entry to drop. */
         invlpg(virt);
     }
+    sched_preempt_enable();
 }
 
 void vmm_unmap_page(uint64_t virt)
 {
+    sched_preempt_disable();
     uint64_t *pte = walk(virt, 0, 0, 0);
 
     if (pte != NULL && (*pte & PTE_PRESENT)) {
@@ -203,6 +209,7 @@ void vmm_unmap_page(uint64_t virt)
             invlpg(virt);
         }
     }
+    sched_preempt_enable();
 }
 
 uint64_t vmm_translate(uint64_t virt)

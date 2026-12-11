@@ -120,7 +120,10 @@ void idt_register_handler(uint8_t vector, interrupt_handler_t handler);
  * isr.asm with a pointer to the frame described above; declared here because
  * that file and this structure are two halves of one contract. Returns only
  * if a registered handler dealt with the vector; otherwise dumps the
- * registers and halts. */
-void interrupt_dispatch(interrupt_frame_t *frame);
+ * registers and halts.
+ *
+ * Returns the frame isr_common resumes, which belongs to another task if the
+ * scheduler decided to switch. */
+interrupt_frame_t *interrupt_dispatch(interrupt_frame_t *frame);
 
 #endif /* NYRF_IDT_H */

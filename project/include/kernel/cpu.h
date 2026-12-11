@@ -15,6 +15,15 @@
 
 #include <stdint.h>
 
+#define MSR_APIC_BASE 0x1B
+#define MSR_EFER      0xC0000080
+
+#define RFLAGS_IF     (1ULL << 9)  /* interrupts are delivered                 */
+#define EFER_NXE      (1ULL << 11) /* honour the NX bit in page table entries  */
+#define CR0_WP        (1ULL << 16) /* ring 0 obeys read-only pages too         */
+#define CR4_PGE       (1ULL << 7)  /* global pages; toggling it flushes them   */
+#define CR4_LA57      (1ULL << 12) /* five-level paging, which we do not build */
+
 static inline void outb(uint16_t port, uint8_t value)
 {
     __asm__ __volatile__("outb %0, %1" : : "a"(value), "Nd"(port));
@@ -104,19 +113,48 @@ static inline void invlpg(uint64_t addr)
     __asm__ __volatile__("invlpg (%0)" : : "r"(addr) : "memory");
 }
 
+/* The time stamp counter: one read, a few dozen cycles, no device involved,
+ * which is why every measurement in the kernel is made of these.
+ *
+ * The lfence is what makes it a measurement. rdtsc does not wait for earlier
+ * instructions to finish, so without a fence the CPU may read the clock before
+ * the work it was supposed to time is done. */
+static inline uint64_t rdtsc(void)
+{
+    uint32_t lo, hi;
+    __asm__ __volatile__("lfence\n\trdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+
+static inline uint64_t read_rflags(void)
+{
+    uint64_t v;
+    __asm__ __volatile__("pushfq\n\tpopq %0" : "=r"(v));
+    return v;
+}
+
+/* Closes interrupts and returns what RFLAGS was, for irq_restore(). Saving the
+ * old state rather than ending with a plain sti is what lets these nest: a
+ * section entered with interrupts already off leaves them off. */
+static inline uint64_t irq_save(void)
+{
+    const uint64_t flags = read_rflags();
+    __asm__ __volatile__("cli" : : : "memory");
+    return flags;
+}
+
+static inline void irq_restore(uint64_t flags)
+{
+    if (flags & RFLAGS_IF) {
+        __asm__ __volatile__("sti" : : : "memory");
+    }
+}
+
 static inline void cpu_halt_forever(void)
 {
     for (;;) {
         __asm__ __volatile__("cli; hlt");
     }
 }
-
-#define MSR_APIC_BASE 0x1B
-#define MSR_EFER      0xC0000080
-
-#define EFER_NXE      (1ULL << 11) /* honour the NX bit in page table entries  */
-#define CR0_WP        (1ULL << 16) /* ring 0 obeys read-only pages too         */
-#define CR4_PGE       (1ULL << 7)  /* global pages; toggling it flushes them   */
-#define CR4_LA57      (1ULL << 12) /* five-level paging, which we do not build */
 
 #endif /* NYRF_CPU_H */

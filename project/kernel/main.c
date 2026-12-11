@@ -4,8 +4,10 @@
  * 3 of the research document: our own GDT, TSS and IDT; the physical memory
  * manager; our own page tables with the kernel in the higher half; the heap;
  * the ACPI MADT; the legacy PICs silenced and the Local APIC enabled. Each
- * layer runs a self-test on every boot. Then it draws one static test pattern
- * into the framebuffer and halts. No timer and no scheduler yet.
+ * layer runs a self-test on every boot. After those come the calibrated tick
+ * and its measurements, and the scheduler: features 4 and 7. Then it draws one
+ * static test pattern into the framebuffer, and from there on reports how
+ * punctual the tick is every few seconds.
  *
  * The pattern is graded on purpose (section 3.4):
  *   - three vertical bars, one per colour channel, each a dark-to-bright ramp.
@@ -36,6 +38,10 @@
 #include <kernel/acpi.h>
 #include <kernel/pic.h>
 #include <kernel/lapic.h>
+#include <kernel/hpet.h>
+#include <kernel/histogram.h>
+#include <kernel/timer.h>
+#include <kernel/sched.h>
 #include <kernel/cpu.h>
 
 /* Deliberate fault, to prove the exception path actually runs.
@@ -46,6 +52,7 @@
  *   3   write into kernel .text      -> #PF, error 0x3: present, write
  *   4   call into kernel .bss        -> #PF, error 0x11: present, fetch (NX)
  *   5   read through a null pointer  -> #PF, error 0x0, CR2 = 0
+ *   6   overflow a task's stack      -> #DF, vector 8, on the IST stack
  *
  * Not a vector number, because 0 is a real vector and would collide with
  * "off". Cases 1 and 2 exercise both stub shapes - one pushes a dummy error
@@ -54,7 +61,9 @@
  * page tables enforce what they claim: read-only code, non-executable data,
  * and no mapping at all at address 0. Case 5 could not work before our own
  * page tables: the firmware identity-maps page 0, so a null read used to
- * quietly succeed.
+ * quietly succeed. Case 6 proves that the page below a task's stack is
+ * unmapped, and that the double fault handler survives having no stack to be
+ * called on.
  *
  * Overridable from the build, so proving it does not mean editing the file:
  *   make run-fat KERNEL_CFLAGS_EXTRA=-DNYRF_TEST_FAULT=2
@@ -62,6 +71,9 @@
 #ifndef NYRF_TEST_FAULT
 #define NYRF_TEST_FAULT 0
 #endif
+
+/* How often the tick statistics are printed once the kernel is up. */
+#define REPORT_SECONDS 10
 
 /* Packs one pixel for whatever byte order the firmware reported.
  *
@@ -85,6 +97,23 @@ static inline uint32_t pack(uint32_t format, uint8_t r, uint8_t g, uint8_t b)
                ? ((uint32_t)b << 16) | ((uint32_t)g << 8) | r
                : ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
 }
+
+#if NYRF_TEST_FAULT == 6
+/* Would take 2^64 calls to end, and uses its frame after each one so that the
+ * compiler cannot turn the recursion into a loop. */
+static uint64_t overflow_stack(uint64_t depth)
+{
+    volatile uint64_t frame[32];
+    frame[0] = depth;
+    return (depth == UINT64_MAX) ? 0 : overflow_stack(depth + 1) + frame[0];
+}
+
+static void overflow_task(void *arg)
+{
+    (void)arg;
+    (void)overflow_stack(0);
+}
+#endif
 
 #if NYRF_TEST_FAULT == 4
 /* Will hold a ret instruction: perfectly valid code, on a page mapped
@@ -216,6 +245,26 @@ void kernel_main(boot_info_t *bi_phys)
     lapic_init(acpi_madt.lapic_address);
     lapic_self_test();
 
+    /* Roadmap step 5: the tick, and how punctual it is. The HPET is the only
+     * clock that states its own frequency, so without one there is nothing to
+     * calibrate against - and a tick of unknown length is worse than none for
+     * a kernel judged on its timing. */
+    if (hpet_init() != 0) {
+        serial_puts("[kern]  FATAL: no HPET to calibrate the timer with\n");
+        cpu_halt_forever();
+    }
+    hist_self_test();
+    timer_init();
+    timer_self_test();
+
+    /* From here on this function is a task like any other. */
+    sched_init();
+#if NYRF_TEST_FAULT == 6
+    serial_puts("[kern]  provoking a stack overflow in a task\n");
+    sched_create("overflow", overflow_task, NULL, SCHED_PRIO_HIGH);
+#endif
+    sched_self_test();
+
     serial_printf("[kern]  fb=%x %ux%u stride=%u\n",
                   bi->fb_base, (uint64_t)bi->width,
                   (uint64_t)bi->height, (uint64_t)bi->stride);
@@ -292,13 +341,13 @@ void kernel_main(boot_info_t *bi_phys)
     }
 
     /* The string make check greps for. Ten runs have to reach this line. */
-    serial_puts("[kern]  test pattern drawn, halting\n");
+    serial_puts("[kern]  test pattern drawn, scheduler running\n");
 
-    /* Halt forever. Interrupts are masked again after the APIC self-test and
-     * the timer is not running, so there is nothing to wake up for - and
-     * nothing this kernel could usefully do next until the scheduler exists.
-     * The loop is around hlt because an NMI would resume execution past it. */
+    /* Nothing is left to bring up. This task now sleeps, idle halts the CPU
+     * between ticks, and the only work is to report how the tick is doing. */
     for (;;) {
-        __asm__ __volatile__("hlt");
+        timer_stats_reset();
+        sched_sleep(REPORT_SECONDS * TIMER_HZ);
+        timer_stats_report("running");
     }
 }
