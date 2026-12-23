@@ -40,7 +40,7 @@ static void row(canvas_t *c, int y, const char *label, const char *value, int w)
 static void a_draw(window_t *w, canvas_t *c)
 {
     const int cw = w->content->w;
-    gfx_gradient(c, 0, 0, cw, w->content->h, GFX_RGB(0x1b1c24), GFX_RGB(UI_WINDOW));
+    gfx_gradient(c, 0, 0, cw, w->content->h, GFX_RGB(UI_BAR), GFX_RGB(UI_WINDOW));
     icon_draw(c, ICON_ABOUT, (cw - 92) / 2, 26, 92);
     text_draw_centered(c, face_bold, 26, cw / 2, 158, GFX_RGB(UI_TEXT), "nyrf OS");
     text_draw_centered(c, face_regular, 13, cw / 2, 182, GFX_RGB(UI_TEXT2), "POC 2  \xC2\xB7  x86-64  \xC2\xB7  built from scratch");

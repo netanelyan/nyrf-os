@@ -10,7 +10,11 @@
  * A right click is a menu: open, rename (in place, as F2 does), move to the
  * Trash (as Delete does) - ~/.trash, a place of its own, emptied from its
  * menu - and on the empty space, a new folder or text file, or the folder
- * in the terminal. */
+ * in the terminal.
+ *
+ * Anything can be dragged onto a folder, a place down the side or a crumb
+ * of the path, and is moved there; with Ctrl held, copied. Onto the Trash,
+ * it is thrown away. */
 
 #include "widgets.h"
 
@@ -50,7 +54,17 @@ typedef struct {
     rect_t       crumb[16];
     char         crumb_path[16][VFS_PATH_MAX];
     int          ncrumbs;
+    int          drag;       /* the item the button went down on, or -1 */
+    int          dragging;   /* ...and it has moved far enough to be a drag */
+    int          drag_x, drag_y, drag_sx, drag_sy;
+    int          drop_kind;  /* DROP_*: where letting go would put it */
+    int          drop_index;
 } files_t;
+
+#define DROP_NONE  0
+#define DROP_ITEM  1 /* a folder in the view */
+#define DROP_PLACE 2
+#define DROP_CRUMB 3
 
 static const struct {
     const char *label, *path;
@@ -431,6 +445,138 @@ static void open_item(window_t *w, int i)
     }
 }
 
+/* -- dragging ------------------------------------------------------------------------------- */
+
+/* A file, or a directory and all under it, copied to a new name. */
+static int copy_tree(const char *from, const char *to)
+{
+    vfs_node_t *n;
+    if (vfs_lookup(from, NULL, &n) != VFS_OK) {
+        return VFS_ENOENT;
+    }
+    if (n->type != VFS_DIR) {
+        char    *data = NULL;
+        uint64_t len  = 0;
+        int      r    = vfs_read_file(from, NULL, &data, &len);
+        if (r != VFS_OK) {
+            return r;
+        }
+        r = vfs_write_file(to, NULL, data != NULL ? data : "", len, 0);
+        kfree(data);
+        return r;
+    }
+    int r = vfs_mkdir_p(to, NULL);
+    if (r != VFS_OK) {
+        return r;
+    }
+    vfs_dirent_t e;
+    for (uint64_t i = 0; vfs_readdir(n, i, &e) > 0; i++) {
+        char a[VFS_PATH_MAX], b[VFS_PATH_MAX];
+        ksnprintf(a, sizeof(a), "%s/%s", from, e.name);
+        ksnprintf(b, sizeof(b), "%s/%s", to, e.name);
+        if ((r = copy_tree(a, b)) != VFS_OK) {
+            return r;
+        }
+    }
+    return VFS_OK;
+}
+
+static rect_t item_rect(const window_t *w, int i);
+static int    item_at(const window_t *w, int x, int y);
+static rect_t place_rect(int i);
+
+/* Where letting go at (x, y) would put what is dragged: a folder in the
+ * view, a place, or a crumb above the folder shown. */
+static void drop_target(window_t *w, int x, int y)
+{
+    files_t *f   = F(w);
+    f->drop_kind = DROP_NONE;
+    const int i  = item_at(w, x, y);
+    if (i >= 0 && i != f->drag && f->items[i].type == VFS_DIR) {
+        f->drop_kind = DROP_ITEM, f->drop_index = i;
+        return;
+    }
+    for (int p = 0; p < PLACES; p++) {
+        if (rect_contains(place_rect(p), x, y) && strcmp(places[p].path, f->path) != 0) {
+            f->drop_kind = DROP_PLACE, f->drop_index = p;
+            return;
+        }
+    }
+    for (int c = 0; c + 1 < f->ncrumbs; c++) {
+        if (rect_contains(f->crumb[c], x, y)) {
+            f->drop_kind = DROP_CRUMB, f->drop_index = c;
+            return;
+        }
+    }
+}
+
+static int drop_dir(const files_t *f, char *out, size_t cap)
+{
+    switch (f->drop_kind) {
+    case DROP_ITEM: child_path(f, f->items[f->drop_index].name, out, cap); return 1;
+    case DROP_PLACE: ksnprintf(out, cap, "%s", places[f->drop_index].path); return 1;
+    case DROP_CRUMB: ksnprintf(out, cap, "%s", f->crumb_path[f->drop_index]); return 1;
+    default: return 0;
+    }
+}
+
+/* The name of where it would go, for the label under the pointer. */
+static const char *drop_name(const files_t *f)
+{
+    switch (f->drop_kind) {
+    case DROP_ITEM: return f->items[f->drop_index].name;
+    case DROP_PLACE: return places[f->drop_index].label;
+    case DROP_CRUMB: {
+        const char *p = f->crumb_path[f->drop_index], *base = p;
+        for (const char *c = p; *c != '\0'; c++) {
+            base = *c == '/' && c[1] != '\0' ? c + 1 : base;
+        }
+        return strcmp(p, NYSH_HOME) == 0 ? "Home" : strcmp(p, "/") == 0 ? "Computer" : base;
+    }
+    default: return "";
+    }
+}
+
+static void drop(window_t *w, int copy)
+{
+    files_t *f = F(w);
+    char     dir[VFS_PATH_MAX], from[VFS_PATH_MAX], name[VFS_NAME_MAX + 1], to[VFS_PATH_MAX];
+    if (f->drag < 0 || f->drag >= f->n || !drop_dir(f, dir, sizeof(dir))) {
+        return;
+    }
+    if (!copy && strcmp(dir, TRASH) == 0) {
+        to_trash(w, f->drag);
+        return;
+    }
+    child_path(f, f->items[f->drag].name, from, sizeof(from));
+    const size_t fl = strlen(from);
+    if (strncmp(dir, from, fl) == 0 && (dir[fl] == '\0' || dir[fl] == '/')) {
+        gui_notify("Files", "A folder cannot go inside itself.");
+        return;
+    }
+    vfs_mkdir_p(dir, NULL); /* a place, perhaps not made yet */
+    unique_in(dir, f->items[f->drag].name, name, sizeof(name));
+    ksnprintf(to, sizeof(to), "%s%s%s", dir, strcmp(dir, "/") == 0 ? "" : "/", name);
+    int r;
+    if (copy) {
+        r = copy_tree(from, to);
+    } else if ((r = vfs_rename(from, to, NULL)) != VFS_OK) {
+        /* Another filesystem - the disk's home and the RAM's /tmp - cannot
+         * rename across: copied, then the original removed. */
+        r = copy_tree(from, to);
+        if (r == VFS_OK) {
+            r = remove_tree(from);
+        }
+    }
+    if (r != VFS_OK) {
+        char msg[112];
+        ksnprintf(msg, sizeof(msg), "Could not %s it: %s", copy ? "copy" : "move", vfs_strerror(r));
+        gui_notify("Files", msg);
+    }
+    f->selected = -1;
+    refresh(w);
+}
+
 /* -- layout -------------------------------------------------------------------------------- */
 
 static rect_t area(const window_t *w)
@@ -489,7 +635,7 @@ static rect_t tool_rect(const window_t *w, int t)
  * to its end once it is longer than the field. */
 static void name_field(canvas_t *v, rect_t r, const files_t *f, int size, int base, int centre)
 {
-    gfx_rrect(v, r.x, r.y, r.w, r.h, 5, GFX_RGB(0x0e0f13));
+    gfx_rrect(v, r.x, r.y, r.w, r.h, 5, GFX_RGB(UI_FIELD));
     gfx_rrect_stroke(v, r.x, r.y, r.w, r.h, 5, GFX_RGB(ui_accent));
     canvas_t  in = canvas_sub(v, r.x + 3, r.y + 1, r.w - 6, r.h - 2);
     in.ox        = v->ox;
@@ -517,7 +663,7 @@ static void draw_toolbar(window_t *w, canvas_t *c)
         const int    enabled = t == TOOL_BACK ? f->nback > 0 : t == TOOL_FWD ? f->nfwd > 0 : 1;
         const int    on      = (t == TOOL_GRID && !f->list) || (t == TOOL_LIST && f->list);
         if (on || (f->hover_tool == t && enabled)) {
-            gfx_rrect(c, r.x, r.y, r.w, r.h, 7, on ? gfx_rgba(0xFFFFFF, 26) : gfx_rgba(0xFFFFFF, 14));
+            gfx_rrect(c, r.x, r.y, r.w, r.h, 7, on ? gfx_rgba(UI_INK, 26) : gfx_rgba(UI_INK, 14));
         }
         static const int glyph[] = { 0, GLYPH_BACK, GLYPH_FORWARD, GLYPH_GRID, GLYPH_LIST };
         ui_glyph(c, glyph[t], r.x + r.w / 2, r.y + r.h / 2, 14, GFX_RGB(enabled ? UI_TEXT : UI_TEXT3));
@@ -585,6 +731,10 @@ static void draw_sidebar(window_t *w, canvas_t *c)
     for (int i = 0; i < PLACES; i++) {
         const int sel = strcmp(f->path, places[i].path) == 0;
         ui_sidebar_item(c, place_rect(i), ICON_FOLDER, places[i].label, sel, f->hover_place == i);
+        if (f->dragging && f->drop_kind == DROP_PLACE && f->drop_index == i) {
+            const rect_t r = place_rect(i);
+            gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 7, GFX_RGB(ui_accent));
+        }
     }
 }
 
@@ -619,9 +769,15 @@ static void draw_items(window_t *w, canvas_t *c)
         }
         const vfs_dirent_t *e   = &f->items[i];
         const int           sel = i == f->selected;
+        const int           tgt = f->dragging && f->drop_kind == DROP_ITEM && f->drop_index == i;
+        if (tgt) {
+            const rect_t b = f->list ? r : rect_make(r.x + 6, r.y + 2, r.w - 12, r.h - 4);
+            gfx_rrect(v, b.x, b.y, b.w, b.h, 9, gfx_rgba(ui_accent, 46));
+            gfx_rrect_stroke(v, b.x, b.y, b.w, b.h, 9, GFX_RGB(ui_accent));
+        }
         if (f->list) {
             if (sel || i == f->hover) {
-                gfx_rrect(v, r.x, r.y, r.w, r.h, 7, sel ? gfx_rgba(ui_accent, 70) : gfx_rgba(0xFFFFFF, 10));
+                gfx_rrect(v, r.x, r.y, r.w, r.h, 7, sel ? gfx_rgba(ui_accent, 70) : gfx_rgba(UI_INK, 10));
             }
             icon_draw(v, icon_of(e), r.x + 12, r.y + 6, 18);
             const int b = r.y + (r.h + m.cap) / 2;
@@ -656,7 +812,7 @@ static void draw_items(window_t *w, canvas_t *c)
         } else {
             if (sel || i == f->hover) {
                 gfx_rrect(v, r.x + 6, r.y + 2, r.w - 12, r.h - 4, 10,
-                          sel ? gfx_rgba(ui_accent, 70) : gfx_rgba(0xFFFFFF, 10));
+                          sel ? gfx_rgba(ui_accent, 70) : gfx_rgba(UI_INK, 10));
             }
             icon_draw(v, icon_of(e), r.x + (r.w - 52) / 2, r.y + 10, 52);
             if (i == f->editing) {
@@ -697,6 +853,32 @@ static void draw_status(window_t *w, canvas_t *c)
     text_draw_ex(c, face_regular, 12, SIDEBAR_W + 16, y + 18, GFX_RGB(UI_TEXT2), text, 0, w->content->w - SIDEBAR_W - 32);
 }
 
+/* What is being carried, beside the pointer, and where it would go. */
+static void draw_drag(window_t *w, canvas_t *c)
+{
+    files_t *f = F(w);
+    if (f->drop_kind == DROP_CRUMB) {
+        const rect_t r = f->crumb[f->drop_index];
+        gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 7, GFX_RGB(ui_accent));
+    }
+    const vfs_dirent_t *e    = &f->items[f->drag];
+    const int           copy = (input_modifiers() & MOD_CTRL) != 0;
+    char                what[VFS_NAME_MAX + 48];
+    if (f->drop_kind == DROP_NONE) {
+        ksnprintf(what, sizeof(what), "%s", e->name);
+    } else if (!copy && f->drop_kind == DROP_PLACE && strcmp(places[f->drop_index].path, TRASH) == 0) {
+        ksnprintf(what, sizeof(what), "Move to the Trash");
+    } else {
+        ksnprintf(what, sizeof(what), "%s to %s", copy ? "Copy" : "Move", drop_name(f));
+    }
+    const int tw = text_width(face_regular, 12, what);
+    const int x = f->drag_x + 14, y = f->drag_y + 10, wd = 40 + (tw < 220 ? tw : 220);
+    gfx_rrect(c, x, y, wd, 30, 8, gfx_rgba(UI_RAISED, 235));
+    gfx_rrect_stroke(c, x, y, wd, 30, 8, gfx_rgba(UI_INK, 30));
+    icon_draw(c, icon_of(e), x + 8, y + 6, 18);
+    text_draw_ex(c, face_regular, 12, x + 32, y + 19, GFX_RGB(f->drop_kind ? UI_TEXT : UI_TEXT2), what, 0, 220);
+}
+
 static void f_draw(window_t *w, canvas_t *c)
 {
     gfx_fill(c, 0, 0, w->content->w, w->content->h, GFX_RGB(UI_WINDOW));
@@ -704,6 +886,9 @@ static void f_draw(window_t *w, canvas_t *c)
     draw_toolbar(w, c);
     draw_status(w, c);
     draw_sidebar(w, c);
+    if (F(w)->dragging) {
+        draw_drag(w, c);
+    }
 }
 
 /* -- input ------------------------------------------------------------------------------------------- */
@@ -767,6 +952,19 @@ static void f_event(window_t *w, const gui_event_t *e)
     files_t *f = F(w);
     switch (e->type) {
     case GUI_MOUSE_MOVE:
+        if (f->drag >= 0 && (e->buttons & MOUSE_LEFT)) {
+            const int dx = e->x - f->drag_sx, dy = e->y - f->drag_sy;
+            if (!f->dragging && dx * dx + dy * dy > 36) {
+                f->dragging = 1;
+            }
+            if (f->dragging) {
+                f->drag_x = e->x, f->drag_y = e->y;
+                drop_target(w, e->x, e->y);
+                gui_redraw(w);
+            }
+            break;
+        }
+        /* fall through */
     case GUI_LEAVE: {
         int hp = -1, ht = 0, hi = -1;
         if (e->type == GUI_MOUSE_MOVE) {
@@ -836,10 +1034,24 @@ static void f_event(window_t *w, const gui_event_t *e)
             const int i = item_at(w, e->x, e->y);
             if (i >= 0 && e->clicks >= 2 && i == f->selected) {
                 open_item(w, i);
-            } else if (i != f->selected) {
-                f->selected = i;
-                gui_redraw(w);
+            } else {
+                if (i != f->selected) {
+                    f->selected = i;
+                    gui_redraw(w);
+                }
+                /* Perhaps the start of a drag. */
+                f->drag    = i;
+                f->drag_sx = e->x, f->drag_sy = e->y;
             }
+        }
+        break;
+    case GUI_MOUSE_UP:
+        if (f->drag >= 0) {
+            if (f->dragging) {
+                drop(w, (input_modifiers() & MOD_CTRL) != 0);
+            }
+            f->drag = -1, f->dragging = 0, f->drop_kind = DROP_NONE;
+            gui_redraw(w);
         }
         break;
     case GUI_WHEEL:
@@ -909,8 +1121,8 @@ static void f_event(window_t *w, const gui_event_t *e)
 static void f_tick(window_t *w)
 {
     files_t *f = F(w);
-    if (f->editing >= 0) {
-        return;
+    if (f->editing >= 0 || f->drag >= 0) {
+        return; /* not under a rename or a drag: the indices would move */
     }
     if (!read_dir(f)) {
         go(w, NYSH_HOME, 0);
@@ -937,6 +1149,7 @@ static void f_open(window_t *w)
     f->hover       = -1;
     f->hover_place = -1;
     f->editing     = -1;
+    f->drag        = -1;
     ksnprintf(f->path, sizeof(f->path), "/");
     go(w, NYSH_HOME, 0);
 }

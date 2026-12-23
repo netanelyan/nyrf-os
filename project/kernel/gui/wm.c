@@ -222,7 +222,7 @@ static void paint_buttons(canvas_t *c, const window_t *w, int x, int y, int lit)
     for (int i = 0; i < 3; i++) {
         const int32_t bx = FX(x + 20 + 20 * i), by = FX(cy);
         const int     on = lit || w->hover;
-        gfx_circle(c, bx, by, FX(6) + 32, on ? GFX_RGB(colors[i]) : gfx_rgba(0xFFFFFF, 36));
+        gfx_circle(c, bx, by, FX(6) + 32, on ? GFX_RGB(colors[i]) : gfx_rgba(UI_INK, 36));
         if (!w->hover) {
             continue;
         }
@@ -265,7 +265,7 @@ static void paint_frame(canvas_t *c, const window_t *w, int x, int y, int focuse
         text_draw_ex(c, face_bold, 13, tx, base, GFX_RGB(focused ? UI_TEXT : UI_TEXT3), t, 0, maxw);
     }
     gfx_blit_rounded(c, x, y + TITLE_H, w->content, fw, fh - TITLE_H, WIN_RADIUS, CORNER_BL | CORNER_BR, 255);
-    gfx_rrect_stroke(c, x, y, fw, fh, WIN_RADIUS, gfx_rgba(0xFFFFFF, focused ? 30 : 20));
+    gfx_rrect_stroke(c, x, y, fw, fh, WIN_RADIUS, gfx_rgba(UI_INK, focused ? 30 : 20));
 }
 
 static int ease_out(int t)

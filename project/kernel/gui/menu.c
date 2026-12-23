@@ -83,14 +83,14 @@ void menu_paint(canvas_t *c)
         return;
     }
     gfx_shadow(c, m.r, &sh, 8, 150);
-    desktop_glass(c, m.r, 10, gfx_rgba(0x1a1b22, 215));
-    gfx_rrect_stroke(c, m.r.x, m.r.y, m.r.w, m.r.h, 10, gfx_rgba(0xFFFFFF, 40));
+    desktop_glass(c, m.r, 10, gfx_rgba(UI_GLASS, 215));
+    gfx_rrect_stroke(c, m.r.x, m.r.y, m.r.w, m.r.h, 10, gfx_rgba(UI_INK, 40));
     text_metrics_t tm;
     text_metrics(face_regular, 13, &tm);
     for (int i = 0; i < m.n; i++) {
         const int y = item_y(i);
         if (m.item[i].flags & MENU_SEPARATOR) {
-            gfx_fill(c, m.r.x + 10, y + SEP_H / 2, m.r.w - 20, 1, gfx_rgba(0xFFFFFF, 30));
+            gfx_fill(c, m.r.x + 10, y + SEP_H / 2, m.r.w - 20, 1, gfx_rgba(UI_INK, 30));
             continue;
         }
         const int off = (m.item[i].flags & MENU_DISABLED) != 0;

@@ -16,7 +16,7 @@ void ui_button(canvas_t *c, rect_t r, const char *label, int primary, int hover)
     const uint32_t bg = primary ? (hover ? gfx_lerp(GFX_RGB(ui_accent), 0xFFFFFFFFu, 30) : GFX_RGB(ui_accent))
                                 : GFX_RGB(hover ? UI_HOVER : UI_RAISED);
     gfx_rrect(c, r.x, r.y, r.w, r.h, 8, bg);
-    gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 8, gfx_rgba(0xFFFFFF, primary ? 40 : 22));
+    gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 8, gfx_rgba(UI_INK, primary ? 40 : 22));
     text_metrics_t m;
     text_metrics(face_bold, 13, &m);
     text_draw_centered(c, face_bold, 13, r.x + r.w / 2, r.y + (r.h + m.cap) / 2,
@@ -25,7 +25,7 @@ void ui_button(canvas_t *c, rect_t r, const char *label, int primary, int hover)
 
 void ui_sidebar(canvas_t *c, rect_t r)
 {
-    gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(0x1b1c22));
+    gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(UI_BAR));
     gfx_fill(c, r.x + r.w - 1, r.y, 1, r.h, GFX_RGB(UI_LINE));
 }
 
@@ -34,7 +34,7 @@ void ui_sidebar_item(canvas_t *c, rect_t r, int icon, const char *label, int sel
     if (selected) {
         gfx_rrect(c, r.x, r.y, r.w, r.h, 7, gfx_rgba(ui_accent, 60));
     } else if (hover) {
-        gfx_rrect(c, r.x, r.y, r.w, r.h, 7, gfx_rgba(0xFFFFFF, 14));
+        gfx_rrect(c, r.x, r.y, r.w, r.h, 7, gfx_rgba(UI_INK, 14));
     }
     int x = r.x + 10;
     if (icon > 0) {
@@ -55,12 +55,12 @@ void ui_section(canvas_t *c, int x, int y, const char *title)
 void ui_card(canvas_t *c, rect_t r)
 {
     gfx_rrect(c, r.x, r.y, r.w, r.h, 12, GFX_RGB(UI_CARD));
-    gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 12, gfx_rgba(0xFFFFFF, 14));
+    gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 12, gfx_rgba(UI_INK, 14));
 }
 
 void ui_toggle(canvas_t *c, int x, int y, int on)
 {
-    gfx_rrect(c, x, y, 38, 22, 11, on ? GFX_RGB(ui_accent) : GFX_RGB(0x3a3b44));
+    gfx_rrect(c, x, y, 38, 22, 11, on ? GFX_RGB(ui_accent) : GFX_RGB(UI_HOVER));
     gfx_circle(c, FX(on ? x + 27 : x + 11), FX(y + 11), FX(9), 0xFFFFFFFFu);
 }
 
@@ -72,7 +72,7 @@ void ui_scrollbar(canvas_t *c, rect_t track, int total, int visible, int offset)
     int h = track.h * visible / total;
     h     = h < 24 ? 24 : h;
     const int y = track.y + (int)((int64_t)(track.h - h) * offset / (total - visible));
-    gfx_rrect(c, track.x, y, track.w, h, track.w / 2, gfx_rgba(0xFFFFFF, 60));
+    gfx_rrect(c, track.x, y, track.w, h, track.w / 2, gfx_rgba(UI_INK, 60));
 }
 
 /* Line glyphs, two pixels wide, centred on (cx, cy), size across. */

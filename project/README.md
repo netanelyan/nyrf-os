@@ -591,16 +591,31 @@ glyphs placed to a quarter pixel and cached.
 **Windows** move by their title bar, resize from any edge, maximize with a
 double click or the green button, snap to a half of the screen when dragged
 to its edge (or with Super and the arrows), and minimize into the dock.
-Alt+Tab switches, Alt+F4 closes. Opening, closing and minimizing animate.
+Alt+F4 closes. Opening, closing and minimizing animate. Alt+Tab, held, shows
+every window as it looks now, scaled down from its own pixels: Tab moves on,
+Shift+Tab back, a click picks one, and letting go of Alt brings it to the
+front, out of the dock if it was there. A quick Alt+Tab is the old switch
+to the window behind ([`switcher.c`](kernel/gui/switcher.c)).
+
+**Dark or light.** Settings chooses between them, and the choice is kept.
+The interface's colours are a palette read at run time, not constants, so
+the switch redraws everything at once, its highlighting in Text included.
+Translucent marks such as hovers and edges are drawn in an "ink" that is
+white on dark and black on light. Pictures, web pages, the game and the
+terminal's own themes keep their colours.
 
 **The apps:** Terminal, as many windows as wanted, each with its own
 shell (Super+Enter); Files (places, crumbs, a grid or a list, double
-click to open; new folders and files, renaming in place, a Trash); Text, an
-editor with highlighting for C, shell and Markdown, undo and redo, sharing
-the terminal's clipboard; Viewer, for pictures; Monitor (load over the last
-minute, every task's share, the timer's health); Settings (wallpaper, accent
-colour, the terminal's theme, size and prompt - kept in `~/.config/desktop`);
-Calculator; About; and Comet.
+click to open; new folders and files, renaming in place, a Trash; anything
+dragged onto a folder, a place or a crumb is moved there, or copied with
+Ctrl held, across filesystems too); Text, an editor with up to eight files
+as tabs (Ctrl+T, Ctrl+W, Ctrl+Tab), find (Ctrl+F: every match marked,
+"3 of 12", Enter and Shift+Enter or F3) and replace (Ctrl+H, one at a
+time or all), highlighting for C, shell and Markdown, undo and redo,
+sharing the terminal's clipboard; Viewer, for pictures; Monitor (load over
+the last minute, every task's share, the timer's health); Settings (dark or
+light, wallpaper, accent colour, the terminal's theme, size and prompt -
+kept in `~/.config/desktop`); Calculator; About; and Comet.
 
 **Pictures.** [`kernel/gfx/png.c`](kernel/gfx/png.c) decodes every kind of
 PNG: grey, RGB and palette images, with or without alpha or `tRNS`, at every

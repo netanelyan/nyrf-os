@@ -105,15 +105,31 @@ struct window {
 
 /* -- the palette ------------------------------------------------------------------------- */
 
-#define UI_WINDOW   0x17181d /* content */
-#define UI_TITLE    0x202127 /* title bars */
-#define UI_CARD     0x23242b
-#define UI_RAISED   0x2b2c34
-#define UI_HOVER    0x33343d
-#define UI_LINE     0x2e2f37
-#define UI_TEXT     0xeceef4
-#define UI_TEXT2    0xa3a6b3
-#define UI_TEXT3    0x6d707d
+/* Dark or light (ui_set_light): the colours of everything that is not a
+ * picture, chosen in Settings. */
+enum {
+    UIC_WINDOW, UIC_TITLE, UIC_CARD, UIC_RAISED, UIC_HOVER, UIC_LINE, UIC_TEXT, UIC_TEXT2, UIC_TEXT3,
+    UIC_INK, UIC_BASE, UIC_GUTTER, UIC_FIELD, UIC_BAR, UIC_GLASS, UIC_COUNT
+};
+extern uint32_t ui_palette[UIC_COUNT];
+extern int      ui_light;
+void            ui_set_light(int on); /* and everything drawn again */
+
+#define UI_WINDOW (ui_palette[UIC_WINDOW]) /* content */
+#define UI_TITLE  (ui_palette[UIC_TITLE])  /* title bars */
+#define UI_CARD   (ui_palette[UIC_CARD])
+#define UI_RAISED (ui_palette[UIC_RAISED])
+#define UI_HOVER  (ui_palette[UIC_HOVER])
+#define UI_LINE   (ui_palette[UIC_LINE])
+#define UI_TEXT   (ui_palette[UIC_TEXT])
+#define UI_TEXT2  (ui_palette[UIC_TEXT2])
+#define UI_TEXT3  (ui_palette[UIC_TEXT3])
+#define UI_INK    (ui_palette[UIC_INK])    /* translucent marks: hovers, edges - white on dark, black on light */
+#define UI_BASE   (ui_palette[UIC_BASE])   /* where text is edited and read */
+#define UI_GUTTER (ui_palette[UIC_GUTTER])
+#define UI_FIELD  (ui_palette[UIC_FIELD])  /* an input field's inside */
+#define UI_BAR    (ui_palette[UIC_BAR])    /* a second bar, under a title */
+#define UI_GLASS  (ui_palette[UIC_GLASS])  /* the tint of glass: menus, the launcher, the dock */
 #define UI_RED      0xff5f57
 #define UI_YELLOW   0xfebc2e
 #define UI_GREEN    0x28c840

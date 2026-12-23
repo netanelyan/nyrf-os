@@ -166,18 +166,18 @@ void launcher_paint(canvas_t *c)
         gfx_shadow_make(&sh, 18, 30);
     }
     gfx_shadow(c, p, &sh, 16, 170);
-    desktop_glass(c, p, 18, gfx_rgba(0x15161c, 205));
-    gfx_rrect_stroke(c, p.x, p.y, p.w, p.h, 18, gfx_rgba(0xFFFFFF, 44));
+    desktop_glass(c, p, 18, gfx_rgba(UI_GLASS, 205));
+    gfx_rrect_stroke(c, p.x, p.y, p.w, p.h, 18, gfx_rgba(UI_INK, 44));
 
     /* The field: a magnifier, the query or a hint, the caret. */
     const int cy = p.y + FIELD_H / 2;
-    gfx_circle(c, FX(p.x + 30), FX(cy - 2), FX(7), gfx_rgba(0xFFFFFF, 200));
-    gfx_circle(c, FX(p.x + 30), FX(cy - 2), FX(5), GFX_RGB(0x2a2b33));
+    gfx_circle(c, FX(p.x + 30), FX(cy - 2), FX(7), gfx_rgba(UI_INK, 200));
+    gfx_circle(c, FX(p.x + 30), FX(cy - 2), FX(5), GFX_RGB(UI_GLASS));
     static int32_t segs[64][4];
     path_t         h;
     path_init(&h, segs, 64);
     path_stroke(&h, FX(p.x + 35), FX(cy + 3), FX(p.x + 40), FX(cy + 8), 560);
-    path_fill(c, &h, gfx_rgba(0xFFFFFF, 200));
+    path_fill(c, &h, gfx_rgba(UI_INK, 200));
     text_metrics_t m;
     text_metrics(face_regular, 19, &m);
     const int base = cy + m.cap / 2;
@@ -191,7 +191,7 @@ void launcher_paint(canvas_t *c)
     if (nresults == 0) {
         return;
     }
-    gfx_fill(c, p.x + 16, p.y + FIELD_H, p.w - 32, 1, gfx_rgba(0xFFFFFF, 26));
+    gfx_fill(c, p.x + 16, p.y + FIELD_H, p.w - 32, 1, gfx_rgba(UI_INK, 26));
 
     for (int k = 0; k < ROWS && first + k < nresults; k++) {
         const int       i = first + k;

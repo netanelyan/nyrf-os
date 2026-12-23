@@ -79,6 +79,12 @@ void launcher_paint(canvas_t *c);
 int  launcher_key(const input_event_t *ev);
 int  launcher_mouse(int x, int y, uint8_t down);
 
+/* switcher.c: Alt+Tab, every window as it looks now */
+int  switcher_key(const input_event_t *ev);
+int  switcher_mouse(int x, int y, uint8_t down);
+int  switcher_tick(void); /* 1 while it is open: the desktop's tick comes again soon */
+void switcher_paint(canvas_t *c);
+
 /* -- icons.c --------------------------------------------------------------------------------- */
 
 #define ICON_TERMINAL 1

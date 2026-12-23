@@ -541,13 +541,13 @@ static void dock_paint(canvas_t *c, uint64_t now)
     if (dock_bg != NULL && dock_bg->w == d.w && dock_bg->h == d.h) {
         gfx_blit(c, d.x, d.y, dock_bg, rect_make(0, 0, d.w, d.h), 255);
     } else {
-        desktop_glass(c, d, DOCK_RADIUS, gfx_rgba(0x14151b, 120));
+        desktop_glass(c, d, DOCK_RADIUS, gfx_rgba(UI_GLASS, 120));
     }
-    gfx_rrect_stroke(c, d.x, d.y, d.w, d.h, DOCK_RADIUS, gfx_rgba(0xFFFFFF, 40));
+    gfx_rrect_stroke(c, d.x, d.y, d.w, d.h, DOCK_RADIUS, gfx_rgba(UI_INK, 40));
 
     if (dock_n > PINNED) {
         const int sx = slot_x(PINNED) - DOCK_GAP / 2 - DOCK_SEP / 2 - 1;
-        gfx_fill(c, sx, d.y + 14, 1, d.h - 28, gfx_rgba(0xFFFFFF, 50));
+        gfx_fill(c, sx, d.y + 14, 1, d.h - 28, gfx_rgba(UI_INK, 50));
     }
     for (int i = 0; i < dock_n; i++) {
         int size = DOCK_ICON * dock_scale[i] / 1024;
@@ -557,7 +557,7 @@ static void dock_paint(canvas_t *c, uint64_t now)
         const int x = cx - size / 2, y = d.y + DOCK_PAD + DOCK_ICON - size - lift;
         icon_draw(c, dock_apps[i]->icon, x, y, size);
         if (wm_find(dock_apps[i]) != NULL) {
-            gfx_circle(c, FX(cx), FX(d.y + d.h - 5), FX(2) + 64, gfx_rgba(0xFFFFFF, 210));
+            gfx_circle(c, FX(cx), FX(d.y + d.h - 5), FX(2) + 64, gfx_rgba(UI_INK, 210));
         }
     }
 
@@ -567,8 +567,8 @@ static void dock_paint(canvas_t *c, uint64_t now)
         const int   tw   = text_width(face_bold, 12, name);
         const int   cx   = slot_x(dock_hover) + DOCK_ICON / 2;
         const rect_t pill = rect_make(cx - tw / 2 - 11, d.y - 52, tw + 22, 25);
-        desktop_glass(c, pill, 12, gfx_rgba(0x101116, 170));
-        gfx_rrect_stroke(c, pill.x, pill.y, pill.w, pill.h, 12, gfx_rgba(0xFFFFFF, 36));
+        desktop_glass(c, pill, 12, gfx_rgba(UI_GLASS, 170));
+        gfx_rrect_stroke(c, pill.x, pill.y, pill.w, pill.h, 12, gfx_rgba(UI_INK, 36));
         text_draw(c, face_bold, 12, cx - tw / 2, pill.y + 17, GFX_RGB(UI_TEXT), name);
     }
 }
@@ -614,7 +614,7 @@ static void topbar_paint(canvas_t *c)
     if (rect_empty(rect_intersect(rect_make(0, 0, scr_w, TOPBAR_H), c->clip))) {
         return;
     }
-    desktop_glass(c, rect_make(0, 0, scr_w, TOPBAR_H), 0, gfx_rgba(0x07080c, 120));
+    desktop_glass(c, rect_make(0, 0, scr_w, TOPBAR_H), 0, gfx_rgba(UI_GLASS, ui_light ? 190 : 120));
     gfx_fill(c, 0, TOPBAR_H - 1, scr_w, 1, gfx_rgba(0x000000, 90));
 
     text_metrics_t m;
@@ -671,14 +671,14 @@ static void topbar_paint(canvas_t *c)
     text_draw_ex(c, face_regular, 13, rx, base, GFX_RGB(UI_TEXT2), pct, TEXT_TABULAR, 0);
     rx -= 10 + CPU_HISTORY * 2;
     const int gy = (TOPBAR_H - 12) / 2;
-    gfx_fill(c, rx, gy + 12, CPU_HISTORY * 2 - 1, 1, gfx_rgba(0xFFFFFF, 40));
+    gfx_fill(c, rx, gy + 12, CPU_HISTORY * 2 - 1, 1, gfx_rgba(UI_INK, 40));
     for (int i = 0; i < CPU_HISTORY; i++) {
         const int h = cpu_hist[i] * 12 / 100;
         if (h > 0) {
             gfx_fill(c, rx + i * 2, gy + 12 - h, 1, h, gfx_rgba(ui_accent, 160 + i * 3));
         }
     }
-    text_draw(c, face_bold, 11, rx - 32, base, GFX_RGB(UI_TEXT3), "CPU");
+    text_draw(c, face_bold, 11, rx - 32, base, GFX_RGB(UI_TEXT2), "CPU");
 }
 
 /* -- notifications ---------------------------------------------------------------------------------- */
@@ -726,8 +726,8 @@ static void toast_paint(canvas_t *c, uint64_t now)
         return;
     }
     gfx_shadow(c, r, &icon_shadow, 6, 110);
-    desktop_glass(c, r, 16, gfx_rgba(0x15161c, 175));
-    gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 16, gfx_rgba(0xFFFFFF, 40));
+    desktop_glass(c, r, 16, gfx_rgba(UI_GLASS, 175));
+    gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 16, gfx_rgba(UI_INK, 40));
     icon_draw(c, ICON_ABOUT, r.x + 14, r.y + 18, 36);
     text_draw_ex(c, face_bold, 13, r.x + 62, r.y + 30, GFX_RGB(UI_TEXT), toast.title, 0, r.w - 76);
     /* The text on up to two lines, broken at a space. */
@@ -792,8 +792,8 @@ static void cal_paint(canvas_t *c)
     }
     const rect_t r = cal_rect();
     gfx_shadow(c, r, &icon_shadow, 8, 140);
-    desktop_glass(c, r, 16, gfx_rgba(0x15161c, 200));
-    gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 16, gfx_rgba(0xFFFFFF, 40));
+    desktop_glass(c, r, 16, gfx_rgba(UI_GLASS, 200));
+    gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 16, gfx_rgba(UI_INK, 40));
 
     char title[32];
     ksnprintf(title, sizeof(title), "%s %u", month_long[cal_month - 1], (unsigned)cal_year);
@@ -949,6 +949,7 @@ void desktop_paint_above(canvas_t *c)
     cal_paint(c);
     menu_paint(c);
     launcher_paint(c);
+    switcher_paint(c);
 }
 
 /* The dock's glass shows what is behind it - a window dragged under it,
@@ -1011,7 +1012,7 @@ static void dock_rebuild(void)
     gfx_blur(dock_small, rect_make(0, 0, sw, sh), 2, 3);
 
     /* The dock: the blur scaled back up, tinted, its corners cut round. */
-    const uint32_t tint = gfx_rgba(0x14151b, 120);
+    const uint32_t tint = gfx_rgba(UI_GLASS, 120);
     for (int j = 0; j < d.h; j++) {
         uint32_t *o = dock_bg->px + (size_t)j * (size_t)dock_bg->stride;
         for (int i = 0; i < d.w; i++) {
@@ -1041,7 +1042,8 @@ int desktop_mouse(int x, int y, uint8_t buttons, uint8_t down, uint8_t up, int w
     (void)buttons;
     (void)up;
     (void)wheel;
-    if (launcher_mouse(x, y, down) || menu_mouse(x, y, down, up) || cal_mouse(x, y, down)) {
+    if (switcher_mouse(x, y, down) || launcher_mouse(x, y, down) || menu_mouse(x, y, down, up) ||
+        cal_mouse(x, y, down)) {
         return 1;
     }
     const rect_t d     = dock_rect();
@@ -1093,6 +1095,9 @@ static int super_alone;
 
 int desktop_key(const input_event_t *ev)
 {
+    if (switcher_key(ev)) {
+        return 1;
+    }
     if (ev->key == KEY_SUPER) {
         if (ev->pressed) {
             super_alone = 1;
@@ -1122,6 +1127,11 @@ uint64_t desktop_tick(uint64_t now)
 {
     uint64_t next = 1000;
 
+    /* Alt+Tab's switcher closes when Alt is let go, which is no event. */
+    if (switcher_tick()) {
+        next = 16;
+    }
+
     /* The dock's icons ease toward their sizes. */
     int moving = 0;
     for (int i = 0; i < dock_n; i++) {
@@ -1148,7 +1158,8 @@ uint64_t desktop_tick(uint64_t now)
         if (age > 4600) {
             toast.on = 0;
         } else {
-            next = age < 280 || age > 4280 ? 16 : 4300 - age;
+            const uint64_t t = age < 280 || age > 4280 ? 16 : 4300 - age;
+            next             = t < next ? t : next;
         }
     }
 

@@ -22,6 +22,30 @@ surface_t *gui_screen;
 int        scr_w, scr_h;
 uint32_t   ui_accent = 0x7c9cff;
 
+static const uint32_t palette_dark[UIC_COUNT] = {
+    0x17181d, 0x202127, 0x23242b, 0x2b2c34, 0x33343d, 0x2e2f37, 0xeceef4, 0xa3a6b3, 0x6d707d,
+    0xffffff, 0x16171d, 0x131419, 0x111217, 0x1c1d24, 0x15161c,
+};
+static const uint32_t palette_light[UIC_COUNT] = {
+    0xf5f6f9, 0xe7e8ee, 0xffffff, 0xffffff, 0xdcdee5, 0xd3d6de, 0x1b1d24, 0x4f5260, 0x868a98,
+    0x000000, 0xffffff, 0xeef0f4, 0xffffff, 0xeceef3, 0xf3f4f8,
+};
+uint32_t ui_palette[UIC_COUNT] = {
+    0x17181d, 0x202127, 0x23242b, 0x2b2c34, 0x33343d, 0x2e2f37, 0xeceef4, 0xa3a6b3, 0x6d707d,
+    0xffffff, 0x16171d, 0x131419, 0x111217, 0x1c1d24, 0x15161c,
+};
+int ui_light;
+
+void ui_set_light(int on)
+{
+    ui_light = on != 0;
+    memcpy(ui_palette, ui_light ? palette_light : palette_dark, sizeof(ui_palette));
+    gui_damage(rect_make(0, 0, 1 << 14, 1 << 14));
+    for (window_t *o = win_bottom; o != NULL; o = o->next) {
+        gui_redraw(o);
+    }
+}
+
 static volatile uint32_t *fb;
 static int                fb_stride, fb_rgb; /* fb_rgb: red in the low byte, so swap */
 static int                active, started;

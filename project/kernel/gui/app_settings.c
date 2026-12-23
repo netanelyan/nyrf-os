@@ -48,14 +48,21 @@ static rect_t page_rect(int i)
     return rect_make(10, 44 + i * 32, SIDEBAR_W - 20, 30);
 }
 
+#define MODE_H 86 /* the dark and light choice, above the wallpapers */
+
+static rect_t mode_rect(int i)
+{
+    return rect_make(SIDEBAR_W + 32 + i * 174, 92, 160, 58);
+}
+
 static rect_t thumb_rect(int i)
 {
-    return rect_make(SIDEBAR_W + 32 + (i % 3) * 174, 96 + (i / 3) * 136, 160, 100);
+    return rect_make(SIDEBAR_W + 32 + (i % 3) * 174, 96 + MODE_H + (i / 3) * 136, 160, 100);
 }
 
 static rect_t accent_rect(int i)
 {
-    const int y = 96 + ((gui_wallpaper_count() + 2) / 3) * 136 + 34;
+    const int y = 96 + MODE_H + ((gui_wallpaper_count() + 2) / 3) * 136 + 34;
     return rect_make(SIDEBAR_W + 32 + i * 40, y, 28, 28);
 }
 
@@ -94,7 +101,26 @@ static void heading(canvas_t *c, const char *title, const char *sub)
 
 static void draw_appearance(canvas_t *c)
 {
-    heading(c, "Appearance", "The desktop behind your windows, and the colour that marks what is chosen.");
+    heading(c, "Appearance", "Dark or light, the wallpaper, and the colour that marks what is chosen.");
+    /* Each choice drawn as a little window in its own colours. */
+    for (int i = 0; i < 2; i++) {
+        const rect_t r  = mode_rect(i);
+        const int    on = i == ui_light;
+        const uint32_t bg = i ? 0xf5f6f9 : 0x17181d, bar = i ? 0xe7e8ee : 0x202127, ink = i ? 0x1b1d24 : 0xeceef4;
+        gfx_rrect(c, r.x, r.y, r.w, r.h, 10, GFX_RGB(bg));
+        gfx_rrect(c, r.x + 10, r.y + 10, 52, 38, 6, GFX_RGB(bar));
+        gfx_fill(c, r.x + 16, r.y + 20, 32, 3, GFX_RGB(ink));
+        gfx_fill(c, r.x + 16, r.y + 28, 24, 3, gfx_rgba(ink, 120));
+        gfx_fill(c, r.x + 16, r.y + 36, 28, 3, gfx_rgba(ink, 120));
+        text_draw(c, on ? face_bold : face_regular, 13, r.x + 74, r.y + 34, GFX_RGB(ink), i ? "Light" : "Dark");
+        if (on) {
+            gfx_rrect_stroke(c, r.x - 3, r.y - 3, r.w + 6, r.h + 6, 13, GFX_RGB(ui_accent));
+            gfx_rrect_stroke(c, r.x - 2, r.y - 2, r.w + 4, r.h + 4, 12, GFX_RGB(ui_accent));
+        } else {
+            gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 10, gfx_rgba(UI_INK, 30));
+        }
+    }
+    ui_section(c, SIDEBAR_W + 32, thumb_rect(0).y - 12, "WALLPAPER");
     for (int i = 0; i < gui_wallpaper_count(); i++) {
         const rect_t     r = thumb_rect(i);
         const surface_t *t = gui_wallpaper_thumb(i);
@@ -106,7 +132,7 @@ static void draw_appearance(canvas_t *c)
             gfx_rrect_stroke(c, r.x - 3, r.y - 3, r.w + 6, r.h + 6, 13, GFX_RGB(ui_accent));
             gfx_rrect_stroke(c, r.x - 2, r.y - 2, r.w + 4, r.h + 4, 12, GFX_RGB(ui_accent));
         } else {
-            gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 10, gfx_rgba(0xFFFFFF, 30));
+            gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 10, gfx_rgba(UI_INK, 30));
         }
         char name[24];
         ksnprintf(name, sizeof(name), "%s", gui_wallpaper_name(i));
@@ -134,7 +160,7 @@ static void draw_terminal(canvas_t *c)
         const rect_t   r  = theme_rect(i);
         const int      on = t == cur;
         gfx_rrect(c, r.x, r.y, r.w, r.h, 10, GFX_RGB(t->bg));
-        gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 10, on ? GFX_RGB(ui_accent) : gfx_rgba(0xFFFFFF, 26));
+        gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 10, on ? GFX_RGB(ui_accent) : gfx_rgba(UI_INK, 26));
         if (on) {
             gfx_rrect_stroke(c, r.x + 1, r.y + 1, r.w - 2, r.h - 2, 9, GFX_RGB(ui_accent));
         }
@@ -255,6 +281,8 @@ void settings_load(void)
                 }
             } else if (strcmp(k, "accent") == 0) {
                 ui_accent = hex(v) & 0xFFFFFF;
+            } else if (strcmp(k, "mode") == 0) {
+                ui_set_light(strcmp(v, "light") == 0);
             } else if (strcmp(k, "magnify") == 0) {
                 ui_magnify = v[0] == '1';
             } else if (strcmp(k, "animate") == 0) {
@@ -287,8 +315,9 @@ void settings_save(void)
     } else {
         ksnprintf(wallpaper, sizeof(wallpaper), "%s", gui_wallpaper_name(gui_wallpaper_current()));
     }
-    ksnprintf(text, sizeof(text), "wallpaper=%s\naccent=%06x\nmagnify=%d\nanimate=%d\ntheme=%s\nfont=%s\nprompt=%s\n",
-              wallpaper, (unsigned)ui_accent, ui_magnify, ui_animate,
+    ksnprintf(text, sizeof(text),
+              "wallpaper=%s\naccent=%06x\nmode=%s\nmagnify=%d\nanimate=%d\ntheme=%s\nfont=%s\nprompt=%s\n",
+              wallpaper, (unsigned)ui_accent, ui_light ? "light" : "dark", ui_magnify, ui_animate,
               want_theme != NULL ? want_theme : term_theme()->name, want_font != NULL ? want_font : term_font_name(),
               prompt_themes[nysh_prompt_theme].name);
     vfs_mkdir_p(NYSH_HOME "/.config", NULL);
@@ -335,6 +364,13 @@ static void s_event_inner(window_t *w, const gui_event_t *e)
         }
     }
     if (s->page == 0) {
+        for (int i = 0; i < 2; i++) {
+            if (rect_contains(mode_rect(i), e->x, e->y) && i != ui_light) {
+                ui_set_light(i);
+                settings_save();
+                return;
+            }
+        }
         for (int i = 0; i < gui_wallpaper_count(); i++) {
             if (rect_contains(thumb_rect(i), e->x, e->y) && i != gui_wallpaper_current()) {
                 gui_set_wallpaper(i);

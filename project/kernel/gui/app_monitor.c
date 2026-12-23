@@ -87,7 +87,7 @@ static void chart(canvas_t *c, rect_t r, const mon_t *m)
 
     const rect_t g = rect_make(r.x + 16, r.y + 40, r.w - 32, r.h - 56);
     for (int k = 0; k <= 4; k++) {
-        gfx_fill(c, g.x, g.y + g.h * k / 4, g.w, 1, gfx_rgba(0xFFFFFF, k == 4 ? 26 : 12));
+        gfx_fill(c, g.x, g.y + g.h * k / 4, g.w, 1, gfx_rgba(UI_INK, k == 4 ? 26 : 12));
     }
     if (m->samples < 2) {
         return;
@@ -144,7 +144,7 @@ static void task_table(canvas_t *c, rect_t r, const mon_t *m)
         const task_info_t *t = &m->tasks[i];
         y += 24;
         if (i % 2 == 0) {
-            gfx_fill(c, r.x + 8, y - 16, r.w - 16, 24, gfx_rgba(0xFFFFFF, 6));
+            gfx_fill(c, r.x + 8, y - 16, r.w - 16, 24, gfx_rgba(UI_INK, 6));
         }
         const uint32_t sc = t->state == SCHED_STATE_RUNNING ? 0x4fd18b
                             : t->state == SCHED_STATE_READY ? 0xfebc2e
