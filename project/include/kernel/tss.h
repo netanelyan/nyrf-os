@@ -41,5 +41,6 @@
  * Called from idt_init() rather than from kernel_main, because the only thing
  * that currently depends on it is the IST reference in gate 8. */
 void tss_init(void);
+void tss_set_rsp0(uint64_t rsp0);
 
 #endif /* NYRF_TSS_H */

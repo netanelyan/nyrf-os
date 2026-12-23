@@ -35,8 +35,13 @@
  * than 8 - so it occupies two consecutive rows, indices 3 and 4. Only the
  * first is ever named by a selector; index 4 exists because the descriptor
  * spills into it, and nothing may be placed there. */
-#define GDT_INDEX_TSS       3
-#define GDT_SEL_TSS         0x18
+#define GDT_INDEX_TSS       5
+#define GDT_SEL_TSS         0x28
+
+/* Ring 3: data at index 3 and code at 4, the order SYSRET would want, with
+ * the RPL of 3 in the selector. */
+#define GDT_SEL_USER_DATA   0x1B
+#define GDT_SEL_USER_CODE   0x23
 
 /* Builds our table, loads it with lgdt, and reloads every segment register. */
 void gdt_init(void);

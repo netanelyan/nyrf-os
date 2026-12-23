@@ -48,6 +48,7 @@
 #include <kernel/disk.h>
 #include <kernel/net.h>
 #include <kernel/sound.h>
+#include <kernel/proc.h>
 
 /* Deliberate fault, to prove the exception path actually runs.
  *
@@ -262,6 +263,7 @@ void kernel_main(boot_info_t *bi_phys)
     persist_init();
     net_init();
     sound_init();
+    proc_init();
 
     /* Device interrupts go through the IO APIC, which the MADT located. */
     ioapic_init();

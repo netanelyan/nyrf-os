@@ -121,7 +121,8 @@ uint32_t    sched_current_id(void);
 #define SCHED_TLS_SLOTS 4
 #define SCHED_TLS_TERM  0 /* the terminal it writes to (terminal.c) */
 #define SCHED_TLS_SHELL 1 /* the shell it belongs to (shell.c) */
-#define SCHED_TLS_INPUT 2 /* the input queue it reads keys from (input.c) */
+#define SCHED_TLS_INPUT 2
+#define SCHED_TLS_PROC  3 /* the process this task is, if it is one */ /* the input queue it reads keys from (input.c) */
 extern void **sched_tls;
 uint64_t    sched_switch_count(void);
 uint64_t    sched_idle_ticks(void); /* ticks idle was charged: what was not load */
@@ -144,6 +145,10 @@ void     sched_set_period(uint64_t ticks);
  * them meets every deadline whenever it needs no more than all the CPU,
  * where fixed priorities can miss them from about 70% on. */
 void     sched_set_edf(uint64_t ticks);
+
+/* The running task's address space (vmm.h), loaded now and at each switch
+ * back to it; 0 for the kernel's. */
+void     sched_set_space(uint64_t space);
 uint64_t sched_wait_period(void);
 
 /* Between these two, the calling task is not switched away from. Interrupts

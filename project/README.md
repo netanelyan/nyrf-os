@@ -373,6 +373,44 @@ converted. Any other disk is never written: the disk booted from has a
 partition table, and is left alone. Delete `home.img` for a home directory
 as the initrd has it.
 
+## Programs
+
+Programs run in ring 3, each in an address space of its own
+([`kernel/proc/proc.c`](kernel/proc/proc.c)). They are static ELF64
+executables, built from [`userland/`](userland/) with the kernel's own
+compiler against a small libc of ours (system calls, strings, `printf`,
+`malloc`, line input), and put in the initrd's `/bin`. The shell runs one
+when a command is not a builtin: `hello`, or a path like `./a.out`.
+
+- **Address spaces.** Every process has its own lower half and shares the
+  kernel's upper half, whose PML4 entries are all made at boot, so a
+  mapping the kernel adds later reaches every space. The scheduler loads
+  CR3 when it switches between spaces and points the TSS's `rsp0` at the
+  task's own kernel stack. Code pages are never writable, data pages
+  never executable, and a
+  segment asking to be both is refused.
+- **System calls** go through `int 0x80`: exit, write, read, open, close,
+  getpid, time, sleep, uptime, sbrk, readdir, getcwd, yield, getkey and
+  sysinfo. Every pointer a program passes is checked, page by page, against
+  its own page tables before the kernel reads or writes through it. A call
+  runs with interrupts on and may block like kernel code, and calls skip
+  the interrupt handlers' timing.
+- **Faults end the program, not the machine.** A null pointer, a read of
+  kernel memory, a write over its own code or a division by zero prints
+  what happened and where, the shell gets 128 + the signal number, and
+  everything else goes on. Ctrl+C on the program's terminal ends it at its
+  next system call or interrupt, so a busy loop stops too.
+- **What is in /bin**: `hello`, `sysinfo`, `primes [n]` (a sieve: 148933
+  primes below two million in 5 ms), `guess` (reads lines), `words file...`,
+  `dirtree [dir]`, `snake` (keys as they come, drawn with escapes),
+  `sysbench` (a system call there and back: 143 ns under WHPX) and
+  `fault [null|kernel|div|code]`.
+
+What it does not have yet: floating point in programs (the kernel does not
+save FPU state, so userland is built `-mgeneral-regs-only` like the
+kernel), `fork`/`exec` from a program, pipes between programs, and
+signals beyond Ctrl+C.
+
 ## The network
 
 [`kernel/net/`](kernel/net/) is a network stack written from the Ethernet
@@ -648,6 +686,8 @@ a calibration error that a 10 ms window cannot.
 | `kernel/gfx/gfx.c`, `raster.c`, `ttf.c` | surfaces and drawing; paths; TrueType and text |
 | `kernel/gfx/png.c`, `kernel/lib/zlib.c` | PNG both ways; inflate (raw, zlib, gzip) and deflate |
 | `kernel/gfx/jpeg.c` | JPEG, baseline and progressive |
+| `kernel/proc/proc.c`, `kernel/arch/x86_64/user.asm` | processes: ELF loading, ring 3, system calls |
+| `userland/` | the C library and the programs in `/bin` |
 | `kernel/web/html.c`, `css.c`, `layout.c` | the web engine: tree, styles, boxes |
 | `kernel/net/*.c`, `kernel/lib/crypto.c`, `pubkey.c` | the network stack, TLS 1.3, certificates |
 | `kernel/gui/gui.c`, `wm.c`, `desktop.c` | the compositor; windows; wallpaper, top bar, dock, toasts |
@@ -857,9 +897,10 @@ tick-jitter numbers would finally be the kernel's alone.
 - **IPv4 only, and TCP's simple half.** No IPv6, no IP fragments, no TCP
   window scaling (64 KiB in flight), no out-of-order queue (a segment past
   a gap is dropped and sent again), and no listening sockets.
-- **No processes.** Commands are functions in the shell task, and apps are
-  callbacks on the desktop's. That is why a pipe is an output capture and not
-  a channel between programs.
+- **Shell commands are not processes.** Builtins are functions in the shell
+  task and apps are callbacks on the desktop's. Only `/bin` programs run in
+  ring 3, which is why a pipe is an output capture and not a channel between
+  programs.
 - **One FAT32 volume, on the whole disk.** No partition tables are read, and
   only one volume is mounted at a time. FAT has no owners or permissions, and
   its times are local time to everyone else; here they are UTC.

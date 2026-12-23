@@ -136,4 +136,10 @@ void idt_register_handler(uint8_t vector, interrupt_handler_t handler);
  * scheduler decided to switch. */
 interrupt_frame_t *interrupt_dispatch(interrupt_frame_t *frame);
 
+/* Processes (kernel/proc/): int 0x80 from ring 3; a CPU exception in ring 3;
+ * and every return to ring 3, where a process asked to end does. */
+extern interrupt_handler_t idt_syscall_handler;
+extern void (*idt_user_fault)(interrupt_frame_t *frame);
+extern void (*idt_user_return)(interrupt_frame_t *frame);
+
 #endif /* NYRF_IDT_H */

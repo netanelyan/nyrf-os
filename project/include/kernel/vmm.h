@@ -97,4 +97,19 @@ void *vmm_map_phys(uint64_t phys, uint64_t size, uint64_t flags);
  * mismatch. */
 void vmm_self_test(void);
 
+/* -- address spaces, for processes ------------------------------------------------
+ *
+ * A process's PML4: its own lower half, the kernel's upper half - the same
+ * tables, so a change the kernel makes there is seen in every space (every
+ * upper-half PML4 entry is made at boot for that reason). Spaces are named
+ * by their PML4's physical address; 0 is the kernel's own. */
+uint64_t vmm_space_new(void);
+void     vmm_space_free(uint64_t space);   /* its pages and tables */
+void     vmm_space_activate(uint64_t space);
+/* A user page, mapped in space; 0 on success. */
+int      vmm_space_map(uint64_t space, uint64_t virt, uint64_t phys, uint64_t flags);
+/* The physical address behind a user address: 0 if it is not mapped for the
+ * user, or not writable and write is asked. */
+uint64_t vmm_space_translate(uint64_t space, uint64_t virt, int write);
+
 #endif /* NYRF_VMM_H */

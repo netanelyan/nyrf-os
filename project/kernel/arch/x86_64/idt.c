@@ -179,6 +179,9 @@ void idt_init(void)
     idt_set_gate(IDT_VECTOR_DOUBLE_FAULT, isr_stub_table[IDT_VECTOR_DOUBLE_FAULT],
                  TSS_IST_DOUBLE_FAULT);
 
+    /* int 0x80: the system call, the one gate ring 3 may use (DPL 3). */
+    idt[0x80].type_attr = GATE_KERNEL_INT | 0x60;
+
     idtr.limit = (uint16_t)(sizeof(idt) - 1);
     idtr.base  = (uint64_t)(uintptr_t)idt;
 
@@ -264,9 +267,27 @@ static void unhandled(interrupt_frame_t *frame)
 /* Every vector lands here. The scheduler gets the last word: any handler may
  * have made a task ready, and this is the one place where switching to it is
  * safe, with the old task's state complete in its frame. */
+interrupt_handler_t idt_syscall_handler;
+void (*idt_user_fault)(interrupt_frame_t *frame);
+void (*idt_user_return)(interrupt_frame_t *frame);
+
 interrupt_frame_t *interrupt_dispatch(interrupt_frame_t *frame)
 {
     const interrupt_handler_t handler = handlers[frame->vector & 0xFF];
+
+    /* A process's system call: not an interrupt handler, so not timed as one -
+     * it may block, and runs with interrupts on. */
+    if (frame->vector == 0x80 && idt_syscall_handler != NULL && (frame->cs & 3) == 3) {
+        idt_syscall_handler(frame);
+        if (idt_user_return != NULL) {
+            idt_user_return(frame);
+        }
+        return sched_switch(frame);
+    }
+    /* A process's fault ends the process, not the machine. */
+    if (frame->vector < 32 && (frame->cs & 3) == 3 && idt_user_fault != NULL) {
+        idt_user_fault(frame); /* does not return */
+    }
 
     if (handler != NULL) {
         /* Every handler is timed: the longest one bounds, with the longest
@@ -275,6 +296,9 @@ interrupt_frame_t *interrupt_dispatch(interrupt_frame_t *frame)
         const uint64_t t0 = rdtsc();
         handler(frame);
         stats_note_irq(rdtsc() - t0);
+        if ((frame->cs & 3) == 3 && idt_user_return != NULL) {
+            idt_user_return(frame); /* a process told to end, ends here */
+        }
         return sched_switch(frame);
     }
     unhandled(frame);

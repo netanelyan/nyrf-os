@@ -15,6 +15,7 @@
 #include <kernel/terminal.h>
 #include <kernel/heap.h>
 #include <kernel/vfs.h>
+#include <kernel/proc.h>
 
 NYSH_STATE nysh_state_t nysh;
 int nysh_prompt_theme;
@@ -1215,6 +1216,24 @@ static int run_simple(const char *cmd, int depth)
 
     const command_t *c = nysh_command_find(argv[0]);
     if (c == NULL) {
+        /* A program: /bin/name, or a path to one. */
+        char prog[VFS_PATH_MAX];
+        if (strchr(argv[0], '/') != NULL) {
+            if (vfs_absolute(argv[0], nysh_cwd(), prog, sizeof(prog)) != VFS_OK) {
+                prog[0] = '\0';
+            }
+        } else {
+            ksnprintf(prog, sizeof(prog), "/bin/%s", argv[0]);
+        }
+        if (prog[0] != '\0' && proc_is_program(prog)) {
+            char    err[128];
+            proc_t *p = proc_spawn(prog, argc, argv, nysh_cwd(), err, sizeof(err));
+            if (p == NULL) {
+                term_printf(C_RED "nysh: %s: %s" C_RESET "\n", argv[0], err);
+                return 126;
+            }
+            return proc_wait(p);
+        }
         term_printf(C_RED "nysh: command not found: " C_BOLD "%s" C_RESET "\n", argv[0]);
         if (plugin_enabled(PLUGIN_CORRECT)) {
             suggest_correction(argv[0]);

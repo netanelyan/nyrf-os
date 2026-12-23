@@ -79,6 +79,7 @@ project/
     ├── fs/fat32.c                FAT32 with long names, on a whole disk
     ├── fs/persist.c              the home directory: a FAT32 disk on /home/root
     ├── dev/ahci.c                PCI configuration space; SATA disks (polled)
+    ├── proc/proc.c               processes: ELF, address spaces, ring 3, system calls
     ├── net/e1000.c               the network card: Intel e1000 / e1000e, polled
     ├── net/net.c                 Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, SNTP
     ├── net/tcp.c                 TCP: connections out, retransmission, windows
@@ -106,6 +107,7 @@ project/
                                   0xFFFFFFFF80100000; section layout
 tools/                            check.py (the make check harness), bdf2c.py, homefs.py (reads home.img)
 rootfs/                           the initrd: /etc/nyshrc, /home/root, the fonts
+userland/                         user programs: lib/ (crt0, libc), bin/ (into /bin)
 ```
 
 ## Read them in this order

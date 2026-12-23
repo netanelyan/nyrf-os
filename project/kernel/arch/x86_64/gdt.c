@@ -108,7 +108,7 @@ _Static_assert(sizeof(tss_descriptor_t) == 2 * sizeof(gdt_entry_t),
  * descriptor. Raising this is what makes room for the TSS - the GDTR limit is
  * computed from sizeof(gdt), so entries 3 and 4 are inside the table the CPU
  * will read even though gdt_init() itself leaves them zero. */
-#define GDT_ENTRIES 5
+#define GDT_ENTRIES 7
 
 /* Both must outlive gdt_init(): the CPU keeps reading the table, and GDTR
  * holds a pointer to it. A local would be on a stack frame that is gone. */
@@ -167,6 +167,8 @@ void gdt_init(void)
 
     gdt_set(1, ACCESS_KERNEL_CODE, FLAGS_KERNEL_CODE);
     gdt_set(2, ACCESS_KERNEL_DATA, FLAGS_KERNEL_DATA);
+    gdt_set(3, ACCESS_KERNEL_DATA | 0x60, FLAGS_KERNEL_DATA); /* DPL 3: user data */
+    gdt_set(4, ACCESS_KERNEL_CODE | 0x60, FLAGS_KERNEL_CODE); /* DPL 3: user code */
 
     gdtr.limit = (uint16_t)(sizeof(gdt) - 1);
     gdtr.base  = (uint64_t)(uintptr_t)gdt;

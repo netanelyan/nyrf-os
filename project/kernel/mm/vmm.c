@@ -424,6 +424,13 @@ void vmm_init(const boot_info_t *bi)
      * 2 GiB - is mapped at the same address in the boot tables and in ours,
      * and so is the stack it is running on. Nothing below this line may touch
      * an identity-mapped address: there are none any more. */
+    /* Every PML4 entry of the upper half, made now: a process's space copies
+     * them when it is made, and must see what the kernel maps later. */
+    for (int i = ENTRIES / 2; i < ENTRIES; i++) {
+        if (!(pml4[i] & PTE_PRESENT)) {
+            pml4[i] = alloc_table() | PTE_PRESENT | PTE_WRITE;
+        }
+    }
     write_cr3(pml4_phys);
     active = 1;
 
@@ -487,4 +494,98 @@ void vmm_self_test(void)
     }
 
     serial_puts("[vmm]   self-test passed\n");
+}
+
+/* -- address spaces -------------------------------------------------------------------------------- */
+
+uint64_t vmm_space_new(void)
+{
+    const uint64_t phys = alloc_table();
+    uint64_t      *t    = table_at(phys);
+    for (int i = ENTRIES / 2; i < ENTRIES; i++) {
+        t[i] = pml4[i];
+    }
+    return phys;
+}
+
+static uint64_t *space_walk(uint64_t space, uint64_t virt, int create)
+{
+    uint64_t *table = table_at(space);
+    for (int level = 3; level > 0; level--) {
+        uint64_t *e = &table[(virt >> (12 + 9 * level)) & (ENTRIES - 1)];
+        if (!(*e & PTE_PRESENT)) {
+            if (!create) {
+                return NULL;
+            }
+            *e = alloc_table() | PTE_PRESENT | PTE_WRITE | PTE_USER;
+        }
+        if (*e & PTE_HUGE) {
+            return NULL;
+        }
+        table = table_at(*e);
+    }
+    return &table[(virt >> 12) & (ENTRIES - 1)];
+}
+
+int vmm_space_map(uint64_t space, uint64_t virt, uint64_t phys, uint64_t flags)
+{
+    if (virt >= 0x0000800000000000ULL || ((virt | phys) & (PAGE_SIZE - 1)) ||
+        ((flags & VMM_WRITE) && (flags & VMM_EXEC))) {
+        return -1;
+    }
+    uint64_t *pte = space_walk(space, virt, 1);
+    if (pte == NULL) {
+        return -1;
+    }
+    *pte = phys | leaf_bits(flags | VMM_USER);
+    return 0;
+}
+
+uint64_t vmm_space_translate(uint64_t space, uint64_t virt, int write)
+{
+    if (virt >= 0x0000800000000000ULL) {
+        return 0;
+    }
+    const uint64_t *pte = space_walk(space, virt, 0);
+    if (pte == NULL || !(*pte & PTE_PRESENT) || !(*pte & PTE_USER) || (write && !(*pte & PTE_WRITE))) {
+        return 0;
+    }
+    return (*pte & PTE_ADDR_MASK) | (virt & (PAGE_SIZE - 1));
+}
+
+void vmm_space_free(uint64_t space)
+{
+    uint64_t *l4 = table_at(space);
+    for (int a = 0; a < ENTRIES / 2; a++) {
+        if (!(l4[a] & PTE_PRESENT)) {
+            continue;
+        }
+        uint64_t *l3 = table_at(l4[a]);
+        for (int b = 0; b < ENTRIES; b++) {
+            if (!(l3[b] & PTE_PRESENT)) {
+                continue;
+            }
+            uint64_t *l2 = table_at(l3[b]);
+            for (int c = 0; c < ENTRIES; c++) {
+                if (!(l2[c] & PTE_PRESENT)) {
+                    continue;
+                }
+                uint64_t *l1 = table_at(l2[c]);
+                for (int d = 0; d < ENTRIES; d++) {
+                    if (l1[d] & PTE_PRESENT) {
+                        pmm_free_page(l1[d] & PTE_ADDR_MASK);
+                    }
+                }
+                pmm_free_page(l2[c] & PTE_ADDR_MASK);
+            }
+            pmm_free_page(l3[b] & PTE_ADDR_MASK);
+        }
+        pmm_free_page(l4[a] & PTE_ADDR_MASK);
+    }
+    pmm_free_page(space);
+}
+
+void vmm_space_activate(uint64_t space)
+{
+    write_cr3(space != 0 ? space : pml4_phys);
 }

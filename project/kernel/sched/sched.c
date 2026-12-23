@@ -13,6 +13,8 @@
  */
 
 #include <kernel/sched.h>
+#include <kernel/tss.h>
+#include <kernel/vmm.h>
 #include <kernel/cpu.h>
 #include <kernel/gdt.h>
 #include <kernel/heap.h>
@@ -49,6 +51,8 @@ typedef struct task {
     uint64_t           period;     /* 0: not periodic                        */
     uint64_t           deadline;   /* the tick its current period ends at    */
     int                edf;        /* in the EDF band: queued by deadline    */
+    uint64_t           space;      /* its address space; 0: the kernel's     */
+    uint64_t           stack_top;  /* where ring 3's interrupts land         */
     uint64_t           ticks_used;
     void              *stack;      /* NULL for main, which runs on the boot stack */
     const char        *name;
@@ -334,6 +338,12 @@ interrupt_frame_t *sched_switch(interrupt_frame_t *frame)
     current        = pick_next();
     current->state = TASK_RUNNING;
     sched_tls      = current->tls;
+    if (current->space != prev->space) {
+        vmm_space_activate(current->space);
+    }
+    if (current->stack_top != 0) {
+        tss_set_rsp0(current->stack_top);
+    }
 
     if (current != prev) {
         current->switches_in++;
@@ -481,6 +491,14 @@ void sched_set_period(uint64_t ticks)
     current->deadline = timer_ticks() + ticks;
 }
 
+void sched_set_space(uint64_t space)
+{
+    const uint64_t flags = irq_save();
+    current->space       = space;
+    vmm_space_activate(space);
+    irq_restore(flags);
+}
+
 void sched_set_edf(uint64_t ticks)
 {
     const uint64_t flags = irq_save();
@@ -562,6 +580,7 @@ int sched_create(const char *name, task_entry_t entry, void *arg, uint32_t prior
      * function, where a call would have left it after pushing the return
      * address. That slot stays zero: task_start never returns. */
     const uint64_t     top = (uint64_t)(uintptr_t)(stack + STACK_SIZE) & ~15ULL;
+    t->stack_top             = top;
     interrupt_frame_t *f   = (interrupt_frame_t *)(uintptr_t)(top - 16) - 1;
 
     memset(f, 0, sizeof(*f) + 16);

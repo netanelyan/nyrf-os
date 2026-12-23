@@ -20,6 +20,7 @@ struct input_queue {
     volatile uint32_t head;
     volatile uint32_t tail;
     waitq_t           readers;
+    volatile int     *fg_kill; /* the program in front on this terminal: Ctrl+C sets it */
 };
 typedef struct input_queue ring_t;
 
@@ -58,8 +59,13 @@ static void put(ring_t *q, const input_event_t *e)
     }
     q->ev[q->head & QUEUE_MASK] = *e;
     q->head++;
+    if (e->pressed && e->key == 0x03 && q->fg_kill != NULL) {
+        *q->fg_kill = 1; /* as a terminal's interrupt: the program ends */
+    }
     sched_wake_all(&q->readers);
 }
+
+
 
 static int take(ring_t *q, input_event_t *ev, uint64_t timeout_ticks)
 {
@@ -199,4 +205,9 @@ int input_key_down(uint16_t key)
 uint64_t input_dropped(void)
 {
     return dropped;
+}
+
+void input_set_foreground(volatile int *kill_flag)
+{
+    own_queue()->fg_kill = kill_flag;
 }

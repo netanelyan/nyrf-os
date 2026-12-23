@@ -54,6 +54,13 @@ _Static_assert(offsetof(tss_t, iomap_base) == 102, "iomap_base sits at offset 10
  * switches to an IST stack; starting the region aligned means the top is too,
  * and nothing is wasted. */
 static tss_t   tss;
+
+/* The stack the CPU switches to when an interrupt comes in ring 3: the
+ * running task's own, set by the scheduler at every switch. */
+void tss_set_rsp0(uint64_t rsp0)
+{
+    tss.rsp0 = rsp0;
+}
 static uint8_t double_fault_stack[DOUBLE_FAULT_STACK_SIZE] __attribute__((aligned(16)));
 
 void tss_init(void)

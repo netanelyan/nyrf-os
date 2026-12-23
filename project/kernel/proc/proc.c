@@ -1,0 +1,670 @@
+/* Processes: loading, running, ending; and the system calls. See
+ * include/kernel/proc.h. */
+
+#include <kernel/cpu.h>
+#include <kernel/fmt.h>
+#include <kernel/heap.h>
+#include <kernel/idt.h>
+#include <kernel/input.h>
+#include <kernel/nysh.h>
+#include <kernel/pmm.h>
+#include <kernel/proc.h>
+#include <kernel/sched.h>
+#include <kernel/serial.h>
+#include <kernel/string.h>
+#include <kernel/terminal.h>
+#include <kernel/timer.h>
+#include <kernel/vfs.h>
+#include <kernel/vmm.h>
+
+void enter_user(uint64_t rip, uint64_t rsp) __attribute__((noreturn));
+
+#define USER_BASE   0x0000000000400000ULL
+#define USER_TOP    0x00007FFFFFFFF000ULL
+#define STACK_SIZE  (256 * 1024)
+#define HEAP_MAX    (256ULL * 1024 * 1024)
+#define FD_MAX      16
+#define ARGS_MAX    32
+
+typedef struct {
+    vfs_node_t *node;
+    uint64_t    off;
+    int         used;
+} fd_t;
+
+struct proc {
+    int          pid, task;
+    uint64_t     space;
+    uint64_t     entry, sp;
+    uint64_t     brk_base, brk, brk_mapped;
+    fd_t         fd[FD_MAX];
+    volatile int killed, done;
+    int          status;
+    char         name[32];
+    char         cwd[VFS_PATH_MAX];
+    waitq_t      wq;
+};
+
+static int          next_pid = 1;
+static volatile int live;
+
+static proc_t *self(void)
+{
+    return sched_tls[SCHED_TLS_PROC];
+}
+
+int proc_count(void)
+{
+    return live;
+}
+
+/* -- the address space ---------------------------------------------------------------------- */
+
+static int copy_in(uint64_t space, void *dst, uint64_t src, size_t n)
+{
+    uint8_t *d = dst;
+    while (n > 0) {
+        const uint64_t phys = vmm_space_translate(space, src, 0);
+        if (phys == 0) {
+            return 0;
+        }
+        const size_t k = 4096 - (src & 4095) < n ? 4096 - (src & 4095) : n;
+        memcpy(d, phys_to_virt(phys), k);
+        d += k, src += k, n -= k;
+    }
+    return 1;
+}
+
+static int copy_out(uint64_t space, uint64_t dst, const void *src, size_t n)
+{
+    const uint8_t *s = src;
+    while (n > 0) {
+        const uint64_t phys = vmm_space_translate(space, dst, 1);
+        if (phys == 0) {
+            return 0;
+        }
+        const size_t k = 4096 - (dst & 4095) < n ? 4096 - (dst & 4095) : n;
+        memcpy(phys_to_virt(phys), s, k);
+        s += k, dst += k, n -= k;
+    }
+    return 1;
+}
+
+/* A string of the process's, at most cap - 1 bytes, into dst. */
+static int copy_str(uint64_t space, char *dst, uint64_t src, size_t cap)
+{
+    for (size_t i = 0; i + 1 < cap; i++) {
+        const uint64_t phys = vmm_space_translate(space, src + i, 0);
+        if (phys == 0) {
+            return 0;
+        }
+        dst[i] = *(const char *)phys_to_virt(phys);
+        if (dst[i] == '\0') {
+            return 1;
+        }
+    }
+    dst[cap - 1] = '\0';
+    return 1;
+}
+
+/* Fresh zeroed pages for [from, to), mapped with flags - or the pages
+ * already there, where two segments share one. */
+static int map_zeroed(uint64_t space, uint64_t from, uint64_t to, uint64_t flags)
+{
+    for (uint64_t va = from & ~4095ULL; va < to; va += 4096) {
+        if (vmm_space_translate(space, va, 0) != 0) {
+            continue;
+        }
+        const uint64_t page = pmm_alloc_page();
+        if (page == 0) {
+            return 0;
+        }
+        memset(phys_to_virt(page), 0, 4096);
+        if (vmm_space_map(space, va, page, flags) != 0) {
+            pmm_free_page(page);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Writes into the space regardless of the pages' own write bit: loading
+ * a read-only segment. */
+static int poke(uint64_t space, uint64_t dst, const void *src, size_t n)
+{
+    const uint8_t *s = src;
+    while (n > 0) {
+        const uint64_t phys = vmm_space_translate(space, dst, 0);
+        if (phys == 0) {
+            return 0;
+        }
+        const size_t k = 4096 - (dst & 4095) < n ? 4096 - (dst & 4095) : n;
+        memcpy(phys_to_virt(phys), s, k);
+        s += k, dst += k, n -= k;
+    }
+    return 1;
+}
+
+/* -- ELF ------------------------------------------------------------------------------------ */
+
+typedef struct __attribute__((packed)) {
+    uint8_t  ident[16];
+    uint16_t type, machine;
+    uint32_t version;
+    uint64_t entry, phoff, shoff;
+    uint32_t flags;
+    uint16_t ehsize, phentsize, phnum, shentsize, shnum, shstrndx;
+} ehdr_t;
+
+typedef struct __attribute__((packed)) {
+    uint32_t type, flags;
+    uint64_t offset, vaddr, paddr, filesz, memsz, align;
+} phdr_t;
+
+static int elf_ok(const uint8_t *d, size_t n)
+{
+    if (n < sizeof(ehdr_t)) {
+        return 0;
+    }
+    const ehdr_t *h = (const ehdr_t *)d;
+    return memcmp(h->ident, "\x7f" "ELF", 4) == 0 && h->ident[4] == 2 && h->ident[5] == 1 && h->type == 2 &&
+           h->machine == 0x3E && h->phentsize == sizeof(phdr_t) && h->phoff + (uint64_t)h->phnum * sizeof(phdr_t) <= n;
+}
+
+int proc_is_program(const char *path)
+{
+    vfs_node_t *n;
+    uint8_t     head[64];
+    if (vfs_lookup(path, NULL, &n) != VFS_OK || n->type != VFS_FILE || vfs_read(n, 0, head, sizeof(head)) != 64) {
+        return 0;
+    }
+    const ehdr_t *h = (const ehdr_t *)head;
+    return memcmp(h->ident, "\x7f" "ELF", 4) == 0 && h->machine == 0x3E && h->type == 2;
+}
+
+static int load(proc_t *p, const uint8_t *d, size_t n, char *err, size_t errcap)
+{
+    const ehdr_t *h   = (const ehdr_t *)d;
+    uint64_t      end = 0;
+    for (int i = 0; i < h->phnum; i++) {
+        const phdr_t *ph = (const phdr_t *)(d + h->phoff + (uint64_t)i * sizeof(phdr_t));
+        if (ph->type != 1) { /* PT_LOAD */
+            continue;
+        }
+        if (ph->vaddr < USER_BASE || ph->vaddr + ph->memsz > USER_TOP - STACK_SIZE - 0x100000 || ph->memsz < ph->filesz ||
+            ph->offset + ph->filesz > n) {
+            ksnprintf(err, errcap, "a segment outside the space a program may have");
+            return 0;
+        }
+        const int w = (ph->flags & 2) != 0, x = (ph->flags & 1) != 0;
+        if (w && x) {
+            ksnprintf(err, errcap, "a segment both writable and executable");
+            return 0;
+        }
+        const uint64_t flags = (w ? VMM_WRITE : 0) | (x ? VMM_EXEC : 0) | VMM_USER;
+        if (!map_zeroed(p->space, ph->vaddr, ph->vaddr + ph->memsz, flags) ||
+            !poke(p->space, ph->vaddr, d + ph->offset, ph->filesz)) {
+            ksnprintf(err, errcap, "out of memory");
+            return 0;
+        }
+        end = ph->vaddr + ph->memsz > end ? ph->vaddr + ph->memsz : end;
+    }
+    if (end == 0) {
+        ksnprintf(err, errcap, "no segment to load");
+        return 0;
+    }
+    p->entry      = h->entry;
+    p->brk_base   = (end + 4095) & ~4095ULL;
+    p->brk        = p->brk_base;
+    p->brk_mapped = p->brk_base;
+    return 1;
+}
+
+/* argc, argv and the strings, at the top of the stack, as the ABI has them:
+ * rsp at argc, then argv[0..argc), NULL, then an empty environment. */
+static int build_stack(proc_t *p, int argc, char **argv)
+{
+    const uint64_t bottom = USER_TOP - STACK_SIZE;
+    if (!map_zeroed(p->space, bottom, USER_TOP, VMM_WRITE | VMM_USER)) {
+        return 0;
+    }
+    uint64_t sp = USER_TOP;
+    uint64_t ptrs[ARGS_MAX];
+    for (int i = argc - 1; i >= 0; i--) {
+        const size_t l = strlen(argv[i]) + 1;
+        sp -= l;
+        if (!copy_out(p->space, sp, argv[i], l)) {
+            return 0;
+        }
+        ptrs[i] = sp;
+    }
+    sp &= ~15ULL;
+    const int words = argc + 3; /* argc, argv..., NULL, NULL (envp) */
+    if (words % 2) {
+        sp -= 8;
+    }
+    uint64_t zero = 0, count = (uint64_t)argc;
+    sp -= 8, copy_out(p->space, sp, &zero, 8);
+    sp -= 8, copy_out(p->space, sp, &zero, 8);
+    for (int i = argc - 1; i >= 0; i--) {
+        sp -= 8;
+        copy_out(p->space, sp, &ptrs[i], 8);
+    }
+    sp -= 8;
+    copy_out(p->space, sp, &count, 8);
+    p->sp = sp;
+    return 1;
+}
+
+/* -- running and ending ----------------------------------------------------------------------- */
+
+static void proc_main(void *arg)
+{
+    proc_t *p                 = arg;
+    sched_tls[SCHED_TLS_PROC] = p;
+    sched_set_space(p->space);
+    enter_user(p->entry, p->sp);
+}
+
+static void proc_exit(proc_t *p, int status) __attribute__((noreturn));
+static void proc_exit(proc_t *p, int status)
+{
+    p->status = status;
+    input_set_foreground(NULL);
+    sched_set_space(0);
+    vmm_space_free(p->space);
+    p->space = 0;
+    sched_tls[SCHED_TLS_PROC] = NULL;
+    const uint64_t flags = irq_save();
+    p->done              = 1;
+    live--;
+    sched_wake_all(&p->wq);
+    irq_restore(flags);
+    sched_exit();
+    for (;;) {
+    }
+}
+
+proc_t *proc_spawn(const char *path, int argc, char **argv, const char *cwd, char *err, size_t errcap)
+{
+    char    *data;
+    uint64_t len;
+    if (vfs_read_file(path, NULL, &data, &len) != VFS_OK) {
+        ksnprintf(err, errcap, "cannot be read");
+        return NULL;
+    }
+    if (!elf_ok((const uint8_t *)data, len)) {
+        kfree(data);
+        ksnprintf(err, errcap, "not a program for this machine (an x86-64 ELF executable)");
+        return NULL;
+    }
+    proc_t *p = kzalloc(sizeof(proc_t));
+    if (p == NULL || (p->space = vmm_space_new()) == 0) {
+        kfree(data);
+        kfree(p);
+        ksnprintf(err, errcap, "out of memory");
+        return NULL;
+    }
+    argc = argc > ARGS_MAX ? ARGS_MAX : argc;
+    if (!load(p, (const uint8_t *)data, len, err, errcap) || !build_stack(p, argc, argv)) {
+        if (err[0] == '\0') {
+            ksnprintf(err, errcap, "out of memory");
+        }
+        kfree(data);
+        vmm_space_free(p->space);
+        kfree(p);
+        return NULL;
+    }
+    kfree(data);
+    const char *base = strrchr(path, '/');
+    ksnprintf(p->name, sizeof(p->name), "%s", base != NULL ? base + 1 : path);
+    ksnprintf(p->cwd, sizeof(p->cwd), "%s", cwd);
+    for (int i = 0; i < 3; i++) {
+        p->fd[i].used = 1; /* the terminal: node NULL */
+    }
+    p->pid = next_pid++;
+    live++;
+    input_set_foreground(&p->killed);
+    p->task = sched_create(p->name, proc_main, p, SCHED_PRIO_SHELL);
+    if (p->task < 0) {
+        live--;
+        input_set_foreground(NULL);
+        vmm_space_free(p->space);
+        kfree(p);
+        ksnprintf(err, errcap, "no memory for a task");
+        return NULL;
+    }
+    return p;
+}
+
+int proc_wait(proc_t *p)
+{
+    nysh_unlock();
+    const uint64_t flags = irq_save();
+    while (!p->done) {
+        sched_wait(&p->wq, timer_ms_to_ticks(100) + 1);
+    }
+    irq_restore(flags);
+    nysh_lock();
+    const int status = p->status;
+    kfree(p);
+    return status;
+}
+
+/* -- ring 3's faults, and its returns ------------------------------------------------------------- */
+
+static void user_fault(interrupt_frame_t *frame)
+{
+    proc_t *p = self();
+    if (p == NULL) {
+        return;
+    }
+    __asm__ __volatile__("sti");
+    const char *what   = "a fault";
+    int         signal = 11;
+    switch (frame->vector) {
+    case 0: what = "division by zero", signal = 8; break;
+    case 6: what = "an instruction that does not exist", signal = 4; break;
+    case 13: what = "a protection fault", signal = 11; break;
+    case 14: what = "a segmentation fault", signal = 11; break;
+    default: break;
+    }
+    char msg[160];
+    if (frame->vector == 14) {
+        uint64_t cr2;
+        __asm__ __volatile__("mov %%cr2, %0" : "=r"(cr2));
+        ksnprintf(msg, sizeof(msg), "\n%s: %s at %p (pid %d)\n", p->name, what, (void *)cr2, p->pid);
+    } else {
+        ksnprintf(msg, sizeof(msg), "\n%s: %s at %p (pid %d)\n", p->name, what, (void *)frame->rip, p->pid);
+    }
+    term_write(msg, strlen(msg));
+    proc_exit(p, 128 + signal);
+}
+
+static void user_return(interrupt_frame_t *frame)
+{
+    (void)frame;
+    proc_t *p = self();
+    if (p != NULL && p->killed) {
+        __asm__ __volatile__("sti");
+        term_write("^C\n", 3);
+        proc_exit(p, 130);
+    }
+}
+
+/* -- system calls --------------------------------------------------------------------------------- */
+
+static int read_line(proc_t *p, char *out, int cap)
+{
+    int n = 0;
+    for (;;) {
+        input_event_t ev;
+        if (!input_read(&ev, timer_ms_to_ticks(50) + 1)) {
+            if (p->killed) {
+                return -1;
+            }
+            continue;
+        }
+        if (ev.source == INPUT_SOURCE_MOUSE || !ev.pressed || ev.key >= 0x100) {
+            continue;
+        }
+        const uint16_t k = ev.key;
+        if (k == 0x03) {
+            p->killed = 1;
+            return -1;
+        }
+        if (k == 0x04 && n == 0) {
+            return 0; /* Ctrl+D: the end */
+        }
+        if (k == '\b' || k == 0x7F) {
+            if (n > 0) {
+                while (n > 1 && ((uint8_t)out[n - 1] & 0xC0) == 0x80) {
+                    n--;
+                }
+                n--;
+                term_write("\b \b", 3);
+            }
+            continue;
+        }
+        if (k == '\n' || k == '\r') {
+            out[n++] = '\n';
+            term_write("\n", 1);
+            return n;
+        }
+        if (k >= 32 && n + 2 < cap) {
+            char c[2];
+            int  cl = 1;
+            if (k < 0x80) {
+                c[0] = (char)k;
+            } else {
+                c[0] = (char)(0xC0 | (k >> 6)), c[1] = (char)(0x80 | (k & 0x3F)), cl = 2;
+            }
+            memcpy(out + n, c, (size_t)cl);
+            n += cl;
+            term_write(c, (size_t)cl);
+        }
+    }
+}
+
+typedef struct {
+    char     name[64];
+    uint32_t type;
+    uint32_t pad;
+    uint64_t size;
+} user_dirent_t;
+
+typedef struct {
+    uint64_t uptime_ns, mem_total, mem_free;
+    uint32_t tasks, procs;
+    char     os[32];
+} sysinfo_t;
+
+static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
+{
+    char buf[4096]; /* the call's own: a read may wait, and another process call meanwhile */
+    switch (n) {
+    case SYS_EXIT: proc_exit(p, (int)(a & 0xFF));
+    case SYS_WRITE: {
+        if (a >= FD_MAX || !p->fd[a].used) {
+            return -9;
+        }
+        uint64_t done = 0;
+        while (done < c) {
+            const size_t k = c - done < sizeof(buf) ? (size_t)(c - done) : sizeof(buf);
+            char         chunk[512];
+            const size_t kk = k < sizeof(chunk) ? k : sizeof(chunk);
+            if (!copy_in(p->space, chunk, b + done, kk)) {
+                return -14;
+            }
+            if (p->fd[a].node == NULL) {
+                term_write(chunk, kk);
+            } else {
+                const int64_t w = vfs_write(p->fd[a].node, p->fd[a].off, chunk, kk);
+                if (w < 0) {
+                    return w;
+                }
+                p->fd[a].off += (uint64_t)w;
+            }
+            done += kk;
+        }
+        return (int64_t)done;
+    }
+    case SYS_READ: {
+        if (a >= FD_MAX || !p->fd[a].used) {
+            return -9;
+        }
+        const size_t want = c < sizeof(buf) ? (size_t)c : sizeof(buf);
+        int64_t      got;
+        if (p->fd[a].node == NULL) {
+            got = read_line(p, buf, (int)want);
+            if (got < 0) {
+                return -4;
+            }
+        } else {
+            got = vfs_read(p->fd[a].node, p->fd[a].off, buf, want);
+            if (got > 0) {
+                p->fd[a].off += (uint64_t)got;
+            }
+        }
+        if (got > 0 && !copy_out(p->space, b, buf, (size_t)got)) {
+            return -14;
+        }
+        return got;
+    }
+    case SYS_OPEN: {
+        char path[VFS_PATH_MAX], abs[VFS_PATH_MAX];
+        if (!copy_str(p->space, path, a, sizeof(path)) || vfs_absolute(path, p->cwd, abs, sizeof(abs)) != VFS_OK) {
+            return -14;
+        }
+        int fd = -1;
+        for (int i = 3; i < FD_MAX && fd < 0; i++) {
+            fd = p->fd[i].used ? -1 : i;
+        }
+        if (fd < 0) {
+            return -24;
+        }
+        if (b == O_WRITE) {
+            const int e = vfs_write_file(abs, NULL, "", 0, 0);
+            if (e != VFS_OK) {
+                return e;
+            }
+        } else if (b == O_APPEND) {
+            vfs_node_t *t;
+            if (vfs_lookup(abs, NULL, &t) != VFS_OK) {
+                const int e = vfs_write_file(abs, NULL, "", 0, 0);
+                if (e != VFS_OK) {
+                    return e;
+                }
+            }
+        }
+        vfs_node_t *node;
+        const int   e = vfs_lookup(abs, NULL, &node);
+        if (e != VFS_OK) {
+            return e;
+        }
+        if (node->type != VFS_FILE) {
+            return VFS_EISDIR;
+        }
+        p->fd[fd].node = node;
+        p->fd[fd].off  = b == O_APPEND ? node->size : 0;
+        p->fd[fd].used = 1;
+        return fd;
+    }
+    case SYS_CLOSE:
+        if (a < 3 || a >= FD_MAX || !p->fd[a].used) {
+            return -9;
+        }
+        p->fd[a].used = 0;
+        p->fd[a].node = NULL;
+        return 0;
+    case SYS_GETPID: return p->pid;
+    case SYS_TIME: return (int64_t)timer_unix_time();
+    case SYS_SLEEP: {
+        const uint64_t until = timer_ticks() + timer_ms_to_ticks(a);
+        while (timer_ticks() < until && !p->killed) {
+            const uint64_t left = until - timer_ticks();
+            sched_sleep(left < 20 ? left : 20);
+        }
+        return 0;
+    }
+    case SYS_UPTIME: return (int64_t)timer_now_ns();
+    case SYS_SBRK: {
+        const int64_t  inc = (int64_t)a;
+        const uint64_t old = p->brk;
+        if (inc < 0 || p->brk + (uint64_t)inc > p->brk_base + HEAP_MAX) {
+            return -12;
+        }
+        const uint64_t want = p->brk + (uint64_t)inc;
+        if (want > p->brk_mapped) {
+            const uint64_t top = (want + 4095) & ~4095ULL;
+            if (!map_zeroed(p->space, p->brk_mapped, top, VMM_WRITE | VMM_USER)) {
+                return -12;
+            }
+            p->brk_mapped = top;
+        }
+        p->brk = want;
+        return (int64_t)old;
+    }
+    case SYS_READDIR: {
+        char path[VFS_PATH_MAX], abs[VFS_PATH_MAX];
+        if (!copy_str(p->space, path, a, sizeof(path)) || vfs_absolute(path, p->cwd, abs, sizeof(abs)) != VFS_OK) {
+            return -14;
+        }
+        vfs_node_t  *d;
+        vfs_dirent_t e;
+        int          r = vfs_lookup(abs, NULL, &d);
+        if (r != VFS_OK) {
+            return r;
+        }
+        r = vfs_readdir(d, b, &e);
+        if (r <= 0) {
+            return r;
+        }
+        user_dirent_t u;
+        memset(&u, 0, sizeof(u));
+        memcpy(u.name, e.name, sizeof(u.name));
+        u.type = (uint32_t)e.type;
+        u.size = e.size;
+        return copy_out(p->space, c, &u, sizeof(u)) ? 1 : -14;
+    }
+    case SYS_GETCWD: {
+        const size_t l = strlen(p->cwd) + 1;
+        if (b < l) {
+            return -34;
+        }
+        return copy_out(p->space, a, p->cwd, l) ? (int64_t)l : -14;
+    }
+    case SYS_YIELD: sched_yield(); return 0;
+    case SYS_GETKEY: {
+        input_event_t  ev;
+        const uint64_t until = timer_ticks() + timer_ms_to_ticks(a);
+        for (;;) {
+            const uint64_t now = timer_ticks();
+            if (p->killed) {
+                return -4;
+            }
+            if (!input_read(&ev, now < until ? (until - now < 20 ? until - now : 20) : 1)) {
+                if (timer_ticks() >= until) {
+                    return 0;
+                }
+                continue;
+            }
+            if (ev.source == INPUT_SOURCE_MOUSE || !ev.pressed) {
+                continue;
+            }
+            if (ev.key == 0x03) {
+                p->killed = 1;
+                return -4;
+            }
+            return ev.key;
+        }
+    }
+    case SYS_SYSINFO: {
+        sysinfo_t s;
+        memset(&s, 0, sizeof(s));
+        s.uptime_ns = timer_now_ns();
+        s.mem_total = pmm_tracked_count() * 4096;
+        s.mem_free  = pmm_free_count() * 4096;
+        s.tasks     = sched_task_count();
+        s.procs     = (uint32_t)live;
+        ksnprintf(s.os, sizeof(s.os), "nyrf OS POC 2, x86-64");
+        return copy_out(p->space, a, &s, sizeof(s)) ? 0 : -14;
+    }
+    default: return -38; /* no such call */
+    }
+}
+
+static void syscall_handler(interrupt_frame_t *frame)
+{
+    proc_t *p = self();
+    __asm__ __volatile__("sti"); /* a call may take a while, and may wait: interrupts on meanwhile */
+    frame->rax = p != NULL ? (uint64_t)sys(p, frame->rax, frame->rdi, frame->rsi, frame->rdx) : (uint64_t)-1;
+    __asm__ __volatile__("cli");
+}
+
+void proc_init(void)
+{
+    idt_syscall_handler = syscall_handler;
+    idt_user_fault      = user_fault;
+    idt_user_return     = user_return;
+}

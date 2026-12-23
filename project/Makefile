@@ -226,9 +226,31 @@ $(KERNEL): $(KERNEL_OBJ) kernel/link.ld
 INITRD       := $(BUILD)/initrd.tar
 ROOTFS_FILES := $(shell find rootfs -type f 2>/dev/null)
 
-$(INITRD): $(ROOTFS_FILES)
-	@mkdir -p $(BUILD)
-	tar --format=ustar --owner=0 --group=0 -cf $@ -C rootfs .
+# -- user programs: userland/, into the initrd's /bin ------------------------
+#
+# Built with the kernel's own compiler, against nyrf's small libc
+# (userland/lib), linked at 4 MiB (userland/user.ld) as static ELF64
+# executables the kernel loads in ring 3 (kernel/proc/). No floating point:
+# -mgeneral-regs-only, as the kernel, which does not save FPU state.
+USER_CFLAGS  := -std=c11 -Wall -Wextra -O2 -ffreestanding -fno-builtin \
+                -fno-stack-protector -fno-stack-check -fno-pic -fno-pie \
+                -mgeneral-regs-only -Iuserland/include
+USER_LINK     = $(subst kernel/link.ld,userland/user.ld,$(KERNEL_LINK))
+USER_LIB_OBJ := $(BUILD)/userland/lib/crt0.asm.o $(BUILD)/user/lib/libc.o
+USER_PROGS   := $(basename $(notdir $(wildcard userland/bin/*.c)))
+USER_BINS    := $(USER_PROGS:%=$(BUILD)/userroot/bin/%)
+
+$(BUILD)/user/%.o: userland/%.c userland/include/nyrf.h
+	@mkdir -p $(dir $@)
+	$(KERNEL_CC) $(USER_CFLAGS) -c $< -o $@
+
+$(BUILD)/userroot/bin/%: $(BUILD)/user/bin/%.o $(USER_LIB_OBJ) userland/user.ld
+	@mkdir -p $(dir $@)
+	$(USER_LINK) -o $@ $(USER_LIB_OBJ) $<
+
+$(INITRD): $(ROOTFS_FILES) $(USER_BINS)
+	@mkdir -p $(BUILD) $(BUILD)/userroot
+	tar --format=ustar --owner=0 --group=0 -cf $@ -C rootfs . -C $(abspath $(BUILD)/userroot) .
 
 esp: $(EFI_APP) $(KERNEL) $(INITRD)
 	@mkdir -p $(ESP)/EFI/BOOT

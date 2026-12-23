@@ -59,6 +59,10 @@
 #define KEY_RESIZE 0x1FE
 #define KEY_CLOSE  0x1FC /* the desktop to a shell: your window is gone, end */
 
+/* The program in front on this task's terminal (proc.c): Ctrl+C put into
+ * its queue sets *kill_flag. NULL: none. */
+void input_set_foreground(volatile int *kill_flag);
+
 #define INPUT_SOURCE_KEYBOARD 0
 #define INPUT_SOURCE_SERIAL   1
 #define INPUT_SOURCE_MOUSE    2
