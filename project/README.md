@@ -515,11 +515,11 @@ Measured on 2026-12-23 with QEMU 11.2 and its bundled OVMF,
 `-machine q35 -m 512M -cpu qemu64`, on Windows 11 with an Intel Core
 i5-1235U.
 
-### `make check`: deterministic time, **3/3 passed**
+### `make check`: deterministic time, ten runs, **10/10 passed**
 
-These are the first runs of the merged tree: the paging kernel, its timer and
-scheduler, and POC 2's clock work, input, terminal and shell. The numbers
-were the same in all three.
+These are runs of the merged tree: the paging kernel, its timer and
+scheduler, and POC 2's clock work, input, terminal and shell. Apart from the
+host's wall-clock time, the numbers were the same in all ten.
 
 | # | Goal | Measured | Pass |
 | - | --- | --- | --- |
@@ -527,15 +527,16 @@ were the same in all three.
 | 2 | input under load | answered | yes |
 | 3 | preemption is fair | 33.3% / 33.3% / 33.3% | yes |
 | 4 | period kept | 2001 wake-ups in 10 s at 5 ms | yes |
-| 5 | calibration | TSC +0 ppm, ticks +0 ppm against the HPET | yes |
+| 5 | calibration | TSC +0 ppm; ticks 0 to +100 ppm, at most one tick in 10 000, against the HPET | yes |
 | 6 | no tick lost | 10 000 delivered, 0 missed; tick error 0.0 µs at p99 and at max | yes |
 | 7 | real-time task on time | 0 overruns; wake-up latency 0.4 µs at p99 and at max | yes |
-| 8 | kernel's own delay | interrupts off at most 2.6 µs; longest handler 0.2 µs | yes |
+| 8 | kernel's own delay | interrupts off at most 0.2 µs; longest handler 0.2 µs | yes |
+| 10 | consistent | ten out of ten | yes |
 
-The 2.6 µs of criterion 8 was the copying of histograms to print them, which
-`bench` did before reading the bound. These histograms have 32 buckets per
-power of two, four times as many as POC 2's. `bench` now reads the bound at
-the end of its window instead.
+The bound in criterion 8 is read at the end of `bench`'s window. An earlier
+version read it after printing the statistics, and copying the histograms to
+print them was then the "longest section", at 2.6 µs. These histograms have
+32 buckets per power of two, four times as many as POC 2's.
 
 Under `-icount` one nanosecond is one instruction, so these numbers also count
 work:
