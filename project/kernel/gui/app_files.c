@@ -546,8 +546,8 @@ static void draw_toolbar(window_t *w, canvas_t *c)
             break;
         }
         if (f->ncrumbs > 0) {
-            ui_glyph(c, GLYPH_CHEVRON, x + 4, 25, 10, GFX_RGB(UI_TEXT3));
-            x += 16;
+            ui_glyph(c, GLYPH_CHEVRON, x + 6, 25, 10, GFX_RGB(UI_TEXT3));
+            x += 20;
         }
         text_draw(c, last ? face_bold : face_regular, 13, x, base, GFX_RGB(last ? UI_TEXT : UI_TEXT2), label);
         f->crumb[f->ncrumbs] = rect_make(x - 4, 10, tw + 8, 30);

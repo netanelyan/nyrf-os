@@ -212,7 +212,7 @@ static void m_draw(window_t *w, canvas_t *c)
         ready += m->tasks[i].state == SCHED_STATE_READY || m->tasks[i].state == SCHED_STATE_RUNNING;
     }
     ksnprintf(v[0], 32, "%d%%", m->samples > 0 ? m->cpu[HISTORY - 1] : 0);
-    ksnprintf(s[0], 48, "one core, preemptive");
+    ksnprintf(s[0], 48, "of one core");
     ksnprintf(v[1], 32, "%lu MB", used >> 20);
     ksnprintf(s[1], 48, "of %lu MB", total >> 20);
     ksnprintf(v[2], 32, "%d", m->ntasks);

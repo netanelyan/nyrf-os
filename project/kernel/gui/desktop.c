@@ -591,19 +591,19 @@ static void topbar_paint(canvas_t *c)
         const int32_t  cx = FX(scr_w - 22), cy = FX(TOPBAR_H / 2);
         path_init(&p, segs, 128);
         /* A ring open at the top, and the stroke through the gap. */
-        for (int k = 0; k < 14; k++) {
-            const int     a0 = 160 + k * 50, a1 = a0 + 50;
-            const int32_t r  = FX(6);
+        for (int k = 0; k < 15; k++) {
+            const int     a0 = 140 + k * 50, a1 = a0 + 50;
+            const int32_t r  = FX(7);
             path_stroke(&p, cx + (int32_t)((int64_t)r * gfx_sin(a0) / 16384),
                         cy - (int32_t)((int64_t)r * gfx_cos(a0) / 16384),
-                        cx + (int32_t)((int64_t)r * gfx_sin(a1 > 864 ? 864 : a1) / 16384),
-                        cy - (int32_t)((int64_t)r * gfx_cos(a1 > 864 ? 864 : a1) / 16384), 380);
-            if (a1 >= 864) {
+                        cx + (int32_t)((int64_t)r * gfx_sin(a1 > 884 ? 884 : a1) / 16384),
+                        cy - (int32_t)((int64_t)r * gfx_cos(a1 > 884 ? 884 : a1) / 16384), 400);
+            if (a1 >= 884) {
                 break;
             }
         }
-        path_stroke(&p, cx, cy - FX(8), cx, cy - FX(1), 380);
-        path_fill(c, &p, GFX_RGB(UI_TEXT2));
+        path_stroke(&p, cx, cy - FX(8), cx, cy - FX(1), 400);
+        path_fill(c, &p, GFX_RGB(UI_TEXT));
     }
     char pct[8];
     ksnprintf(pct, sizeof(pct), "%d%%", cpu_now);
