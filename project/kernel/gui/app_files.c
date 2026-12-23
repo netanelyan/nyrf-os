@@ -5,12 +5,18 @@
  * sizes and dates. A click selects, a double click opens: a directory here,
  * a file in the text editor. The arrows and Enter do the same from the
  * keyboard, Backspace goes up. The listing is read again every second and a
- * half, so what the shell does in the terminal shows up here. */
+ * half, so what the shell does in the terminal shows up here.
+ *
+ * A right click is a menu: open, rename (in place, as F2 does), move to the
+ * Trash (as Delete does) - ~/.trash, a place of its own, emptied from its
+ * menu - and on the empty space, a new folder or text file, or the folder
+ * in the terminal. */
 
 #include "widgets.h"
 
 #include <kernel/fmt.h>
 #include <kernel/heap.h>
+#include <kernel/input.h>
 #include <kernel/nysh.h>
 #include <kernel/rtc.h>
 #include <kernel/string.h>
@@ -36,6 +42,11 @@ typedef struct {
     char         back[HISTORY][VFS_PATH_MAX], fwd[HISTORY][VFS_PATH_MAX];
     int          nback, nfwd;
     int          hover_place, hover_tool;
+    int          editing;   /* the item being renamed in place, or -1 */
+    char         edit[VFS_NAME_MAX + 1];
+    int          edit_len;
+    int          edit_fresh; /* the whole name selected: the first key replaces it */
+    int          menu_item; /* what the open menu is for, or -1: the folder */
     rect_t       crumb[16];
     char         crumb_path[16][VFS_PATH_MAX];
     int          ncrumbs;
@@ -51,7 +62,11 @@ static const struct {
     { "Fonts", "/usr/share/fonts" },
     { "Temporary", "/tmp" },
     { "Computer", "/" },
+    { "Trash", NYSH_HOME "/.trash" },
 };
+
+#define TRASH NYSH_HOME "/.trash"
+#define PLACE_TRASH 7
 #define PLACES ((int)(sizeof(places) / sizeof(places[0])))
 
 static files_t *F(const window_t *w)
@@ -99,6 +114,7 @@ static void set_title(window_t *w)
 static void go(window_t *w, const char *path, int remember)
 {
     files_t *f = F(w);
+    f->editing = -1;
     char     abs[VFS_PATH_MAX];
     if (vfs_absolute(path, f->path, abs, sizeof(abs)) != VFS_OK) {
         return;
@@ -152,6 +168,246 @@ static void human(char *out, size_t cap, uint64_t n)
         ksnprintf(out, cap, "%lu.%lu KB", n / 1024, n % 1024 * 10 / 1024);
     } else {
         ksnprintf(out, cap, "%lu.%lu MB", n >> 20, (n & 0xFFFFF) * 10 >> 20);
+    }
+}
+
+static void child_path(const files_t *f, const char *name, char *out, size_t cap)
+{
+    ksnprintf(out, cap, "%s%s%s", f->path, strcmp(f->path, "/") == 0 ? "" : "/", name);
+}
+
+/* name, or "name 2", "name 3"...: the first not taken in dir. The number
+ * goes before an extension: "untitled 2.txt". */
+static void unique_in(const char *dir, const char *name, char *out, size_t cap)
+{
+    const char *dot = NULL;
+    for (const char *c = name; *c != '\0'; c++) {
+        dot = *c == '.' && c != name ? c : dot;
+    }
+    const int stem = dot != NULL ? (int)(dot - name) : (int)strlen(name);
+    for (int n = 1; n < 1000; n++) {
+        char        cand[VFS_NAME_MAX + 1], path[VFS_PATH_MAX];
+        vfs_node_t *node;
+        if (n == 1) {
+            ksnprintf(cand, sizeof(cand), "%s", name);
+        } else {
+            ksnprintf(cand, sizeof(cand), "%.*s %d%s", stem, name, n, dot != NULL ? dot : "");
+        }
+        ksnprintf(path, sizeof(path), "%s/%s", dir, cand);
+        if (vfs_lookup(path, NULL, &node) != VFS_OK) {
+            ksnprintf(out, cap, "%s", cand);
+            return;
+        }
+    }
+    ksnprintf(out, cap, "%s", name);
+}
+
+/* A directory and all under it, or a file. */
+static int remove_tree(const char *path)
+{
+    vfs_node_t  *n;
+    vfs_dirent_t e;
+    if (vfs_lookup(path, NULL, &n) != VFS_OK) {
+        return VFS_ENOENT;
+    }
+    if (n->type == VFS_DIR) {
+        while (vfs_readdir(n, 0, &e) > 0) {
+            char child[VFS_PATH_MAX];
+            ksnprintf(child, sizeof(child), "%s/%s", path, e.name);
+            const int r = remove_tree(child);
+            if (r != VFS_OK) {
+                return r;
+            }
+        }
+    }
+    return vfs_remove(path, NULL);
+}
+
+static int index_of(const files_t *f, const char *name)
+{
+    for (int i = 0; i < f->n; i++) {
+        if (strcmp(f->items[i].name, name) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void refresh(window_t *w)
+{
+    files_t *f = F(w);
+    read_dir(f);
+    f->sum = listing_sum(f);
+    gui_redraw(w);
+}
+
+static void start_rename(window_t *w, int i)
+{
+    files_t *f = F(w);
+    if (i < 0 || i >= f->n) {
+        return;
+    }
+    f->editing  = i;
+    f->selected = i;
+    ksnprintf(f->edit, sizeof(f->edit), "%s", f->items[i].name);
+    f->edit_len = (int)strlen(f->edit);
+    f->edit_fresh = 1;
+    gui_redraw(w);
+}
+
+static void finish_rename(window_t *w, int keep)
+{
+    files_t *f = F(w);
+    if (f->editing < 0) {
+        return;
+    }
+    const int i = f->editing;
+    f->editing  = -1;
+    if (keep && f->edit_len > 0 && i < f->n && strcmp(f->edit, f->items[i].name) != 0) {
+        if (strchr(f->edit, '/') != NULL) {
+            gui_notify("Files", "A name cannot have a / in it.");
+        } else {
+            char from[VFS_PATH_MAX], to[VFS_PATH_MAX];
+            child_path(f, f->items[i].name, from, sizeof(from));
+            child_path(f, f->edit, to, sizeof(to));
+            vfs_node_t *there;
+            const int   r = vfs_lookup(to, NULL, &there) == VFS_OK ? VFS_EEXIST : vfs_rename(from, to, NULL);
+            if (r != VFS_OK) {
+                char msg[96];
+                ksnprintf(msg, sizeof(msg), "Could not rename: %s", vfs_strerror(r));
+                gui_notify("Files", msg);
+            }
+        }
+    }
+    char name[VFS_NAME_MAX + 1];
+    ksnprintf(name, sizeof(name), "%s", keep && f->edit_len > 0 ? f->edit : (i < f->n ? f->items[i].name : ""));
+    refresh(w);
+    f->selected = index_of(f, name);
+}
+
+static void make_new(window_t *w, int dir)
+{
+    files_t *f = F(w);
+    char     name[VFS_NAME_MAX + 1], path[VFS_PATH_MAX];
+    unique_in(f->path, dir ? "untitled folder" : "untitled.txt", name, sizeof(name));
+    child_path(f, name, path, sizeof(path));
+    const int r = vfs_create(path, NULL, dir ? VFS_DIR : VFS_FILE, NULL);
+    if (r != VFS_OK) {
+        char msg[96];
+        ksnprintf(msg, sizeof(msg), "Could not make it here: %s", vfs_strerror(r));
+        gui_notify("Files", msg);
+        return;
+    }
+    refresh(w);
+    start_rename(w, index_of(f, name));
+}
+
+static void to_trash(window_t *w, int i)
+{
+    files_t *f = F(w);
+    if (i < 0 || i >= f->n) {
+        return;
+    }
+    char from[VFS_PATH_MAX], to[VFS_PATH_MAX], name[VFS_NAME_MAX + 1];
+    child_path(f, f->items[i].name, from, sizeof(from));
+    int r;
+    if (strcmp(f->path, TRASH) == 0) {
+        r = remove_tree(from); /* already in the Trash: gone for good */
+    } else {
+        vfs_mkdir_p(TRASH, NULL);
+        unique_in(TRASH, f->items[i].name, name, sizeof(name));
+        ksnprintf(to, sizeof(to), "%s/%s", TRASH, name);
+        r = vfs_rename(from, to, NULL);
+    }
+    if (r != VFS_OK) {
+        char msg[96];
+        ksnprintf(msg, sizeof(msg), "Could not remove it: %s", vfs_strerror(r));
+        gui_notify("Files", msg);
+    }
+    f->selected = -1;
+    refresh(w);
+}
+
+static void empty_trash(window_t *w)
+{
+    vfs_node_t  *t;
+    vfs_dirent_t e;
+    if (vfs_lookup(TRASH, NULL, &t) == VFS_OK) {
+        while (vfs_readdir(t, 0, &e) > 0) {
+            char child[VFS_PATH_MAX];
+            ksnprintf(child, sizeof(child), "%s/%s", TRASH, e.name);
+            if (remove_tree(child) != VFS_OK) {
+                break;
+            }
+        }
+    }
+    refresh(w);
+}
+
+/* The folder in the terminal: cd typed for the shell, the window to the
+ * front. */
+static void in_terminal(window_t *w)
+{
+    char line[VFS_PATH_MAX + 8];
+    ksnprintf(line, sizeof(line), "cd \"%s\"\n", F(w)->path);
+    for (const char *c = line; *c != '\0'; c++) {
+        const input_event_t e = { .key = (uint16_t)(uint8_t)*c, .pressed = 1, .source = INPUT_SOURCE_KEYBOARD };
+        input_forward(&e);
+    }
+    gui_open(&app_terminal);
+}
+
+static void open_item(window_t *w, int i);
+
+#define M_OPEN     1
+#define M_RENAME   2
+#define M_TRASH    3
+#define M_NEWDIR   4
+#define M_NEWFILE  5
+#define M_TERMINAL 6
+#define M_EMPTY    7
+
+static void pick(void *ctx, int id)
+{
+    window_t *w = ctx;
+    files_t  *f = F(w);
+    switch (id) {
+    case M_OPEN:     open_item(w, f->menu_item); break;
+    case M_RENAME:   start_rename(w, f->menu_item); break;
+    case M_TRASH:    to_trash(w, f->menu_item); break;
+    case M_NEWDIR:   make_new(w, 1); break;
+    case M_NEWFILE:  make_new(w, 0); break;
+    case M_TERMINAL: in_terminal(w); break;
+    case M_EMPTY:    empty_trash(w); break;
+    default: break;
+    }
+}
+
+static void context_menu(window_t *w, int i, int x, int y)
+{
+    files_t  *f        = F(w);
+    const int in_trash = strcmp(f->path, TRASH) == 0;
+    f->menu_item       = i;
+    const int sx = w->frame.x + x, sy = w->frame.y + TITLE_H + y;
+    if (i >= 0) {
+        const menu_item_t items[] = {
+            { "Open", M_OPEN, 0 },
+            { "Rename", M_RENAME, 0 },
+            { NULL, 0, MENU_SEPARATOR },
+            { in_trash ? "Delete Permanently" : "Move to Trash", M_TRASH, MENU_DANGER },
+        };
+        menu_open(sx, sy, items, 4, pick, w);
+    } else if (in_trash) {
+        const menu_item_t items[] = { { "Empty Trash", M_EMPTY, f->n == 0 ? MENU_DISABLED : MENU_DANGER } };
+        menu_open(sx, sy, items, 1, pick, w);
+    } else {
+        const menu_item_t items[] = {
+            { "New Folder", M_NEWDIR, 0 },
+            { "New Text File", M_NEWFILE, 0 },
+            { NULL, 0, MENU_SEPARATOR },
+            { "Open in Terminal", M_TERMINAL, 0 },
+        };
+        menu_open(sx, sy, items, 4, pick, w);
     }
 }
 
@@ -224,6 +480,27 @@ static rect_t tool_rect(const window_t *w, int t)
 
 /* -- drawing --------------------------------------------------------------------------------------- */
 
+/* The field a name is edited in: the name selected to begin with, scrolled
+ * to its end once it is longer than the field. */
+static void name_field(canvas_t *v, rect_t r, const files_t *f, int size, int base, int centre)
+{
+    gfx_rrect(v, r.x, r.y, r.w, r.h, 5, GFX_RGB(0x0e0f13));
+    gfx_rrect_stroke(v, r.x, r.y, r.w, r.h, 5, GFX_RGB(ui_accent));
+    canvas_t  in = canvas_sub(v, r.x + 3, r.y + 1, r.w - 6, r.h - 2);
+    in.ox        = v->ox;
+    in.oy        = v->oy;
+    const int tw = text_width(face_regular, size, f->edit);
+    int       x  = centre && tw < r.w - 12 ? r.x + (r.w - tw) / 2 : r.x + 6;
+    x            = tw > r.w - 12 ? r.x + r.w - 6 - tw : x;
+    if (f->edit_fresh && tw > 0) {
+        gfx_rrect(&in, x - 2, r.y + 3, tw + 4, r.h - 6, 3, gfx_rgba(ui_accent, 110));
+    }
+    text_draw(&in, face_regular, size, x, base, GFX_RGB(UI_TEXT), f->edit);
+    if (!f->edit_fresh) {
+        gfx_fill(&in, x + tw + 1, r.y + 4, 1, r.h - 8, GFX_RGB(ui_accent));
+    }
+}
+
 static void draw_toolbar(window_t *w, canvas_t *c)
 {
     files_t  *f  = F(w);
@@ -290,7 +567,7 @@ static void draw_toolbar(window_t *w, canvas_t *c)
         name[n] = 0;
         const size_t pl = strlen(prefix);
         ksnprintf(prefix + pl, sizeof(prefix) - pl, "/%s", name);
-        label = name;
+        label = strcmp(prefix, TRASH) == 0 ? "Trash" : name;
         rest += n;
     }
 }
@@ -343,7 +620,11 @@ static void draw_items(window_t *w, canvas_t *c)
             }
             icon_draw(v, icon_of(e), r.x + 12, r.y + 6, 18);
             const int b = r.y + (r.h + m.cap) / 2;
-            text_draw_ex(v, face_regular, 13, r.x + 42, b, GFX_RGB(UI_TEXT), e->name, 0, r.w - 320);
+            if (i == f->editing) {
+                name_field(v, rect_make(r.x + 36, r.y + 4, r.w - 316, r.h - 8), f, 13, b, 0);
+            } else {
+                text_draw_ex(v, face_regular, 13, r.x + 42, b, GFX_RGB(UI_TEXT), e->name, 0, r.w - 320);
+            }
             char size[24], date[24];
             if (e->type == VFS_DIR) {
                 ksnprintf(size, sizeof(size), "\xE2\x80\x94");
@@ -373,10 +654,14 @@ static void draw_items(window_t *w, canvas_t *c)
                           sel ? gfx_rgba(ui_accent, 70) : gfx_rgba(0xFFFFFF, 10));
             }
             icon_draw(v, icon_of(e), r.x + (r.w - 52) / 2, r.y + 10, 52);
-            const int tw = text_width(face_regular, 12, e->name);
-            const int mw = r.w - 14;
-            text_draw_ex(v, face_regular, 12, r.x + (r.w - (tw < mw ? tw : mw)) / 2, r.y + 80,
-                         GFX_RGB(sel ? 0xFFFFFF : UI_TEXT), e->name, 0, mw);
+            if (i == f->editing) {
+                name_field(v, rect_make(r.x + 2, r.y + 66, r.w - 4, 20), f, 12, r.y + 80, 1);
+            } else {
+                const int tw = text_width(face_regular, 12, e->name);
+                const int mw = r.w - 14;
+                text_draw_ex(v, face_regular, 12, r.x + (r.w - (tw < mw ? tw : mw)) / 2, r.y + 80,
+                             GFX_RGB(sel ? 0xFFFFFF : UI_TEXT), e->name, 0, mw);
+            }
         }
     }
     ui_scrollbar(v, rect_make(a.x + a.w - 8, a.y + 4, 4, a.h - 8), content_height(w), a.h, f->scroll);
@@ -497,6 +782,24 @@ static void f_event(window_t *w, const gui_event_t *e)
         break;
     }
     case GUI_MOUSE_DOWN:
+        if (f->editing >= 0) {
+            const int i = item_at(w, e->x, e->y);
+            if (i == f->editing) {
+                break; /* in the field: keep typing */
+            }
+            finish_rename(w, 1);
+        }
+        if (e->button & MOUSE_RIGHT) {
+            if (rect_contains(area(w), e->x, e->y)) {
+                const int i = item_at(w, e->x, e->y);
+                if (i != f->selected) {
+                    f->selected = i;
+                    gui_redraw(w);
+                }
+                context_menu(w, i, e->x, e->y);
+            }
+            break;
+        }
         if (!(e->button & MOUSE_LEFT)) {
             break;
         }
@@ -538,6 +841,40 @@ static void f_event(window_t *w, const gui_event_t *e)
         scroll_to(w, f->scroll + e->wheel * 40);
         break;
     case GUI_KEY: {
+        if (f->editing >= 0) {
+            if (e->key == '\n') {
+                finish_rename(w, 1);
+            } else if (e->key == 0x1B) {
+                finish_rename(w, 0);
+            } else if (e->key == '\b') {
+                if (f->edit_fresh) {
+                    f->edit_len = 0; /* the whole name was selected */
+                } else if (f->edit_len > 0) {
+                    f->edit_len--;
+                }
+                f->edit[f->edit_len] = '\0';
+                f->edit_fresh        = 0;
+            } else if (e->key >= 0x20 && e->key < 0x7F && f->edit_len < VFS_NAME_MAX - 1) {
+                if (f->edit_fresh) {
+                    f->edit_len = 0; /* typing replaces the selected name */
+                }
+                f->edit[f->edit_len++] = (char)e->key;
+                f->edit[f->edit_len]   = '\0';
+                f->edit_fresh          = 0;
+            } else if (e->key == KEY_LEFT || e->key == KEY_RIGHT || e->key == KEY_END) {
+                f->edit_fresh = 0; /* keep the name, and add to it */
+            }
+            gui_redraw(w);
+            return;
+        }
+        if (e->key == KEY_F1 + 1) {
+            start_rename(w, f->selected);
+            return;
+        }
+        if (e->key == KEY_DELETE) {
+            to_trash(w, f->selected);
+            return;
+        }
         const int cols = f->list ? 1 : columns(w);
         int       s    = f->selected;
         switch (e->key) {
@@ -567,6 +904,9 @@ static void f_event(window_t *w, const gui_event_t *e)
 static void f_tick(window_t *w)
 {
     files_t *f = F(w);
+    if (f->editing >= 0) {
+        return;
+    }
     if (!read_dir(f)) {
         go(w, NYSH_HOME, 0);
         return;
@@ -591,6 +931,7 @@ static void f_open(window_t *w)
     f->selected    = -1;
     f->hover       = -1;
     f->hover_place = -1;
+    f->editing     = -1;
     ksnprintf(f->path, sizeof(f->path), "/");
     go(w, NYSH_HOME, 0);
 }

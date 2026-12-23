@@ -9,7 +9,7 @@
  * the whole screen shows no bands. A copy at an eighth, blurred, is the
  * frosted glass of the bars. */
 
-#include "priv.h"
+#include "widgets.h"
 
 #include <kernel/fmt.h>
 #include <kernel/heap.h>
@@ -646,6 +646,133 @@ static void toast_paint(canvas_t *c, uint64_t now)
     text_draw_ex(c, face_regular, 12, r.x + 62, r.y + 48, GFX_RGB(UI_TEXT2), toast.body, 0, r.w - 76);
 }
 
+/* -- the calendar, under the clock ---------------------------------------------------------------- */
+
+static int cal_open, cal_year, cal_month; /* the month shown, 1-12 */
+
+static const char *const month_long[] = { "January", "February", "March",     "April",   "May",      "June",
+                                          "July",    "August",   "September", "October", "November", "December" };
+
+static int days_in(int y, int m)
+{
+    static const int d[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    return m == 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0) ? 29 : d[m - 1];
+}
+
+static rect_t cal_rect(void)
+{
+    return rect_make(scr_w / 2 - 146, TOPBAR_H + 8, 292, 286);
+}
+
+static rect_t cal_arrow(int next)
+{
+    const rect_t r = cal_rect();
+    return rect_make(next ? r.x + r.w - 44 : r.x + r.w - 80, r.y + 14, 30, 28);
+}
+
+static void cal_show(int on)
+{
+    if (on && !cal_open) {
+        rtc_time_t t;
+        timer_walltime(&t);
+        cal_year  = t.year;
+        cal_month = t.month;
+    }
+    cal_open = on;
+    gui_damage_top(rect_inset(cal_rect(), -30));
+}
+
+static void cal_paint(canvas_t *c)
+{
+    if (!cal_open || rect_empty(rect_intersect(rect_inset(cal_rect(), -30), c->clip))) {
+        return;
+    }
+    const rect_t r = cal_rect();
+    gfx_shadow(c, r, &icon_shadow, 8, 140);
+    desktop_glass(c, r, 16, gfx_rgba(0x15161c, 200));
+    gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 16, gfx_rgba(0xFFFFFF, 40));
+
+    char title[32];
+    ksnprintf(title, sizeof(title), "%s %u", month_long[cal_month - 1], (unsigned)cal_year);
+    text_draw(c, face_bold, 15, r.x + 20, r.y + 34, GFX_RGB(UI_TEXT), title);
+    ui_glyph(c, GLYPH_BACK, cal_arrow(0).x + 15, cal_arrow(0).y + 14, 12, GFX_RGB(UI_TEXT2));
+    ui_glyph(c, GLYPH_FORWARD, cal_arrow(1).x + 15, cal_arrow(1).y + 14, 12, GFX_RGB(UI_TEXT2));
+
+    static const char *const wd[] = { "Mo", "Tu", "We", "Th", "Fr", "Sa", "Su" };
+    const int cell = 36, x0 = r.x + (r.w - 7 * cell) / 2, y0 = r.y + 70;
+    for (int i = 0; i < 7; i++) {
+        text_draw_centered(c, face_bold, 11, x0 + i * cell + cell / 2, y0, GFX_RGB(i >= 5 ? UI_TEXT3 : UI_TEXT2), wd[i]);
+    }
+    rtc_time_t now;
+    timer_walltime(&now);
+    const int first = (weekday(cal_year, cal_month, 1) + 6) % 7; /* Monday first */
+    for (int d = 1; d <= days_in(cal_year, cal_month); d++) {
+        const int  k = first + d - 1;
+        const int  cx = x0 + (k % 7) * cell + cell / 2, cy = y0 + 26 + (k / 7) * 32;
+        const int  today = d == now.day && cal_month == now.month && cal_year == now.year;
+        char       num[4];
+        ksnprintf(num, sizeof(num), "%d", d);
+        if (today) {
+            gfx_circle(c, FX(cx), FX(cy - 4), FX(14), GFX_RGB(ui_accent));
+        }
+        text_draw_centered(c, today ? face_bold : face_regular, 13, cx, cy + 1,
+                           GFX_RGB(today ? 0x0b0c10 : k % 7 >= 5 ? UI_TEXT2 : UI_TEXT), num);
+    }
+}
+
+static int cal_mouse(int x, int y, uint8_t down)
+{
+    if (!cal_open) {
+        return 0;
+    }
+    if (!(down & MOUSE_LEFT)) {
+        return rect_contains(cal_rect(), x, y);
+    }
+    if (!rect_contains(cal_rect(), x, y)) {
+        cal_show(0);
+        return y < TOPBAR_H && x > scr_w / 2 - 120 && x < scr_w / 2 + 120; /* the clock's click closes it */
+    }
+    for (int next = 0; next < 2; next++) {
+        if (rect_contains(cal_arrow(next), x, y)) {
+            cal_month += next ? 1 : -1;
+            if (cal_month > 12) {
+                cal_month = 1;
+                cal_year++;
+            } else if (cal_month < 1) {
+                cal_month = 12;
+                cal_year--;
+            }
+            gui_damage_top(rect_inset(cal_rect(), -30));
+        }
+    }
+    return 1;
+}
+
+/* -- the desktop's own menu ------------------------------------------------------------------------- */
+
+static void desktop_pick(void *ctx, int id)
+{
+    (void)ctx;
+    switch (id) {
+    case 1: gui_open(&app_terminal); break;
+    case 2: gui_open(&app_files); break;
+    case 3: gui_set_wallpaper((gui_wallpaper_current() + 1) % gui_wallpaper_count()); break;
+    case 4: gui_open(&app_settings); break;
+    case 5: gui_open(&app_about); break;
+    default: break;
+    }
+}
+
+void desktop_context_menu(int x, int y)
+{
+    static const menu_item_t items[] = {
+        { "Open Terminal", 1, 0 },   { "Open Files", 2, 0 },     { NULL, 0, MENU_SEPARATOR },
+        { "Next Wallpaper", 3, 0 },  { "Settings", 4, 0 },        { NULL, 0, MENU_SEPARATOR },
+        { "About nyrf", 5, 0 },
+    };
+    menu_open(x, y, items, (int)(sizeof(items) / sizeof(items[0])), desktop_pick, NULL);
+}
+
 /* -- the parts together -------------------------------------------------------------------------- */
 
 void desktop_init(void)
@@ -680,6 +807,8 @@ void desktop_paint_above(canvas_t *c)
     topbar_paint(c);
     dock_paint(c, now);
     toast_paint(c, now);
+    cal_paint(c);
+    menu_paint(c);
     launcher_paint(c);
 }
 
@@ -698,7 +827,7 @@ int desktop_mouse(int x, int y, uint8_t buttons, uint8_t down, uint8_t up, int w
     (void)buttons;
     (void)up;
     (void)wheel;
-    if (launcher_mouse(x, y, down)) {
+    if (launcher_mouse(x, y, down) || menu_mouse(x, y, down, up) || cal_mouse(x, y, down)) {
         return 1;
     }
     const rect_t d     = dock_rect();
@@ -724,7 +853,9 @@ int desktop_mouse(int x, int y, uint8_t buttons, uint8_t down, uint8_t up, int w
     }
     if (y < TOPBAR_H) {
         gui_set_cursor(CURSOR_ARROW);
-        if ((down & MOUSE_LEFT) && x < 34) {
+        if ((down & MOUSE_LEFT) && x > scr_w / 2 - 120 && x < scr_w / 2 + 120) {
+            cal_show(!cal_open);
+        } else if ((down & MOUSE_LEFT) && x < 34) {
             launcher_show(1);
         } else if ((down & MOUSE_LEFT) && x < 90) {
             gui_open(&app_about);
@@ -759,6 +890,13 @@ int desktop_key(const input_event_t *ev)
     }
     if (ev->pressed && ev->key == ' ' && (ev->data & MOD_CTRL)) {
         launcher_show(!launcher_open());
+        return 1;
+    }
+    if (menu_key(ev)) {
+        return 1;
+    }
+    if (cal_open && ev->pressed && ev->key == 0x1B) {
+        cal_show(0);
         return 1;
     }
     return launcher_key(ev);

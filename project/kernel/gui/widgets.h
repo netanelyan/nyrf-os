@@ -27,6 +27,29 @@ int ui_mono_width(void);
 int ui_mono_height(void);
 int ui_mono(canvas_t *c, int x, int y, const char *s, int n, uint32_t color);
 
+/* -- menu.c: context menus -------------------------------------------------------- */
+
+#define MENU_SEPARATOR 0x1
+#define MENU_DISABLED  0x2
+#define MENU_DANGER    0x4 /* in red: it deletes something */
+
+typedef struct {
+    const char *label;
+    int         id;
+    int         flags;
+} menu_item_t;
+
+typedef void (*menu_pick_t)(void *ctx, int id);
+
+/* At (x, y) on the screen; pick(ctx, id) is called with what was chosen.
+ * The items are copied. */
+void menu_open(int x, int y, const menu_item_t *items, int n, menu_pick_t pick, void *ctx);
+void menu_close(void);
+int  menu_is_open(void);
+void menu_paint(canvas_t *c);
+int  menu_mouse(int x, int y, uint8_t down, uint8_t up);
+int  menu_key(const input_event_t *ev);
+
 /* Opens a file in the text editor (app_editor), from Files. */
 extern const app_t app_editor;
 void editor_open_path(const char *path);

@@ -68,6 +68,8 @@ void desktop_prepare(void);            /* before a frame is composed */
 rect_t desktop_work_area(void);        /* below the top bar, above the dock */
 rect_t desktop_dock_icon(const app_t *app);
 void   desktop_launch_bounce(const app_t *app);
+/* A right click on the desktop itself. */
+void   desktop_context_menu(int x, int y);
 
 /* -- launcher.c: search for apps and files ---------------------------------------------- */
 

@@ -406,7 +406,9 @@ static void mouse(const input_event_t *ev)
     if (desktop_mouse(x, y, now, down, up, wheel)) {
         return;
     }
-    wm_mouse(x, y, now, down, up, wheel, click_count);
+    if (!wm_mouse(x, y, now, down, up, wheel, click_count) && (down & MOUSE_RIGHT)) {
+        desktop_context_menu(x, y); /* nothing there but the wallpaper */
+    }
 }
 
 static void event(const input_event_t *ev)
