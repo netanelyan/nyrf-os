@@ -39,6 +39,16 @@
 /* The first vector not reserved for CPU exceptions. */
 #define IDT_VECTOR_FIRST_IRQ    32
 
+/* Device interrupts, routed through the IO APIC. 0x20-0x2F belong to the
+ * 8259s, masked but still able to raise a spurious interrupt, so the ISA
+ * lines start at 0x30, line n on 0x30 + n. All below the timer (0xE0 in
+ * lapic.h): the local APIC delivers the highest pending vector first, so
+ * when a keystroke and a tick arrive together, the tick goes first. */
+#define IDT_VECTOR_IRQ_BASE   0x30
+#define IDT_VECTOR_KEYBOARD   (IDT_VECTOR_IRQ_BASE + 1)  /* ISA IRQ 1, PS/2 keyboard */
+#define IDT_VECTOR_COM1       (IDT_VECTOR_IRQ_BASE + 4)  /* ISA IRQ 4, 16550       */
+#define IDT_VECTOR_MOUSE      (IDT_VECTOR_IRQ_BASE + 12) /* ISA IRQ 12, PS/2 mouse */
+
 /* Everything the stubs in isr.asm leave on the stack, in the order it lands
  * there. A handler may modify it: whatever is in it when the handler returns
  * is what iretq resumes with. This structure is not a hardware layout but an ABI between that file

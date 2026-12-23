@@ -133,24 +133,81 @@ static inline uint64_t read_rflags(void)
     return v;
 }
 
+/* Device registers, read and written through a mapping vmm_map_phys() made
+ * uncached. volatile is what stops the compiler from caching a read, merging
+ * two writes, or deleting a write nobody reads back - all of which are legal
+ * for ordinary memory and wrong for a device. */
+static inline uint32_t mmio_read32(uint64_t addr)
+{
+    return *(volatile uint32_t *)(uintptr_t)addr;
+}
+
+static inline void mmio_write32(uint64_t addr, uint32_t value)
+{
+    *(volatile uint32_t *)(uintptr_t)addr = value;
+}
+
+static inline uint64_t mmio_read64(uint64_t addr)
+{
+    return *(volatile uint64_t *)(uintptr_t)addr;
+}
+
+static inline void mmio_write64(uint64_t addr, uint64_t value)
+{
+    *(volatile uint64_t *)(uintptr_t)addr = value;
+}
+
 /* Closes interrupts and returns what RFLAGS was, for irq_restore(). Saving the
  * old state rather than ending with a plain sti is what lets these nest: a
- * section entered with interrupts already off leaves them off. */
+ * section entered with interrupts already off leaves them off.
+ *
+ * Every such section is also measured. A tick that arrives while interrupts
+ * are off waits for the sti, so the longest section is the worst delay the
+ * kernel itself can add to a tick - feature 4, step 6 of the research
+ * document asks for it "measured, not estimated". The outermost irq_save() -
+ * the one that found interrupts open - stamps the start; the matching
+ * irq_restore() keeps the maximum. A section that blocks in the middle, as
+ * sched_wait() and sleeping do, is closed and reopened by sched_switch(), so
+ * time spent asleep is not counted. Defined in kernel/time/stats.c. */
+extern uint64_t cpu_irqoff_start;
+extern uint64_t cpu_irqoff_max;
+
 static inline uint64_t irq_save(void)
 {
     const uint64_t flags = read_rflags();
     __asm__ __volatile__("cli" : : : "memory");
+    if (flags & RFLAGS_IF) {
+        cpu_irqoff_start = rdtsc();
+    }
     return flags;
 }
 
 static inline void irq_restore(uint64_t flags)
 {
     if (flags & RFLAGS_IF) {
+        const uint64_t held = rdtsc() - cpu_irqoff_start;
+        if (held > cpu_irqoff_max) {
+            cpu_irqoff_max = held;
+        }
         __asm__ __volatile__("sti" : : : "memory");
     }
 }
 
-static inline void cpu_halt_forever(void)
+static inline int irq_enabled(void)
+{
+    return (read_rflags() & RFLAGS_IF) != 0;
+}
+
+/* The spin-wait hint: tells the CPU this is a busy loop, which saves power
+ * and stops a hyperthreaded sibling from being starved. */
+static inline void cpu_pause(void)
+{
+    __asm__ __volatile__("pause");
+}
+
+/* cli as well as hlt, in a loop: an NMI resumes execution after hlt, and the
+ * point of this function is that nothing resumes. */
+__attribute__((noreturn)) static inline void cpu_halt_forever(void)
 {
     for (;;) {
         __asm__ __volatile__("cli; hlt");

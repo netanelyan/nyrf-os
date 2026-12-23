@@ -29,4 +29,16 @@ uint32_t hpet_read(void);
  * the subtraction is unsigned and 32 bits wide. */
 uint64_t hpet_elapsed_ns(uint32_t start);
 
+/* Whether hpet_init() found one. Without it the timer calibrates against
+ * the PIT instead. */
+int hpet_present(void);
+
+/* Femtoseconds per count. */
+uint64_t hpet_period_fs(void);
+
+/* The whole counter, for stretches longer than 43 seconds - bench checks
+ * the calibration over minutes. Safe against the tear between the halves.
+ * On a 32-bit HPET it is those 32 bits, and wraps as they do. */
+uint64_t hpet_read64(void);
+
 #endif /* NYRF_HPET_H */

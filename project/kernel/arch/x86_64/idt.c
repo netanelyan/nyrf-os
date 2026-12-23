@@ -5,8 +5,10 @@
 #include <kernel/idt.h>
 #include <kernel/gdt.h>
 #include <kernel/tss.h>
+#include <kernel/cpu.h>
 #include <kernel/sched.h>
 #include <kernel/serial.h>
+#include <kernel/stats.h>
 
 /* One IDT gate, 16 bytes in long mode - twice the width of a GDT entry,
  * because a handler address is 64 bits and there was nowhere left in the
@@ -217,6 +219,9 @@ static void unhandled(interrupt_frame_t *frame)
                            ? exception_name[frame->vector]
                            : "interrupt with no registered handler";
 
+    /* Whatever is still queued for the serial line first, then this report
+     * straight to the wire: the writer task will never run again. */
+    serial_panic();
     serial_puts(frame->vector < 32 ? "\n[idt]   *** CPU EXCEPTION - halting ***\n"
                                    : "\n[idt]   *** UNEXPECTED INTERRUPT - halting ***\n");
     serial_printf("[idt]   vector=%u  %s\n", frame->vector, name);
@@ -264,7 +269,12 @@ interrupt_frame_t *interrupt_dispatch(interrupt_frame_t *frame)
     const interrupt_handler_t handler = handlers[frame->vector & 0xFF];
 
     if (handler != NULL) {
+        /* Every handler is timed: the longest one bounds, with the longest
+         * interrupts-off section, how late the kernel itself can make a
+         * tick (stats.h). */
+        const uint64_t t0 = rdtsc();
         handler(frame);
+        stats_note_irq(rdtsc() - t0);
         return sched_switch(frame);
     }
     unhandled(frame);

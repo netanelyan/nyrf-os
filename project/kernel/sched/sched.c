@@ -27,24 +27,44 @@
  * the double fault handler, which has its own stack (kernel/tss.h). */
 #define STACK_SIZE (4 * 4096 - 16)
 
+/* The states, as sched.h numbers them for task_info_t. */
 typedef enum {
-    TASK_READY,
-    TASK_RUNNING,
-    TASK_SLEEPING,
-    TASK_DEAD,
+    TASK_READY    = SCHED_STATE_READY,
+    TASK_RUNNING  = SCHED_STATE_RUNNING,
+    TASK_SLEEPING = SCHED_STATE_SLEEPING,
+    TASK_BLOCKED  = SCHED_STATE_BLOCKED, /* on a wait queue, maybe with a timeout */
+    TASK_DEAD     = SCHED_STATE_DEAD,
 } task_state_t;
+
+/* What every stack is filled with when it is made, so that how deep it ever
+ * got can be read back: ps shows each task's high-water mark. */
+#define STACK_FILL 0x5A5A5A5A5A5A5A5AULL
 
 typedef struct task {
     interrupt_frame_t *frame;      /* where it stopped; stale while running  */
     struct task       *next;       /* in whichever one queue it is in        */
     task_state_t       state;
     uint32_t           priority;
-    uint64_t           wake_tick;  /* while sleeping                         */
+    uint64_t           wake_tick;  /* while sleeping, or blocked with a timeout */
     uint64_t           period;     /* 0: not periodic                        */
     uint64_t           deadline;   /* the tick its current period ends at    */
     uint64_t           ticks_used;
     void              *stack;      /* NULL for main, which runs on the boot stack */
     const char        *name;
+
+    /* Blocking. A task waiting with a timeout is on its wait queue through
+     * wnext and in the wheel through next at the same time; whichever comes
+     * first, a wake-up or the timeout, takes it out of the other. */
+    struct task *wnext;
+    waitq_t     *waitq;            /* the queue it is blocked on, or NULL     */
+    int          timed;            /* also in the wheel, until wake_tick      */
+    int          woken;            /* sched_wait()'s answer: woken, not timed out */
+
+    /* For ps, top and kill. */
+    struct task *all_next;         /* every task, in creation order          */
+    uint32_t     id;
+    uint64_t     switches_in;
+    uint64_t     created_tick;
 } task_t;
 
 /* First in, first out. A task is in at most one queue at a time, so one link
@@ -67,11 +87,17 @@ static queue_t dead;                   /* waiting for idle to free them    */
 
 static task_t  main_task;
 static task_t *current;                /* NULL until sched_init()          */
+static task_t *idle_task;
 
 static volatile int      resched;      /* a switch is wanted               */
 static volatile uint32_t preempt_off;  /* nesting depth of preempt_disable */
 
 static volatile uint32_t task_count;   /* created and not yet freed        */
+
+static task_t  *all_head, *all_tail;   /* every task not yet freed         */
+static uint32_t next_id = 1;           /* main is 0                        */
+static uint64_t switch_count;          /* switches to a different task     */
+static uint64_t wheel_done;            /* the last tick the wheel was swept for */
 
 static void sched_fatal(const char *why, const char *name)
 {
@@ -136,6 +162,56 @@ static task_t *queue_pop(queue_t *q)
     return t;
 }
 
+/* Takes t out of the middle of a queue: for kill, and for a wait that ends
+ * before its timeout. A walk, but queues are short and this is never on the
+ * tick's path. */
+static void queue_remove(queue_t *q, task_t *t)
+{
+    task_t *prev = NULL;
+    for (task_t *c = q->head; c != NULL; prev = c, c = c->next) {
+        if (c == t) {
+            if (prev == NULL) {
+                q->head = t->next;
+            } else {
+                prev->next = t->next;
+            }
+            if (q->tail == t) {
+                q->tail = prev;
+            }
+            return;
+        }
+    }
+}
+
+static void wq_push(waitq_t *q, task_t *t)
+{
+    t->wnext = NULL;
+    if (q->head == NULL) {
+        q->head = t;
+    } else {
+        q->tail->wnext = t;
+    }
+    q->tail = t;
+}
+
+static void wq_remove(waitq_t *q, task_t *t)
+{
+    task_t *prev = NULL;
+    for (task_t *c = q->head; c != NULL; prev = c, c = c->wnext) {
+        if (c == t) {
+            if (prev == NULL) {
+                q->head = t->wnext;
+            } else {
+                prev->wnext = t->wnext;
+            }
+            if (q->tail == t) {
+                q->tail = prev;
+            }
+            return;
+        }
+    }
+}
+
 static void make_ready(task_t *t)
 {
     t->state = TASK_READY;
@@ -158,26 +234,56 @@ static task_t *pick_next(void)
 
 /* -- the switch ------------------------------------------------------------- */
 
+/* A task the wheel found due: a sleeper, or a wait that timed out - which
+ * also leaves its wait queue, and learns it was not woken. */
+static void wheel_wake(task_t *t)
+{
+    if (t->state == TASK_BLOCKED) {
+        wq_remove(t->waitq, t);
+        t->waitq = NULL;
+        t->woken = 0;
+    }
+    t->timed = 0;
+    make_ready(t);
+}
+
+static void sweep_slot(uint64_t tick, uint64_t now)
+{
+    queue_t *slot = &wheel[tick % WHEEL_SLOTS];
+    queue_t  due  = *slot;
+    task_t  *t;
+
+    slot->head = NULL;
+    while ((t = queue_pop(&due)) != NULL) {
+        if (t->wake_tick <= now) {
+            wheel_wake(t);
+        } else {
+            queue_push(slot, t);
+        }
+    }
+}
+
 void sched_tick(void)
 {
     if (current == NULL) {
         return;
     }
-    current->ticks_used++;
 
-    const uint64_t now  = timer_ticks();
-    queue_t       *slot = &wheel[now % WHEEL_SLOTS];
-    queue_t        due  = *slot;
-    task_t        *t;
+    /* Usually one tick has passed. When the timer has caught up on lost
+     * ticks (timer.h), several have: the task that was running is charged
+     * for all of them, so CPU shares still add up to the time that went by,
+     * and every slot passed over is swept - a sleeper due in one of them
+     * would otherwise wait another lap of the wheel. A gap of a whole lap
+     * or more sweeps every slot once. */
+    const uint64_t now     = timer_ticks();
+    const uint64_t elapsed = now > wheel_done ? now - wheel_done : 1;
+    current->ticks_used += elapsed;
 
-    slot->head = NULL;
-    while ((t = queue_pop(&due)) != NULL) {
-        if (t->wake_tick == now) {
-            make_ready(t);
-        } else {
-            queue_push(slot, t);
-        }
+    const uint64_t sweeps = elapsed < WHEEL_SLOTS ? elapsed : WHEEL_SLOTS;
+    for (uint64_t i = sweeps; i > 0; i--) {
+        sweep_slot(now - i + 1, now);
     }
+    wheel_done = now;
 
     /* Always, even if nothing woke up: it is how tasks of equal priority take
      * turns. When there is nobody else, the same task is picked again. */
@@ -191,12 +297,33 @@ interrupt_frame_t *sched_switch(interrupt_frame_t *frame)
     }
     resched = 0;
 
+    task_t *prev   = current;
     current->frame = frame;
     if (current->state == TASK_RUNNING) {
         make_ready(current);
     }
     current        = pick_next();
     current->state = TASK_RUNNING;
+
+    if (current != prev) {
+        current->switches_in++;
+        switch_count++;
+
+        /* The interrupts-off measurement (cpu.h). A task that gave up the
+         * CPU from inside an interrupts-off section - sleeping or waiting,
+         * through int with interrupts closed - ends that section here; the
+         * time it then spends asleep is not interrupts-off time. A task
+         * resumed inside one starts its section again now. Only an int can
+         * leave a frame with interrupts closed: hardware interrupts are
+         * taken only when they are open. */
+        const uint64_t t = rdtsc();
+        if (!(frame->rflags & RFLAGS_IF) && t - cpu_irqoff_start > cpu_irqoff_max) {
+            cpu_irqoff_max = t - cpu_irqoff_start;
+        }
+        if (!(current->frame->rflags & RFLAGS_IF)) {
+            cpu_irqoff_start = t;
+        }
+    }
     return current->frame;
 }
 
@@ -231,9 +358,70 @@ void sched_preempt_enable(void)
     }
 }
 
+/* -- waiting for an event ---------------------------------------------------- */
+
+int sched_wait(waitq_t *q, uint64_t timeout_ticks)
+{
+    if (preempt_off != 0) {
+        sched_fatal("waiting with preemption disabled", current->name);
+    }
+
+    /* Normally called with interrupts already closed, by a caller that has
+     * just found its condition false (sched.h): saving again leaves them so,
+     * and the int below enters the scheduler regardless. */
+    const uint64_t flags = irq_save();
+    current->state = TASK_BLOCKED;
+    current->waitq = q;
+    current->woken = 0;
+    wq_push(q, current);
+    current->timed = timeout_ticks != 0;
+    if (current->timed) {
+        current->wake_tick = timer_ticks() + timeout_ticks;
+        queue_push(&wheel[current->wake_tick % WHEEL_SLOTS], current);
+    }
+    sched_yield();
+    const int woken = current->woken;
+    irq_restore(flags);
+    return woken;
+}
+
+void sched_wake_all(waitq_t *q)
+{
+    const uint64_t flags   = irq_save();
+    int            preempt = 0;
+    task_t        *t;
+
+    while ((t = q->head) != NULL) {
+        q->head = t->wnext;
+        if (t->timed) {
+            queue_remove(&wheel[t->wake_tick % WHEEL_SLOTS], t);
+            t->timed = 0;
+        }
+        t->waitq = NULL;
+        t->woken = 1;
+        make_ready(t);
+        if (current != NULL && t->priority > current->priority) {
+            preempt = 1;
+        }
+    }
+    q->tail = NULL;
+    if (preempt) {
+        resched = 1;
+    }
+    irq_restore(flags);
+
+    /* A task of higher priority than the caller runs at once. From an
+     * interrupt handler that happens on the way out of the interrupt, which
+     * resched just asked for; from a task with interrupts open, by yielding
+     * now. */
+    if (preempt && (flags & RFLAGS_IF) && preempt_off == 0) {
+        sched_yield();
+    }
+}
+
 /* -- sleeping and periods --------------------------------------------------- */
 
-static void sleep_until(uint64_t tick)
+void sched_sleep_until(uint64_t tick)
 {
     if (preempt_off != 0) {
         sched_fatal("sleeping with preemption disabled", current->name);
@@ -254,7 +442,7 @@ static void sleep_until(uint64_t tick)
 
 void sched_sleep(uint64_t ticks)
 {
-    sleep_until(timer_ticks() + ticks);
+    sched_sleep_until(timer_ticks() + ticks);
 }
 
 void sched_set_period(uint64_t ticks)
@@ -278,7 +466,7 @@ uint64_t sched_wait_period(void)
 
     const uint64_t release = current->deadline;
     current->deadline += current->period;
-    sleep_until(release);
+    sched_sleep_until(release);
     return missed;
 }
 
@@ -319,6 +507,11 @@ int sched_create(const char *name, task_entry_t entry, void *arg, uint32_t prior
         return -1;
     }
 
+    /* Every word marked, so that sched_snapshot() can tell how deep the
+     * stack has ever been used: the first word from the bottom that still
+     * holds the mark is the high-water line. */
+    memset(stack, (int)(STACK_FILL & 0xFF), STACK_SIZE);
+
     /* System V expects RSP to be 8 below a multiple of 16 on entry to a
      * function, where a call would have left it after pushing the return
      * address. That slot stays zero: task_start never returns. */
@@ -334,20 +527,29 @@ int sched_create(const char *name, task_entry_t entry, void *arg, uint32_t prior
     f->rflags = RFLAGS_IF | 2; /* bit 1 is always set */
     f->rsp    = top - 8;
 
-    t->frame    = f;
-    t->priority = priority;
-    t->stack    = stack;
-    t->name     = name;
+    t->frame        = f;
+    t->priority     = priority;
+    t->stack        = stack;
+    t->name         = name;
+    t->created_tick = timer_ticks();
 
     const section_t s = section_enter();
+    t->id = next_id++;
+    if (all_head == NULL) {
+        all_head = t;
+    } else {
+        all_tail->all_next = t;
+    }
+    all_tail = t;
     make_ready(t);
     task_count++;
     section_leave(&s);
 
+    const int id = (int)t->id; /* read before the yield: t may be gone after it */
     if (priority > current->priority) {
         sched_yield();
     }
-    return 0;
+    return id;
 }
 
 /* Runs when nothing else wants to. Frees the tasks that ended, then stops the
@@ -361,11 +563,31 @@ static void idle(void *arg)
         section_leave(&s);
 
         if (t != NULL) {
-            kfree(t->stack);
-            kfree(t);
+            /* Off the list of all tasks first, under cli: ps walks it. */
             const section_t c = section_enter();
+            task_t         *prev = NULL;
+            for (task_t *a = all_head; a != NULL; prev = a, a = a->all_next) {
+                if (a == t) {
+                    if (prev == NULL) {
+                        all_head = t->all_next;
+                    } else {
+                        prev->all_next = t->all_next;
+                    }
+                    if (all_tail == t) {
+                        all_tail = prev;
+                    }
+                    break;
+                }
+            }
             task_count--;
             section_leave(&c);
+
+            /* main has no stack of its own and is not on the heap: it is
+             * only taken off the lists. */
+            if (t != &main_task) {
+                kfree(t->stack);
+                kfree(t);
+            }
         } else {
             __asm__ __volatile__("hlt");
         }
@@ -378,18 +600,23 @@ void sched_init(void)
 
     /* The code running now becomes a task by being given a name and a
      * priority. Its frame is filled in the first time it is interrupted. */
-    main_task.name     = "main";
-    main_task.priority = SCHED_PRIO_MAIN;
-    main_task.state    = TASK_RUNNING;
+    main_task.name         = "main";
+    main_task.priority     = SCHED_PRIO_MAIN;
+    main_task.state        = TASK_RUNNING;
+    main_task.id           = 0;
+    main_task.created_tick = timer_ticks();
+    all_head = all_tail = &main_task;
+    wheel_done          = timer_ticks();
 
     /* One store, after everything it makes visible to the tick handler. */
     __asm__ __volatile__("" : : : "memory");
     current    = &main_task;
     task_count = 1;
 
-    if (sched_create("idle", idle, NULL, 0) != 0) {
+    if (sched_create("idle", idle, NULL, 0) < 0) {
         sched_fatal("no memory for the idle task", "idle");
     }
+    idle_task = all_tail;
     serial_printf("[sched] %u priorities, %u byte stacks, yield on vector %x\n",
                   (uint64_t)SCHED_PRIORITIES, (uint64_t)STACK_SIZE,
                   (uint64_t)SCHED_VECTOR_YIELD);
@@ -413,4 +640,144 @@ uint64_t sched_longest_section(void)
 const char *sched_current_name(void)
 {
     return (current != NULL) ? current->name : "none";
+}
+
+/* -- what the shell sees ------------------------------------------------------ */
+
+static task_t *find_task(uint32_t id)
+{
+    for (task_t *t = all_head; t != NULL; t = t->all_next) {
+        if (t->id == id) {
+            return t;
+        }
+    }
+    return NULL;
+}
+
+int sched_kill(uint32_t id)
+{
+    const uint64_t flags = irq_save();
+    task_t        *t     = find_task(id);
+    if (t == NULL || t == idle_task || t == &main_task || t->state == TASK_DEAD) {
+        irq_restore(flags);
+        return -1;
+    }
+    if (t == current) {
+        irq_restore(flags);
+        sched_exit();
+    }
+
+    /* Out of whatever it is in. It is not running - this is one core, and
+     * the caller is - so it is in exactly the queues its state says. */
+    switch (t->state) {
+    case TASK_READY:
+        queue_remove(&ready[t->priority], t);
+        if (ready[t->priority].head == NULL) {
+            ready_mask &= ~(1u << t->priority);
+        }
+        break;
+    case TASK_SLEEPING:
+        queue_remove(&wheel[t->wake_tick % WHEEL_SLOTS], t);
+        break;
+    case TASK_BLOCKED:
+        wq_remove(t->waitq, t);
+        if (t->timed) {
+            queue_remove(&wheel[t->wake_tick % WHEEL_SLOTS], t);
+        }
+        break;
+    default:
+        break;
+    }
+    t->state = TASK_DEAD;
+    t->timed = 0;
+    t->waitq = NULL;
+    queue_push(&dead, t); /* idle frees it, as for a task that ended itself */
+    irq_restore(flags);
+    return 0;
+}
+
+/* How much of a stack has ever been used: from the top down to the lowest
+ * word that no longer holds the mark sched_create() filled it with. */
+static uint32_t stack_used(const task_t *t)
+{
+    if (t->stack == NULL) {
+        return 0;
+    }
+    const uint64_t *w = (const uint64_t *)t->stack;
+    uint32_t        i = 0;
+    while (i < STACK_SIZE / 8 && w[i] == STACK_FILL) {
+        i++;
+    }
+    return (uint32_t)(STACK_SIZE - i * 8);
+}
+
+int sched_snapshot(task_info_t *out, int max)
+{
+    /* Preemption off rather than interrupts: no other task can run, so none
+     * can end and be freed by idle while its stack is being scanned, but the
+     * tick still arrives on time - the scan reads up to 16 KiB per task. */
+    sched_preempt_disable();
+    int n = 0;
+    for (task_t *t = all_head; t != NULL && n < max; t = t->all_next) {
+        if (t->state == TASK_DEAD) {
+            continue;
+        }
+        task_info_t *o = &out[n++];
+        o->id          = t->id;
+        o->prio        = (uint8_t)t->priority;
+        o->state       = (uint8_t)t->state;
+        size_t k       = 0;
+        for (; t->name[k] != '\0' && k + 1 < sizeof(o->name); k++) {
+            o->name[k] = t->name[k];
+        }
+        o->name[k]       = '\0';
+        o->ticks_run     = t->ticks_used;
+        o->switches_in   = t->switches_in;
+        o->spawn_tick    = t->created_tick;
+        o->stack_used    = stack_used(t);
+        o->has_own_stack = t->stack != NULL;
+    }
+    sched_preempt_enable();
+    return n;
+}
+
+int sched_task_alive(uint32_t id)
+{
+    const uint64_t flags = irq_save();
+    const task_t  *t     = find_task(id);
+    const int      alive = t != NULL && t->state != TASK_DEAD;
+    irq_restore(flags);
+    return alive;
+}
+
+int sched_running(void)
+{
+    return current != NULL;
+}
+
+uint32_t sched_current_id(void)
+{
+    return current != NULL ? current->id : 0;
+}
+
+uint64_t sched_switch_count(void)
+{
+    return switch_count;
+}
+
+uint64_t sched_idle_ticks(void)
+{
+    return idle_task != NULL ? idle_task->ticks_used : 0;
+}
+
+const char *sched_state_name(uint8_t state)
+{
+    switch (state) {
+    case SCHED_STATE_READY:    return "ready";
+    case SCHED_STATE_RUNNING:  return "running";
+    case SCHED_STATE_SLEEPING: return "sleeping";
+    case SCHED_STATE_BLOCKED:  return "blocked";
+    case SCHED_STATE_DEAD:     return "dead";
+    default:                   return "?";
+    }
 }

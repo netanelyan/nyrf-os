@@ -5,17 +5,13 @@
  * manager; our own page tables with the kernel in the higher half; the heap;
  * the ACPI MADT; the legacy PICs silenced and the Local APIC enabled. Each
  * layer runs a self-test on every boot. After those come the calibrated tick
- * and its measurements, and the scheduler: features 4 and 7. Then it draws one
- * static test pattern into the framebuffer, and from there on reports how
- * punctual the tick is every few seconds.
+ * and its measurements, and the scheduler: features 4 and 7. Then the devices
+ * a person uses it through - the IO APIC, the terminal on the framebuffer, the
+ * keyboard, the mouse and the serial line - and the shell, nysh, which from
+ * there on is how the machine is driven and measured (feature 6 and 7).
  *
- * The pattern is graded on purpose (section 3.4):
- *   - three vertical bars, one per colour channel, each a dark-to-bright ramp.
- *     A swapped RGB/BGR order shows up immediately as red and blue trading
- *     places.
- *   - a one pixel white frame around the screen. If stride were confused with
- *     width, the frame would run diagonally instead of square.
- * A single filled rectangle would have caught neither mistake.
+ * POC 1's graded test pattern is still there to check a framebuffer by eye:
+ * `pattern` in the shell draws it (term_test_pattern() in terminal.c).
  *
  * Serial logging is linked in as well. After ExitBootServices it is the only
  * output channel left, and without it a black screen cannot be told apart from
@@ -43,10 +39,14 @@
 #include <kernel/timer.h>
 #include <kernel/sched.h>
 #include <kernel/cpu.h>
+#include <kernel/ioapic.h>
+#include <kernel/input.h>
+#include <kernel/shell.h>
+#include <kernel/terminal.h>
 
 /* Deliberate fault, to prove the exception path actually runs.
  *
- *   0   off - normal boot, draws the test pattern and halts
+ *   0   off - normal boot, to the shell
  *   1   divide by zero              -> #DE, vector 0,  no error code
  *   2   write to an unmapped address -> #PF, vector 14, error code and CR2
  *   3   write into kernel .text      -> #PF, error 0x3: present, write
@@ -71,32 +71,6 @@
 #ifndef NYRF_TEST_FAULT
 #define NYRF_TEST_FAULT 0
 #endif
-
-/* How often the tick statistics are printed once the kernel is up. */
-#define REPORT_SECONDS 10
-
-/* Packs one pixel for whatever byte order the firmware reported.
- *
- * The framebuffer is written 32 bits at a time, so the question is which byte
- * of that word each channel lands in. Both layouts put green in the middle and
- * leave the top byte unused; they differ only in whether red or blue occupies
- * the low byte.
- *
- * Reading the RGBX branch: the name is the *byte* order in memory, and x86 is
- * little-endian, so byte 0 is the low 8 bits of the word. Red therefore goes
- * unshifted and blue at bit 16 - which looks backwards against the name until
- * you remember the endianness. BGRX is the same statement with r and b
- * exchanged.
- *
- * Branchless and inline because it runs once per pixel: at 1024x768 that is
- * three quarters of a million calls, and this is the innermost thing in the
- * only loop the POC has. */
-static inline uint32_t pack(uint32_t format, uint8_t r, uint8_t g, uint8_t b)
-{
-    return (format == NYRF_PIXEL_RGBX)
-               ? ((uint32_t)b << 16) | ((uint32_t)g << 8) | r
-               : ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
-}
 
 #if NYRF_TEST_FAULT == 6
 /* Would take 2^64 calls to end, and uses its frame after each one so that the
@@ -127,6 +101,10 @@ static uint8_t data_code[16];
  * returns. */
 void kernel_main(boot_info_t *bi_phys)
 {
+    /* The TSC counts from power-on, so this is how long the firmware and the
+     * bootloader took - converted once the TSC is calibrated, below. */
+    const uint64_t entry_tsc = rdtsc();
+
     /* Re-initialised rather than inherited: the kernel cannot assume the
      * bootloader left the UART in any particular state, and serial_init is
      * cheap and idempotent. */
@@ -245,16 +223,22 @@ void kernel_main(boot_info_t *bi_phys)
     lapic_init(acpi_madt.lapic_address);
     lapic_self_test();
 
-    /* Roadmap step 5: the tick, and how punctual it is. The HPET is the only
-     * clock that states its own frequency, so without one there is nothing to
-     * calibrate against - and a tick of unknown length is worse than none for
-     * a kernel judged on its timing. */
+    /* Roadmap step 5: the tick, and how punctual it is. The HPET is the
+     * clock that states its own frequency. Without one the timer calibrates
+     * against the PIT instead, whose frequency is a constant of the PC -
+     * slower and coarser, but still a ruler (research document, decision 3;
+     * tested with -machine q35,hpet=off). */
     if (hpet_init() != 0) {
-        serial_puts("[kern]  FATAL: no HPET to calibrate the timer with\n");
-        cpu_halt_forever();
+        serial_puts("[kern]  no HPET: calibrating against the PIT\n");
     }
     hist_self_test();
     timer_init();
+    serial_printf("[kern]  kernel entered %u ms after power-on (by the TSC)\n",
+                  timer_cycles_to_ns(entry_tsc) / 1000000);
+
+    /* The two self-tests that take time - a second of ticks, and a second of
+     * tasks - timed, so that what the boot itself costs can be told apart. */
+    const uint64_t tests_tsc = rdtsc();
     timer_self_test();
 
     /* From here on this function is a task like any other. */
@@ -264,90 +248,42 @@ void kernel_main(boot_info_t *bi_phys)
     sched_create("overflow", overflow_task, NULL, SCHED_PRIO_HIGH);
 #endif
     sched_self_test();
+    serial_printf("[kern]  self-tests took %u ms\n", timer_cycles_to_ns(rdtsc() - tests_tsc) / 1000000);
 
-    serial_printf("[kern]  fb=%x %ux%u stride=%u\n",
-                  bi->fb_base, (uint64_t)bi->width,
-                  (uint64_t)bi->height, (uint64_t)bi->stride);
+    /* Device interrupts go through the IO APIC, which the MADT located. */
+    ioapic_init();
 
-    /* volatile because these writes have no reader the compiler can see: it
-     * would be entitled to notice that nothing ever loads from fb and delete
-     * the entire loop. volatile says the writes are the point.
+    /* The framebuffer becomes the terminal's (feature 6). From here nothing
+     * else draws on it - the shell writes text, the terminal draws cells. */
+    term_init(bi);
+
+    /* The input devices claim their vectors and open their IO APIC pins:
+     * the PS/2 keyboard, the mouse on the same controller, and COM1, which
+     * makes the serial line a second keyboard.
      *
-     * The rest are copied into locals out of the packed struct. Reading a
-     * packed member is not free - the compiler cannot assume alignment - and
-     * these are read in the innermost loop. */
-    volatile uint32_t *fb     = (volatile uint32_t *)phys_to_virt(bi->fb_base);
-    const uint32_t     fmt    = bi->pixel_format;
-    const uint32_t     width  = bi->width;
-    const uint32_t     height = bi->height;
-    const uint32_t     stride = bi->stride;
-    const uint32_t     bar    = width / 3;
-    const uint32_t     white  = pack(fmt, 255, 255, 255);
+     * With interrupts closed, although the tick is running by now. Setting up
+     * the mouse means talking to the 8042 and polling for its answers - the
+     * configuration byte, the mouse's acknowledgements - and once the
+     * keyboard's line is open, the keyboard's interrupt handler would take
+     * those answers first and decode them as keys: a 7 typed at the prompt
+     * by nobody. The tick misses a few milliseconds, which the timer catches
+     * up on. */
+    const uint64_t devices = irq_save();
+    ps2kbd_init();
+    ps2mouse_init((int)bi->width, (int)bi->height);
+    serial_input_init();
+    irq_restore(devices);
 
-    for (uint32_t y = 0; y < height; y++) {
-        /* Row start uses stride, never width - that is the trap the frame
-         * around the screen is there to expose.
-         *
-         * The cast to uint64_t before multiplying matters: at large
-         * resolutions y * stride overflows 32 bits well before the bottom of
-         * the screen, and the result would wrap to a row near the top. */
-        volatile uint32_t *row = fb + (uint64_t)y * stride;
+    /* From here serial output is queued and written by a task of its own, so
+     * nothing that prints - the shell above all - waits for the wire. */
+    serial_tx_start();
 
-        for (uint32_t x = 0; x < width; x++) {
-            /* Which third of the screen this pixel is in, and how far into
-             * that third. Integer division, so the last bar absorbs the
-             * remainder when width is not a multiple of three - channel can
-             * come out as 3 for the final pixels, which the default branch
-             * below folds into blue.
-             *
-             * The bar != 0 guards are for a hypothetical screen under three
-             * pixels wide. Not a real machine, but the division would be by
-             * zero and this is the only place in the kernel that could
-             * fault. */
-            uint32_t channel = (bar != 0) ? (x / bar) : 0;
-            uint32_t offset  = (bar != 0) ? (x % bar) : x;
-
-            /* Dark to bright inside each bar, so banding is visible too.
-             *
-             * 32 to 255 across the width of a bar: offset/bar is the fraction
-             * of the way across, times 223 is the range, plus 32 is the floor.
-             * The floor is deliberate - starting at 0 would make the left edge
-             * of each bar indistinguishable from a black screen, and a black
-             * screen is exactly the failure this pattern has to be
-             * distinguishable from. */
-            uint8_t level = (uint8_t)(32 + (offset * 223) / (bar != 0 ? bar : width));
-
-            switch (channel) {
-            case 0:  row[x] = pack(fmt, level, 0, 0); break;
-            case 1:  row[x] = pack(fmt, 0, level, 0); break;
-            default: row[x] = pack(fmt, 0, 0, level); break;
-            }
-        }
-
-        /* The frame, drawn over the bars rather than around them. Top and
-         * bottom rows are solid white; every other row gets just its two end
-         * pixels.
-         *
-         * Because each row is drawn immediately after being filled, this needs
-         * no second pass over the screen. */
-        if (y == 0 || y == height - 1) {
-            for (uint32_t x = 0; x < width; x++) {
-                row[x] = white;
-            }
-        } else {
-            row[0]         = white;
-            row[width - 1] = white;
-        }
+    if (sched_create("shell", shell_main, NULL, SCHED_PRIO_SHELL) < 0) {
+        serial_puts("[kern]  FATAL: no memory for the shell\n");
+        cpu_halt_forever();
     }
 
-    /* The string make check greps for. Ten runs have to reach this line. */
-    serial_puts("[kern]  test pattern drawn, scheduler running\n");
-
-    /* Nothing is left to bring up. This task now sleeps, idle halts the CPU
-     * between ticks, and the only work is to report how the tick is doing. */
-    for (;;) {
-        timer_stats_reset();
-        sched_sleep(REPORT_SECONDS * TIMER_HZ);
-        timer_stats_report("running");
-    }
+    /* Nothing is left for main to do: everything from here is the shell's,
+     * and the tasks it starts. main ends; idle takes it off the lists. */
+    sched_exit();
 }

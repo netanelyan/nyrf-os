@@ -29,6 +29,30 @@
 #define SCHED_PRIO_MAIN  16 /* kernel_main, once sched_init() has run */
 #define SCHED_PRIO_HIGH  24
 
+/* The shell's, and those of the tasks it starts. The shell sits where main
+ * does; the serial writer just under it, so that typing always wins but the
+ * serial copy still keeps up under background load; spinners at the bottom;
+ * the periodic task rt above everything it measures. */
+#define SCHED_PRIO_SHELL      SCHED_PRIO_MAIN
+#define SCHED_PRIO_SERIAL     (SCHED_PRIO_MAIN - 1)
+#define SCHED_PRIO_BACKGROUND 4
+#define SCHED_PRIO_RT         28
+
+/* What a task is doing, as task_info_t reports it. */
+#define SCHED_STATE_READY    1
+#define SCHED_STATE_RUNNING  2
+#define SCHED_STATE_SLEEPING 3 /* until a tick: sched_sleep(), a period */
+#define SCHED_STATE_BLOCKED  4 /* on a wait queue, maybe with a timeout */
+#define SCHED_STATE_DEAD     5 /* ended; idle frees it */
+
+/* Tasks waiting for something an interrupt handler or another task will
+ * signal. All zero is an empty queue. */
+struct task;
+typedef struct {
+    struct task *head;
+    struct task *tail;
+} waitq_t;
+
 /* Raised by int, not by hardware, to enter the scheduler voluntarily. */
 #define SCHED_VECTOR_YIELD 0x81
 
@@ -40,15 +64,59 @@ void sched_init(void);
 
 /* Starts entry(arg) as a new task with its own 16 KiB stack, which has an
  * unmapped page below it. Runs at once if its priority is above the caller's.
- * name is kept as a pointer, so pass a literal. Returns 0, or -1 if memory
- * ran out. */
+ * name is kept as a pointer, so pass a literal. Returns the task's id, which
+ * is never 0 (main's), or -1 if memory ran out. */
 int sched_create(const char *name, task_entry_t entry, void *arg, uint32_t priority);
 
 /* Goes to the back of the queue for the caller's own priority. */
 void sched_yield(void);
 
-/* Sleeps until ticks more ticks have passed. */
+/* Sleeps until ticks more ticks have passed, or until timer_ticks() reaches
+ * tick. */
 void sched_sleep(uint64_t ticks);
+void sched_sleep_until(uint64_t tick);
+
+/* Blocks the caller on q until sched_wake_all(q), or until timeout_ticks have
+ * passed (0: no timeout). Returns 1 if woken, 0 on the timeout.
+ *
+ * Race-free by contract: check the condition and call this with interrupts
+ * closed, in one section. An interrupt that makes the condition true can then
+ * not fall between the check and the sleep - it runs after the task is on
+ * the queue, and wakes it. Interrupts are as the caller had them on return. */
+int sched_wait(waitq_t *q, uint64_t timeout_ticks);
+
+/* Makes every task on q ready. Callable from an interrupt handler. A woken
+ * task of higher priority than the caller runs at once. */
+void sched_wake_all(waitq_t *q);
+
+/* Ends task id, wherever it is: ready, sleeping or waiting. Its memory is
+ * freed by idle, as for a task that ended itself. The caller ends if it is
+ * id. -1 for an unknown id, idle, or main. */
+int sched_kill(uint32_t id);
+
+/* A copy of every live task, for ps and top. Returns how many were written. */
+#define SCHED_SNAPSHOT_MAX 32
+
+typedef struct {
+    uint32_t id;
+    uint8_t  prio;
+    uint8_t  state;         /* SCHED_STATE_* */
+    char     name[16];
+    uint64_t ticks_run;     /* ticks charged to it */
+    uint64_t switches_in;   /* times it was switched to */
+    uint64_t spawn_tick;
+    uint32_t stack_used;    /* high-water mark, bytes */
+    int      has_own_stack; /* 0 for main, on the boot stack */
+} task_info_t;
+
+int sched_snapshot(task_info_t *out, int max);
+
+int         sched_task_alive(uint32_t id);
+int         sched_running(void);    /* sched_init() has run */
+uint32_t    sched_current_id(void);
+uint64_t    sched_switch_count(void);
+uint64_t    sched_idle_ticks(void); /* ticks idle was charged: what was not load */
+const char *sched_state_name(uint8_t state);
 
 /* Ends the calling task. Returning from its entry function does the same. */
 void sched_exit(void) __attribute__((noreturn));

@@ -7,20 +7,37 @@
 #include <kernel/hpet.h>
 #include <kernel/idt.h>
 #include <kernel/lapic.h>
+#include <kernel/pit.h>
 #include <kernel/sched.h>
 #include <kernel/serial.h>
 
 /* Long enough that the microsecond or so it takes to read the HPET is lost in
  * it, short enough that five of them do not show in the boot time. */
-#define CALIBRATION_NS   10000000ULL
-#define CALIBRATION_RUNS 5 /* odd, so that there is a middle one */
+#define CALIBRATION_NS   (TIMER_CALIBRATION_MS * 1000000ULL)
+#define CALIBRATION_RUNS TIMER_CALIBRATION_RUNS
 
 #define RATIO_SHIFT 20
 
 static uint64_t tsc_hz;
 static uint64_t apic_hz;
 
+/* ticks is a timeline, not a count of interrupts: when ticks are lost - two
+ * merged into one while interrupts were closed, or a virtual machine not
+ * scheduled in time - the handler finds out exactly how many (see below) and
+ * moves the timeline on by that many too. Sleeps and uptime then follow real
+ * time even on a host that drops a tenth of the interrupts, as WHPX can.
+ * delivered counts the interrupts themselves, and caught_up the difference. */
 static volatile uint64_t ticks;
+static volatile uint64_t delivered;
+static uint64_t          caught_up;
+
+/* What `clock`, the status bar and bench read: the calibration, a fast
+ * cycles-to-nanoseconds multiplier, and the wall clock. */
+static timer_info_t info;
+static uint64_t     ns_mult;     /* ns per cycle, 32.32 fixed point */
+static uint64_t     tsc_at_init;
+static uint64_t     tsc_at_rtc;
+static uint64_t     window_max;  /* worst jitter since timer_take_window_max() */
 
 /* -- statistics --------------------------------------------------------------
  *
@@ -70,26 +87,50 @@ static uint64_t spread_ppm(const uint64_t *v, int n)
  * and the median rather than the mean: a single run can be interrupted from
  * outside - by firmware in system management mode, or by the host when the
  * machine is virtual - and one wild value would drag a mean along with it. */
+/* One window against the PIT, for a machine without an HPET: channel 2 counts
+ * down 10 ms at its fixed 1.193182 MHz and reports when it reaches zero. Its
+ * frequency is a constant of the PC, which is all a ruler needs; it is only
+ * slower to read and coarser than the HPET. */
+static uint64_t pit_window(uint64_t *apic_count, uint64_t *tsc_count)
+{
+    const uint16_t count = (uint16_t)(PIT_HZ * CALIBRATION_NS / 1000000000ULL);
+
+    pit_oneshot_start(count);
+    const uint32_t apic_start = lapic_timer_count();
+    const uint64_t tsc_start  = rdtsc();
+    while (!pit_oneshot_done()) {
+        cpu_pause();
+    }
+    *apic_count = lapic_timer_count() - apic_start;
+    *tsc_count  = rdtsc() - tsc_start;
+    return (uint64_t)count * 1000000000ULL / PIT_HZ;
+}
+
 static void calibrate(void)
 {
     uint64_t apic[CALIBRATION_RUNS];
     uint64_t tsc[CALIBRATION_RUNS];
+    const int use_hpet = hpet_present();
 
     for (int i = 0; i < CALIBRATION_RUNS; i++) {
         lapic_timer_count_start();
 
-        /* Read in the same order at both ends, so that the time between the
-         * reads is the same on each side and cancels out. */
-        const uint32_t hpet_start = hpet_read();
-        const uint32_t apic_start = lapic_timer_count();
-        const uint64_t tsc_start  = rdtsc();
+        uint64_t ns, apic_count, tsc_count;
+        if (use_hpet) {
+            /* Read in the same order at both ends, so that the time between
+             * the reads is the same on each side and cancels out. */
+            const uint32_t hpet_start = hpet_read();
+            const uint32_t apic_start = lapic_timer_count();
+            const uint64_t tsc_start  = rdtsc();
 
-        uint64_t ns;
-        do {
-            ns = hpet_elapsed_ns(hpet_start);
-        } while (ns < CALIBRATION_NS);
-        const uint64_t apic_count = lapic_timer_count() - apic_start;
-        const uint64_t tsc_count  = rdtsc() - tsc_start;
+            do {
+                ns = hpet_elapsed_ns(hpet_start);
+            } while (ns < CALIBRATION_NS);
+            apic_count = lapic_timer_count() - apic_start;
+            tsc_count  = rdtsc() - tsc_start;
+        } else {
+            ns = pit_window(&apic_count, &tsc_count);
+        }
 
         /* Divided by the time that did pass, not the time asked for. */
         apic[i] = apic_count * 1000000000ULL / ns;
@@ -102,9 +143,19 @@ static void calibrate(void)
         timer_fatal("calibration found a clock that is not running", apic_hz);
     }
 
+    /* median() sorted them: the ends are the extremes. */
+    info.source       = use_hpet ? "HPET" : "PIT";
+    info.source_hz    = use_hpet ? 1000000000000000ULL / hpet_period_fs() : PIT_HZ;
+    info.tsc_hz       = tsc_hz;
+    info.tsc_min_hz   = tsc[0];
+    info.tsc_max_hz   = tsc[CALIBRATION_RUNS - 1];
+    info.lapic_hz     = apic_hz;
+    info.lapic_min_hz = apic[0];
+    info.lapic_max_hz = apic[CALIBRATION_RUNS - 1];
+
     serial_printf("[time]  Local APIC timer %u Hz, TSC %u Hz\n", apic_hz, tsc_hz);
-    serial_printf("[time]  median of %u runs against the HPET, spread %u and %u ppm\n",
-                  (uint64_t)CALIBRATION_RUNS, spread_ppm(apic, CALIBRATION_RUNS),
+    serial_printf("[time]  median of %u runs against the %s, spread %u and %u ppm\n",
+                  (uint64_t)CALIBRATION_RUNS, info.source, spread_ppm(apic, CALIBRATION_RUNS),
                   spread_ppm(tsc, CALIBRATION_RUNS));
 }
 
@@ -119,7 +170,27 @@ static void tick_handler(interrupt_frame_t *frame)
     /* Acknowledged straight away. Interrupts stay closed until iretq, so this
      * cannot nest; it only lets the APIC hold the next tick as pending. */
     lapic_eoi();
-    ticks++;
+    delivered++;
+
+    /* The APIC remembers one pending interrupt per vector, not how many. Two
+     * ticks that fall due while interrupts are closed arrive as one, and that
+     * has to be noticed. The interval does not show it reliably: a handler
+     * that is always 0.4 periods late sees ordinary-looking intervals and
+     * still loses ticks. The time the tick was *due* does, because due times
+     * are whole periods apart however late the handler runs. The division is
+     * on the failure path only.
+     *
+     * Because the count is exact, the timeline can take it: it moves on by
+     * the lost ticks as well as this one, and stays with real time. */
+    const uint64_t due  = now - ((since_due * tsc_per_apic) >> RATIO_SHIFT);
+    uint64_t       lost = 0;
+    if (last_due != 0 && due - last_due > period_cycles + period_cycles / 2) {
+        lost = (due - last_due + period_cycles / 2) / period_cycles - 1;
+        lost_count += lost;
+        caught_up += lost;
+    }
+    last_due = due;
+    ticks += 1 + lost;
 
     if (last_tsc != 0) {
         const uint64_t interval = now - last_tsc;
@@ -134,21 +205,11 @@ static void tick_handler(interrupt_frame_t *frame)
             worst_jitter = jitter;
             worst_tick   = ticks;
         }
+        if (jitter > window_max) {
+            window_max = jitter;
+        }
     }
     last_tsc = now;
-
-    /* The APIC remembers one pending interrupt per vector, not how many. Two
-     * ticks that fall due while interrupts are closed arrive as one, and that
-     * has to be noticed. The interval does not show it reliably: a handler
-     * that is always 0.4 periods late sees ordinary-looking intervals and
-     * still loses ticks. The time the tick was *due* does, because due times
-     * are whole periods apart however late the handler runs. The division is
-     * on the failure path only. */
-    const uint64_t due = now - ((since_due * tsc_per_apic) >> RATIO_SHIFT);
-    if (last_due != 0 && due - last_due > period_cycles + period_cycles / 2) {
-        lost_count += (due - last_due + period_cycles / 2) / period_cycles - 1;
-    }
-    last_due = due;
 
     sched_tick();
 
@@ -170,6 +231,21 @@ void timer_init(void)
         timer_fatal("the tick period does not fit the APIC timer", count);
     }
 
+    /* A 32.32 multiplier, so that converting cycles to nanoseconds is one
+     * multiply and a shift instead of a division - cheap enough for the
+     * status bar and the shell to do it all the time. */
+    ns_mult          = (1000000000ULL << 32) / tsc_hz;
+    info.lapic_count = (uint32_t)count;
+    info.tick_cycles = period_cycles;
+
+    /* The wall clock: the RTC once, the TSC from then on. */
+    rtc_read(&info.boot_rtc);
+    tsc_at_rtc  = rdtsc();
+    tsc_at_init = tsc_at_rtc;
+    serial_printf("[time]  RTC %u-%u-%u %u:%u:%u UTC\n", (uint64_t)info.boot_rtc.year,
+                  (uint64_t)info.boot_rtc.month, (uint64_t)info.boot_rtc.day, (uint64_t)info.boot_rtc.hour,
+                  (uint64_t)info.boot_rtc.minute, (uint64_t)info.boot_rtc.second);
+
     idt_register_handler(LAPIC_VECTOR_TIMER, tick_handler);
     lapic_timer_start(LAPIC_VECTOR_TIMER, (uint32_t)count);
     __asm__ __volatile__("sti");
@@ -188,12 +264,92 @@ uint64_t timer_tick_tsc(void)
     return last_tsc;
 }
 
+void timer_tick_snapshot(uint64_t *t, uint64_t *tick_tsc)
+{
+    const uint64_t flags = irq_save();
+    *t        = ticks;
+    *tick_tsc = last_tsc;
+    irq_restore(flags);
+}
+
 uint64_t timer_cycles_to_ns(uint64_t cycles)
 {
-    /* Whole seconds apart from the rest, because cycles * 10^9 overflows 64
-     * bits after a few seconds' worth. */
-    return cycles / tsc_hz * 1000000000ULL +
-           cycles % tsc_hz * 1000000000ULL / tsc_hz;
+    /* The 64x64 multiply has a 128-bit result, which x86_64's mul gives in
+     * RDX:RAX: one instruction and a shift, no library call. */
+    return (uint64_t)(((unsigned __int128)cycles * ns_mult) >> 32);
+}
+
+uint64_t timer_now_ns(void)
+{
+    return timer_cycles_to_ns(rdtsc() - tsc_at_init);
+}
+
+uint64_t timer_ms_to_ticks(uint64_t ms)
+{
+    return (ms * TIMER_HZ + 999) / 1000;
+}
+
+const timer_info_t *timer_info(void)
+{
+    return &info;
+}
+
+void timer_walltime(rtc_time_t *out)
+{
+    *out = info.boot_rtc;
+    rtc_add_seconds(out, timer_cycles_to_ns(rdtsc() - tsc_at_rtc) / 1000000000ULL);
+}
+
+uint64_t timer_delivered_ticks(void)
+{
+    return delivered;
+}
+
+uint64_t timer_caught_up_ticks(void)
+{
+    return caught_up;
+}
+
+uint64_t timer_lost_ticks(void)
+{
+    return lost_count;
+}
+
+uint64_t timer_late_ticks(void)
+{
+    return late_count;
+}
+
+uint64_t timer_take_window_max(void)
+{
+    const uint64_t flags = irq_save();
+    const uint64_t worst = window_max;
+    window_max           = 0;
+    irq_restore(flags);
+    return worst;
+}
+
+const histogram_t *timer_jitter_histogram(void)
+{
+    return &jitter_hist;
+}
+
+const histogram_t *timer_handler_histogram(void)
+{
+    return &handler_hist;
+}
+
+uint64_t timer_reference_now(void)
+{
+    return hpet_present() ? hpet_read64() : 0;
+}
+
+uint64_t timer_reference_ns(uint64_t start, uint64_t end)
+{
+    if (!hpet_present()) {
+        return 0;
+    }
+    return (uint64_t)((unsigned __int128)(end - start) * hpet_period_fs() / 1000000ULL);
 }
 
 /* -- reports ---------------------------------------------------------------- */
@@ -275,23 +431,26 @@ void timer_self_test(void)
 {
     /* Start on a tick, so that the measured stretch is whole periods. */
     wait_until(ticks + 1);
-    const uint32_t hpet_start = hpet_read();
+    const uint32_t hpet_start = hpet_present() ? hpet_read() : 0;
+    const uint64_t tsc_start  = rdtsc();
     const uint64_t first      = ticks;
     timer_stats_reset();
 
     wait_until(first + SELF_TEST_TICKS);
-    const uint64_t ns = hpet_elapsed_ns(hpet_start);
+    const uint64_t ns = hpet_present() ? hpet_elapsed_ns(hpet_start) : timer_cycles_to_ns(rdtsc() - tsc_start);
 
     /* Two independent clocks have to agree: the ticks counted, and the HPET.
-     * Lost ticks are added back, because they say something about the machine
-     * and not about the calibration. Real hardware should lose none. QEMU
-     * loses many: it is an ordinary program, and when the host wakes it late
-     * two ticks become one. Without this the test would fail at random there;
-     * with it, a wrong rate still fails everywhere. */
-    const uint64_t expected = (SELF_TEST_TICKS + lost_count) * TIMER_PERIOD_NS;
+     * Lost ticks are part of the count, because the timeline moves on by them
+     * (see the handler): they say something about the machine, not about the
+     * calibration. Real hardware should lose none. QEMU loses many: it is an
+     * ordinary program, and when the host wakes it late two ticks become one.
+     * Either way a wrong rate fails. Without an HPET the second clock is the
+     * TSC, calibrated against the PIT - weaker, but still an independent
+     * oscillator from the APIC timer's. */
+    const uint64_t expected = SELF_TEST_TICKS * TIMER_PERIOD_NS;
     const uint64_t error    = (ns > expected) ? ns - expected : expected - ns;
-    serial_printf("[time]  self-test: %u ticks + %u lost took %u us by the HPET\n",
-                  (uint64_t)SELF_TEST_TICKS, lost_count, ns / 1000);
+    serial_printf("[time]  self-test: %u ticks (%u of them lost and caught up) took %u us by the %s\n",
+                  (uint64_t)SELF_TEST_TICKS, lost_count, ns / 1000, hpet_present() ? "HPET" : "TSC");
     if (error > expected / 100) {
         timer_fatal("self-test: tick rate is off by more than 1%, in us", error / 1000);
     }

@@ -1,0 +1,593 @@
+# nyrf OS — `project/`: the kernel
+
+The source tree [nyrf OS](../README.md) grows in. POC 1
+([`poc1/`](../poc1/), kept as the proof snapshot) proved that our own
+bootloader can take a bare machine from the firmware and hand it to our own
+kernel. This tree builds the rest on top of that handoff:
+
+- **The memory and interrupt foundations:** our own descriptor tables, page
+  tables and heap.
+- **POC 2's layer, the one the whole project is judged on:** a calibrated
+  clock, a preemptive scheduler that switches in bounded time, and a terminal
+  and shell to drive both and watch them work.
+
+Everything in this folder is self-contained: build and run it from here.
+[`STRUCTURE.md`](STRUCTURE.md) is a file-by-file guide, starting from the boot
+path. [`../ARCHITECTURE.md`](../ARCHITECTURE.md) has the diagrams.
+
+![nyrf OS running: the shell after `bench`, with the live status bar at the
+bottom](pocproof.png)
+
+## What it does
+
+The bootloader is POC 1's. The kernel, in order:
+
+1. **Takes over the CPU.** It loads its own GDT, TSS and IDT, so a fault
+   becomes a register dump rather than a reset.
+2. **Takes over memory.** A bitmap allocator covers the UEFI memory map. It
+   then builds its own four-level page tables:
+   - The kernel runs in the higher half, at `0xFFFFFFFF80100000`.
+   - All RAM is reached through a direct map at `0xFFFF800000000000`.
+   - No page is both writable and executable.
+   - No identity map survives, so a null pointer faults.
+   - A heap on top of that has size classes and guard pages.
+3. **Finds the hardware** through ACPI: RSDP → XSDT → the MADT, which says
+   where the local APIC and IO APIC are and how ISA IRQs are wired to them,
+   and the HPET.
+4. **Replaces the interrupt controller.** The legacy 8259 PIC is masked; the
+   local APIC and IO APIC take over.
+5. **Calibrates the clock.** It times five 10 ms windows on the HPET, or on
+   the PIT if there is none, counting how far the TSC and the LAPIC timer
+   move in each, and takes the median.
+6. **Starts a 1 kHz tick** from the LAPIC timer, and timestamps every tick.
+7. **Starts the scheduler.** `kernel_main` becomes a task named `main`.
+8. **Brings up the devices a person uses:** the terminal on the framebuffer,
+   the PS/2 keyboard and mouse, and COM1, which mirrors the screen and is a
+   second keyboard.
+9. **Hands over to the shell**, nysh, and `main` ends.
+
+Every layer from step 1 to the scheduler proves itself with a self-test on
+every boot. Together they take about two seconds: a second of ticks, and a
+second of tasks.
+
+## Why this part
+
+The research document (section 1.2, question ד) names the project's own
+problem: the scheduler itself is a source of inconsistency. A context switch
+that takes 2 µs once and 40 µs the next turns into a frame loop that stutters.
+POC 1 deliberately measured nothing about time, because there was nothing to
+measure it with. This tree is the first point at which the project's metric,
+timing consistency, exists at all. So every design choice below was made to
+keep timing bounded, and every timing-relevant path is measured.
+
+## Flow
+
+```
+_start (low)                      boot page tables, jump to the higher half, own stack
+  -> kernel_main
+  -> gdt_init, idt_init           our tables; 0-31 fatal, 32-255 dispatched
+  -> pmm_init, vmm_init           bitmap over the memory map; our own page tables
+  -> heap_self_test               kmalloc/kfree: size classes, guard pages
+  -> acpi_init                    RSDP -> XSDT -> MADT, HPET
+  -> pic_disable, lapic_init      8259 masked, local APIC on, IPI self-test
+  -> hpet_init                    the ruler (or the PIT, if there is none)
+  -> timer_init                   TSC and LAPIC timer calibrated, 5 x 10 ms;
+                                  RTC read; 1 kHz tick on vector 0xE0; sti
+  -> timer_self_test              a second of ticks against the HPET
+  -> sched_init, sched_self_test  this context becomes "main"; fairness,
+                                  periods, deadline misses, switch cost
+  -> ioapic_init                  every pin masked until a driver opens it
+  -> term_init                    the framebuffer becomes a 105x31 grid of 12x24 cells
+  -> ps2kbd_init, ps2mouse_init, serial_input_init   IRQ 1, 12 and 4
+  -> serial_tx_start              serial output through a ring and a writer task
+  -> sched_create("shell"), sched_exit()
+idle: frees ended tasks; hlt
+```
+
+## The clock
+
+Three hardware clocks, each used for what it is good at
+([`kernel/time/timer.c`](kernel/time/timer.c)):
+
+| clock | frequency | cost to read | role |
+| --- | --- | --- | --- |
+| HPET | published, in femtoseconds | slow (MMIO) | the ruler |
+| TSC | unknown, measured | one instruction | every timestamp |
+| LAPIC timer | unknown, measured | — | the tick interrupt |
+
+The PIT is the fallback ruler when the firmware publishes no HPET, as the
+research document's decision 3 specified. It is tested with
+`-machine q35,hpet=off`.
+
+- **Median of five.** A single 10 ms window can land on a moment when
+  something else stole time. The spread of the five is logged, so the
+  calibration states how far it can be trusted.
+- **Every tick is measured.** The handler's first instruction reads the TSC,
+  and three histograms are kept:
+  - the interval since the previous tick
+  - its distance from the nominal millisecond, which is the jitter
+  - the handler's own length
+
+  A tick more than 10% off is counted as late (feature 4, step 7).
+- **Lost ticks are counted exactly.** The APIC remembers one pending
+  interrupt, not how many, so two ticks due while interrupts are closed arrive
+  as one. The intervals between handler runs do not show that reliably: a
+  handler that is always 0.4 periods late sees ordinary-looking intervals
+  and still loses ticks. The time each tick was *due* does show it, and the
+  handler reads that off the LAPIC timer's current count. Due times are whole
+  periods apart however late the handler runs.
+- **The timeline catches up.** Because that count is exact, the tick count
+  moves on by the lost ticks too, so sleeps, periods and uptime keep step with
+  real time even on a host that drops interrupts. Under WHPX that is up to 15%
+  of them in a session, and before this, `sleep 5000` took 6.2 s.
+  - The task that was running is charged for the skipped ticks, so CPU shares
+    still add up.
+  - The sleep wheel sweeps every slot the timeline passed over.
+  - `clock` shows the ticks taken and the ticks caught up, and `bench` counts
+    only delivered interrupts, because that is what it measures. On real
+    hardware nothing is caught up.
+- **No division on the hot path.** Cycles become nanoseconds through a 32.32
+  fixed-point multiplier. Measurements stay in raw cycles and are converted
+  only when shown.
+- **The timer outranks the devices.** It sits at vector 0xE0, above every
+  device vector, because the local APIC delivers the highest pending vector
+  first. When a keystroke and a tick arrive together, the tick goes first.
+- **Wall-clock time** comes from the CMOS RTC, read once at boot. After that
+  it is boot time plus TSC uptime.
+
+## The scheduler
+
+Preemptive, fixed priorities, bounded in time
+([`kernel/sched/sched.c`](kernel/sched/sched.c)), the policy that section 1.2
+and feature 4 of the research document settled on:
+
+- **32 priority levels.** A ready task always runs before any ready task of
+  lower priority, and preempts it immediately, not at the next tick.
+- **O(1) selection.** There is one FIFO per level, plus a 32-bit mask of the
+  non-empty levels. The next task is the highest bit of the mask, then the
+  head of that queue: the same few instructions with two tasks or two hundred.
+  Tasks of equal priority take turns, one tick each.
+- **A timing wheel for sleepers.** It has 256 slots by wake-up tick, so a tick
+  looks into one slot, and tasks due at other times cost it nothing.
+- **Periods with deadlines.** `sched_set_period()` / `sched_wait_period()` are
+  for a task that works once every so many ticks, like a frame of a game. A
+  task that calls in late is told how many periods it missed, and the
+  schedule keeps its phase instead of sliding. The shell's `rt` task is built
+  on these.
+- **Blocking with a timeout.** `sched_wait()` is race-free by contract: it is
+  called with interrupts off, after the caller has checked its condition, so
+  an interrupt that makes the condition true cannot fall between the check and
+  the sleep. `sched_wake_all()` can be called from an interrupt handler, and a
+  woken task of higher priority runs on the way out of it. The input queue and
+  the serial writer are built on these.
+- **Stacks from the heap, each with an unmapped guard page below it.** A stack
+  overflow ends in the double fault handler, on its own IST stack, instead of
+  in someone else's memory. Every stack is filled with a pattern when it is
+  made, so `ps` can show its high-water mark.
+- **Preemption off without interrupts off.** `sched_preempt_disable()` holds
+  off switches while the tick keeps coming on time. The allocators use it,
+  because their work is too long to delay a tick for.
+- **`sched_kill()`, and a snapshot of every task** (state, CPU share,
+  switches, stack used), for `ps`, `top` and `kill`.
+
+**The context switch is one `mov`.** Every interrupt from vector 32 up goes
+through one assembly path in [`isr.asm`](kernel/arch/x86_64/isr.asm):
+
+1. push the fifteen registers
+2. call `interrupt_dispatch`
+3. load RSP from the value it returns
+4. pop, and `iretq`
+
+Usually the returned frame is the one just pushed. When the scheduler
+switches, it is the frame another task left on its own stack the last time it
+was interrupted. So every task that is not running is, by construction,
+parked inside an interrupt frame, and resuming any of them is the same code.
+A task that gives up the CPU voluntarily (to sleep, block or yield) does it
+with `int $0x81`, the same path again. A new task gets a first frame built by
+hand in `sched_create`, so its first instruction is entered with an `iretq`
+too.
+
+## The terminal
+
+Two layers. [`kernel/term/`](kernel/term/) is a terminal emulator drawn straight
+into the framebuffer. [`kernel/shell/`](kernel/shell/) is **nysh**, the shell
+that runs in it, with **oh-my-nysh** built in: what oh-my-zsh and its most
+popular plugins add to zsh.
+
+![nysh: the powerline prompt, syntax highlighting, an autosuggestion and the
+status bar](terminal.png)
+
+### The emulator
+
+- **A VT-style terminal.** It reads UTF-8 and the escape sequences programs
+  actually use: cursor movement, erase, insert and delete, scrolling, SGR
+  with 16, 256 and 24-bit colour, bold, dim, italic, underline, inverse,
+  strikethrough, the alternate screen for full-screen programs, cursor shapes
+  (DECSCUSR) and the window title (OSC 0/2).
+- **Colours are kept as asked.** A cell stores "palette entry 4" or "the
+  default background", not a pixel value, and the theme resolves it when the
+  cell is drawn. So `theme` recolours everything on screen, scrollback
+  included, without anything being printed again.
+- **Three fonts**, Spleen 8x16, 12x24 and 16x32, 1022 glyphs each, switched
+  live with `font`. At 1280x800 the default is 12x24: 105x31 cells.
+- **Drawn glyphs.** Powerline arrows, rounded corners, block elements, all 256
+  Braille patterns and a set of symbols are not taken from the font. They are
+  computed at whatever the cell size is, anti-aliased with 4x4 supersampling
+  in integer arithmetic, and cached. That is where the prompt's arrows and
+  pills come from at every font size, and the graphs in `top` and `life`.
+- **2000 lines of scrollback**, on Shift+PgUp/PgDn, with a badge saying how far
+  back the view is. Rows are page-sized and scrolling rotates row pointers, so
+  a scroll copies nothing.
+- **At most 60 frames a second.** Writing only changes cells. Drawing compares
+  them with what is on screen and repaints the cells that differ, at most every
+  16 ms and whenever the shell is about to wait for a key. A burst of output
+  costs one frame, not one per line.
+- **The mouse.** The pointer is a sprite drawn over the cells after each
+  flush. The pixels it covers are saved and put back before the next one,
+  so the renderer underneath never has to know about it.
+  - Dragging selects, a double click selects a word and a triple click the
+    line. Letting go copies, and the status bar says how much.
+  - The middle or right button pastes into the line being edited.
+  - The wheel scrolls back. While a full-screen program runs, it sends that
+    program arrow keys instead, so `less` and `top` scroll with it.
+  - Typing hides the pointer until the mouse moves again.
+
+  Under QEMU or VMware the position is absolute, read through the VMware
+  backdoor's pointer protocol, so the host's pointer simply is the guest's,
+  with no grab. Elsewhere it is a PS/2 IntelliMouse, wheel included
+  ([`kernel/dev/ps2mouse.c`](kernel/dev/ps2mouse.c)). Motion is merged in the
+  input queue, so a fast-moving pointer cannot crowd out keystrokes.
+- **The status bar** is the live measurement display of feature 7, as
+  Powerline segments. It shows uptime, the title, the number of tasks, the CPU
+  load with a history whose bars are coloured by their own load, the worst tick
+  error of the last second, and the wall clock. The tick error is coloured green
+  under 50 µs, yellow under 500 µs and red above that. On a narrow screen the
+  bar drops detail rather than parts of itself.
+
+**The serial side.** Everything shown is also sent to COM1, colours included,
+so a serial console sees the same session. Three things make that cheap:
+
+- **It is asynchronous.** Under WHPX every byte to the UART is a VM exit,
+  about 0.1 ms. Writing synchronously made `help` take 383 ms. Output now goes
+  into a 64 KiB ring, which a writer task at priority 15 drains, and `help`
+  takes 1.8 ms. Fatal errors bypass the ring, so a crash report is never left
+  queued behind it.
+- **The line editor redraws locally.** The editor repaints its whole line on
+  every key, which is too much for a serial line. The serial side gets a plain
+  echo instead.
+- **Full-screen programs are not mirrored.** While `top`, `less` or `watch`
+  holds the alternate screen, the serial side sees only the switch.
+
+**Semantic marks.** The prompt and every command's output are bracketed with
+OSC 133, the shell-integration marks of FinalTerm, iTerm2 and VS Code: prompt
+start, input start, output start, and done with an exit status. The emulator
+ignores them. `tools/check.py` uses them to find each command's output and
+status, rather than guessing from prompt text.
+
+### nysh and oh-my-nysh
+
+- **Prompt themes** (`prompt`): `powerline`, `round`, `lean`, `arrow`,
+  `rainbow`, `classic` and `minimal`. `prompt` alone shows a gallery that draws
+  each of them. They show who and where, the last exit status, how long a slow
+  command took, and the task count and time on the right.
+- **Colour themes** (`theme`): `nyrf`, `catppuccin`, `tokyonight`, `gruvbox`,
+  `nord`, `dracula`, `rosepine`, `onedark`, `kanagawa`, `everforest`, and
+  `latte`, which is light. Prompt segments take their
+  text colour from the theme's background, so they read on light and dark
+  themes alike.
+- **Plugins** (`plugin`), all on by default:
+  - syntax highlighting, as in zsh-syntax-highlighting: a command is green if
+    it exists and red if not, and options, numbers, strings, variables,
+    operators and comments each have their own colour
+  - autosuggestions, as in zsh-autosuggestions: the rest of the line, from
+    history, greyed out; → accepts it
+  - a transient prompt: a finished prompt shrinks to `❯`, so scrollback holds
+    commands rather than decorations
+  - the right-hand prompt
+  - correction: "did you mean `fetch`?"
+  - a notification when a command that took over 5 s finishes, as
+    oh-my-zsh's bgnotify does: "✔ bench finished in 10.0 s" in the status
+    bar, for whoever looked away
+- **Editing**: emacs keys (Ctrl+A/E/K/U/W/Y), Ctrl+←/→ by word, ↑/↓ through
+  history by prefix, Ctrl+R incremental search, and Tab completion. Completion
+  shows a zsh-style menu with each candidate's description and completes
+  arguments too, such as task ids for `kill` and theme names for `theme`.
+- **The language**: `;`, `&&`, `||`, pipes, quotes, `$VAR` and `$?`, `!!`, `!n`
+  and `!prefix`, `#` comments, aliases (`alias ll=ps`) and `export`. There is
+  command substitution, as in `echo $(ps | grep -c spin) spinners`, and
+  64-bit arithmetic with C's operators plus `**`, as in `$((1 << 40))`. An
+  arithmetic expression is expanded first, so `$((N * $(ps | grep -c spin)))` works as
+  it does in sh.
+- **Pipes without processes.** There are no file descriptors to connect, so a
+  pipe is a capture: while a stage runs, the terminal's output goes into a
+  64 KiB buffer instead of onto the screen, and the next stage reads that
+  buffer. Colours survive the trip. `grep` matches the visible text and shows
+  matches in inverse video, so `help | grep sched` looks like `help` with the
+  other lines gone. A full-screen command cannot feed a pipe, and an unknown
+  command is reported before anything runs, since there is no stderr to
+  report it later.
+- **Ctrl+C** stops `sleep`, `repeat`, `bench` and `watch`, along with the rest
+  of the line. Keys typed in the meantime are kept for the next prompt.
+- **Copy and paste** with the mouse (see above). A paste goes into the line
+  as text: a newline in it becomes a space, so pasting never runs anything
+  by itself.
+
+| group | commands |
+| --- | --- |
+| shell | `help`, `history`, `alias`, `unalias`, `export`, `env`, `which`, `time`, `repeat`, `echo`, `clear`, `reset`, `true`, `false`, `exit` |
+| text | `grep [-vcni]` (smart case), `head`, `tail`, `wc`, `nl`, `sort [-nr]`, `less` (a pager, with `/` to search), `watch [-n ms]` |
+| look | `theme`, `font`, `prompt`, `plugin`, `colors`, `glyphs`, `cursor`, `pattern` (POC 1's test pattern) |
+| system | `fetch` (with the logo), `uptime`, `date`, `cal`, `clock`, `cpu`, `mem`, `reboot` |
+| scheduler | `ps`, `top` (a live monitor), `spin`, `rt`, `kill`, `stats`, `bench`, `sleep` |
+| fun | `banner` (big text drawn from the font), `life` (Conway's Game of Life in Braille), `bigclock` (the time, a screen tall) |
+
+`help` lists them with a line each, and `help <command>` gives the details.
+
+## What is measured
+
+Each metric is a histogram ([`kernel/lib/histogram.c`](kernel/lib/histogram.c))
+with 32 buckets per power of two, so a bucket is never wider than about 3% of
+the values in it. Minimum and maximum are kept exactly, and the median and
+99th percentile are read from the buckets. Recording a sample is one
+increment, in raw TSC cycles.
+
+| metric | from | to |
+| --- | --- | --- |
+| tick jitter | one tick handler entry | the next, minus the nominal interval |
+| tick handler | the handler's first line | its last |
+| rt wake latency | the tick the periodic task was due on | its first instruction after waking |
+| rt period error | one periodic wake-up | the next, minus the intended period |
+| input latency | the keyboard or serial interrupt | the shell taking the key |
+
+Two maxima bound how late the **kernel itself** can make a tick, whatever runs
+on it ([`kernel/time/stats.c`](kernel/time/stats.c)):
+
+- **The longest interrupts-off section in task code.** `irq_save` and
+  `irq_restore` time every outermost section, and the scheduler closes and
+  reopens one that blocks across a switch, so time spent asleep is not
+  counted.
+- **The longest interrupt handler of any vector.** `interrupt_dispatch` times
+  every one.
+
+A tick can be held back by at most one of each. Tick error well beyond their
+sum came from outside the kernel.
+
+`bench` also checks the calibration end to end over its whole window. It
+compares the TSC's elapsed time with the HPET's, and the ticks delivered with
+the number of LAPIC periods that fit in the HPET's time. Ten seconds resolves
+a calibration error that a 10 ms window cannot.
+
+## Layout
+
+| Path | Contents |
+| --- | --- |
+| `boot/` | the UEFI bootloader (POC 1): GOP, memory map, RSDP, ELF loading, `ExitBootServices` |
+| `kernel/arch/x86_64/entry.asm` | `_start`: boot page tables, the jump to the higher half |
+| `kernel/arch/x86_64/gdt.c`, `tss.c` | our GDT and TSS, an IST stack for double faults |
+| `kernel/arch/x86_64/idt.c`, `isr.asm` | 256 stubs; faults dumped, interrupts dispatched and timed; the context switch |
+| `kernel/arch/x86_64/lapic.c`, `ioapic.c`, `pic.c` | the interrupt controllers |
+| `kernel/mm/pmm.c`, `vmm.c`, `heap.c` | physical pages, our own page tables, `kmalloc` |
+| `kernel/acpi/acpi.c` | RSDP/XSDT walk, checksums, MADT and HPET tables |
+| `kernel/dev/hpet.c`, `pit.c`, `rtc.c` | the clock hardware |
+| `kernel/time/timer.c` | calibration, the tick, lost-tick detection and catch-up, the clock API |
+| `kernel/time/stats.c` | the named measurements and the kernel's delay bounds |
+| `kernel/lib/histogram.c` | the histograms everything is measured with |
+| `kernel/sched/sched.c`, `sched_test.c` | the scheduler, and its boot self-test |
+| `kernel/dev/ps2kbd.c`, `ps2mouse.c`, `serial_input.c` | the keyboards and the mouse |
+| `kernel/input/input.c` | the input queue they feed |
+| `kernel/dev/serial.c`, `serial_tx.c` | the UART, and the ring and writer task in front of it |
+| `kernel/term/terminal.c` | the terminal emulator: parser, cells, scrollback, drawing, pointer |
+| `kernel/term/glyph.c`, `theme.c`, `font.c` | drawn glyphs, colour themes, font data |
+| `kernel/shell/shell.c` | nysh: commands, plugins, history, aliases, pipes, the status bar |
+| `kernel/shell/editor.c`, `prompt.c` | the line editor; prompt themes |
+| `kernel/shell/ui.c` | drawing helpers: bars, sparklines, Braille, boxes, Powerline segments |
+| `kernel/shell/cmd_*.c` | the commands, one file per group |
+| `kernel/shell/arith.c` | `$(( ))`: a precedence-climbing evaluator for 64-bit integers |
+| `kernel/lib/fmt.c`, `string.c` | a freestanding `vsnprintf`; `mem*` and `str*` |
+| `include/kernel/*.h` | one header per module, each explaining its part |
+| `tools/check.py` | the test harness behind `make check` |
+| `tools/bdf2c.py` | generates `font.c` from BDF fonts |
+
+## Building and running
+
+The toolchain is the same as POC 1's; see [`poc1/README.md`](../poc1/README.md).
+On Windows, an MSYS2 install whose UCRT64 environment is out of date may refuse
+to install `clang` and `qemu` without a full system upgrade, because new
+packages replace `gcc-libs`. The CLANG64 environment installs cleanly next to
+it:
+
+```sh
+pacman -S --needed mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-lld \
+                   mingw-w64-clang-x86_64-nasm mingw-w64-clang-x86_64-qemu \
+                   mingw-w64-clang-x86_64-ncurses
+export PATH="/opt/zig:/clang64/bin:$PATH"
+```
+
+`ncurses` is listed because QEMU needs its DLL and the package does not pull
+it in. Without it, Windows may load an unrelated `libncursesw6.dll` from
+elsewhere on PATH, and QEMU then exits silently with status `0xC0000139`.
+
+```sh
+cd project
+make TOOLCHAIN=zig run-fat     # boot it; type into the window or the console
+make TOOLCHAIN=zig check       # ten scripted sessions, every criterion judged
+make TOOLCHAIN=zig check-hw    # the same sessions on the real CPU (whpx / kvm)
+make TOOLCHAIN=zig check-boot  # ten plain boots to the shell
+make TOOLCHAIN=zig jitter      # one boot on a simulated clock: the self-tests' numbers
+```
+
+`run-fat` and `run` connect COM1 to the terminal they are started from, so the
+shell can be used from there as well as from the QEMU window. On Windows the
+Makefile passes QEMU an explicit `TEMP`. A native program started through the
+MSYS2 runtime can receive an empty one, and QEMU's writable virtual FAT then
+fails with "Permission denied" on `C:\`.
+
+The fault paths are tested by building one in:
+`make run-fat KERNEL_CFLAGS_EXTRA=-DNYRF_TEST_FAULT=n`. It provokes one of six
+faults and must end in a register dump:
+
+1. a divide by zero
+2. a write to an unmapped address
+3. a write into kernel code
+4. a jump into kernel data
+5. a null pointer read
+6. a task's stack overflow, which lands in the double fault handler on its own
+   stack
+
+## How it is tested
+
+**On every boot**, each layer runs its self-test, and the boot halts on any
+failure:
+
+- **Memory:** the PMM allocates and frees, and the VMM checks its
+  permissions. The heap exercises its size classes and guard pages.
+- **Interrupts and timing:** the LAPIC delivers an IPI to itself, and the
+  histogram is checked against known answers. The timer counts a second of
+  ticks against the HPET.
+- **The scheduler:**
+  - three equal tasks must share 600 ticks exactly
+  - a periodic task must keep its releases, and have a deadline overrun
+    reported
+  - a switch is timed with 2 tasks ready and with 32
+
+**`make check`** runs ten complete sessions with
+[`tools/check.py`](tools/check.py), using nothing but the Python standard
+library. Each one boots the kernel headless, with COM1 on one TCP socket and
+the QEMU monitor on another, and uses the shell the way a person would:
+
+1. It waits for the prompt, which boot, calibration, the self-tests and the
+   scheduler all had to reach. It reads the kernel's TSC timestamps for kernel
+   entry and prompt, and the self-tests' own duration. Prompts and command
+   output are found by their OSC 133 marks (see
+   [the terminal](#the-terminal)), never by matching prompt text, so changing
+   the prompt theme cannot break the harness.
+2. It starts three spinners, then **types a command on the emulated PS/2
+   keyboard** through the monitor's `sendkey`, and waits for the answer on
+   COM1. With the CPU saturated, the shell gets to answer only if preemption
+   works.
+3. It runs `bench 10` and parses its `bench-result` line.
+4. It checks the serial log for exceptions, fatal errors and stray interrupts.
+
+The tenth run also saves `build/screen.png`.
+
+**Why under `-icount`.** Without it, the guest's clocks are the host's
+clocks, and a desktop OS delivers timer events to an emulator late whenever it
+likes, so a tick-jitter test would measure the host. With
+`-icount shift=0,sleep=off`, virtual time advances exactly one nanosecond per
+guest instruction and idle time is skipped. The TSC, the HPET and the LAPIC
+timer all run on that one timebase, so any jitter or lost tick left in the
+numbers was put there by the kernel, which is the thing under test. The cost is
+that the absolute times are those of a 1 GHz machine that runs one instruction
+per nanosecond, not of real silicon. That is what `make check-hw` is for.
+
+## Success criteria
+
+Each criterion comes with a measurement that leaves no room for
+interpretation, in the spirit of POC 1's table:
+
+- **1–4 are functional**, and judged in every mode.
+- **5–8 are timing.** They are judged under `-icount`, and on hardware they
+  are reported but not judged, for the reason above.
+- **9 and 10** are POC 1's stability and consistency criteria, kept.
+
+Criterion 1 is timed by the kernel's own clock, not the host's. Under `-icount`
+wall time measures how fast the host emulates, not anything the kernel does.
+So the kernel logs the TSC at entry and at the prompt, and the criterion
+judges the difference. The boot self-tests are a deliberate two seconds of
+ticks and tasks. They are timed separately and set apart.
+
+| # | Goal | Criterion |
+| - | --- | --- |
+| 1 | boots to a shell | kernel entry to shell prompt within 1 s, by the machine's own TSC, self-tests apart |
+| 2 | input reaches the shell under load | a command typed on PS/2 while 3 never-yielding tasks run is answered |
+| 3 | preemption is fair | 3 equal-priority spinners within 2 points of each other |
+| 4 | periodic task keeps its period | ≥ 95% of the expected wake-ups in the bench |
+| 5 | calibration is right | TSC and tick rate within 0.1% of the HPET over the 10 s bench |
+| 6 | no tick is lost | 0 missed ticks under load |
+| 7 | real-time task is never late | 0 overruns; wake-up latency max < 100 µs (a tenth of a tick) |
+| 8 | the kernel's own delay is bounded | longest interrupts-off section and longest handler each < 50 µs |
+| 9 | stable | 5 minutes of `bench` load, no fault, no stray interrupt |
+| 10 | consistent | ten runs out of ten |
+
+## Results
+
+Measured on 2026-12-23 with QEMU 11.2 and its bundled OVMF,
+`-machine q35 -m 512M -cpu qemu64`, on Windows 11 with an Intel Core
+i5-1235U.
+
+### `make check`: deterministic time, **3/3 passed**
+
+These are the first runs of the merged tree: the paging kernel, its timer and
+scheduler, and POC 2's clock work, input, terminal and shell. The numbers
+were the same in all three.
+
+| # | Goal | Measured | Pass |
+| - | --- | --- | --- |
+| 1 | boots to a shell | 66 ms from kernel entry to prompt, plus 1.73 s of boot self-tests | yes |
+| 2 | input under load | answered | yes |
+| 3 | preemption is fair | 33.3% / 33.3% / 33.3% | yes |
+| 4 | period kept | 2001 wake-ups in 10 s at 5 ms | yes |
+| 5 | calibration | TSC +0 ppm, ticks +0 ppm against the HPET | yes |
+| 6 | no tick lost | 10 000 delivered, 0 missed; tick error 0.0 µs at p99 and at max | yes |
+| 7 | real-time task on time | 0 overruns; wake-up latency 0.4 µs at p99 and at max | yes |
+| 8 | kernel's own delay | interrupts off at most 2.6 µs; longest handler 0.2 µs | yes |
+
+The 2.6 µs of criterion 8 was the copying of histograms to print them, which
+`bench` did before reading the bound. These histograms have 32 buckets per
+power of two, four times as many as POC 2's. `bench` now reads the bound at
+the end of its window instead.
+
+Under `-icount` one nanosecond is one instruction, so these numbers also count
+work:
+
+| what | instructions |
+| --- | --- |
+| a timer interrupt, its switch included | about 200 |
+| from the tick to the real-time task's first instruction | about 400 |
+| a switch, in the scheduler's self-test, with 2 or with 32 tasks ready | about 340 |
+
+The switch takes the same either way, which is what O(1) is supposed to mean.
+
+The standalone POC 2 tree passed `make check` 10/10 and `make check-hw` 5/5.
+It also passed a five-minute `bench` on WHPX: 60 001 real-time wake-ups at
+4.5 µs p99, and spinner shares between 33.1% and 33.4%. Those runs are in
+this repository's history; the merged tree is measured anew.
+
+## Status
+
+The merged tree passes every criterion under deterministic time. A run on
+bare metal is still outstanding, as in POC 1: outside any hypervisor, the
+tick-jitter numbers would finally be the kernel's alone.
+
+## What it deliberately is not
+
+- **No user mode.** Tasks are kernel threads in the kernel's address space. A
+  faulting task halts the machine rather than being killed, because with no
+  isolation it may already have corrupted the scheduler. Switching CR3
+  belongs in the scheduler once feature 8 puts the game in ring 3.
+- **One core.** "Interrupts off" is only a lock on a single CPU. SMP is open
+  question ג of the research document, and would need real spinlocks.
+- **No deadline scheduling yet.** Priorities are fixed, and periods carry
+  deadlines only as far as reporting misses. The research document leaves the
+  exact policy open (section 1.6). This tree shows that the mechanism switches
+  in bounded time and loses no ticks, which any later policy will rest on.
+- **No TSC-deadline timer.** The tick is periodic. TSC-deadline is the
+  long-term target in decision 3.
+- **No graphics layer.** The terminal draws straight into the framebuffer.
+  The double-buffered graphics layer of feature 5 is the next piece of work.
+- **No processes or files.** Commands are functions in the shell task. That
+  is why a pipe is an output capture and not a channel between programs.
+
+## Third-party data
+
+The terminal fonts are Spleen 8x16, 12x24 and 16x32 by Frederic Cambus, BSD
+2-Clause licensed (https://github.com/fcambus/spleen). The 1022 code points
+the three sizes share are included, and
+[`kernel/term/font.c`](kernel/term/font.c) carries the copyright notice and
+licence. Regenerate it with
+`python3 tools/bdf2c.py spleen-8x16.bdf spleen-12x24.bdf spleen-16x32.bdf > kernel/term/font.c`.
+
+The colour themes other than `nyrf` follow the published palettes of
+Catppuccin (MIT), Tokyo Night (Apache-2.0), Gruvbox (MIT), Nord (MIT),
+Dracula (MIT), Rosé Pine (MIT), Atom One Dark (MIT), Kanagawa (MIT) and
+Everforest (MIT); each is credited by `theme`.

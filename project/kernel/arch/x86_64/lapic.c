@@ -62,9 +62,17 @@ uint32_t lapic_id(void)
  * deliver - the APIC's version of the PIC's glitch. It never sets an
  * in-service bit, so there is nothing to EOI, and sending one would retire a
  * real interrupt instead. */
+static volatile uint32_t spurious;
+
 static void spurious_handler(interrupt_frame_t *frame)
 {
     (void)frame;
+    spurious++;
+}
+
+uint32_t lapic_spurious_count(void)
+{
+    return spurious;
 }
 
 /* The APIC records what went wrong - an illegal vector, a send that was not

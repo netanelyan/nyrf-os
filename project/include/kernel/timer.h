@@ -16,6 +16,9 @@
 #ifndef NYRF_TIMER_H
 #define NYRF_TIMER_H
 
+#include <kernel/histogram.h>
+#include <kernel/rtc.h>
+
 #include <stdint.h>
 
 /* 1 ms per tick. Sixteen of them per frame at 60 frames a second, which is
@@ -28,22 +31,87 @@
  * period. */
 #define TIMER_LATE_NS   (TIMER_PERIOD_NS / 10)
 
-/* Calibrates the Local APIC timer and the TSC against the HPET, then starts
- * the tick. Interrupts are enabled when it returns, for the first time since
- * _start and from then on. Requires hpet_init() and lapic_init(). */
+/* The calibration: this many windows of this many milliseconds against the
+ * reference, the median taken. */
+#define TIMER_CALIBRATION_RUNS 5 /* odd, so that there is a middle one */
+#define TIMER_CALIBRATION_MS   10
+
+/* Calibrates the Local APIC timer and the TSC against the HPET - or, on a
+ * machine without one, against the PIT - then reads the RTC and starts the
+ * tick. Interrupts are enabled when it returns, for the first time since
+ * _start and from then on. Requires hpet_init() (whether or not it found
+ * one) and lapic_init(). */
 void timer_init(void);
 
-/* Ticks since timer_init(), counting the ones that arrived. If interrupts are
- * closed for more than a whole period, or a virtual machine is not scheduled
- * in time, two ticks merge into one; the report says how many were lost. */
+/* Ticks since timer_init(): a timeline, which keeps step with real time. If
+ * interrupts are closed for more than a whole period, or a virtual machine is
+ * not scheduled in time, two ticks merge into one; the handler sees exactly
+ * how many were lost and counts them too, so a sleep or a period ends on
+ * time. It can therefore advance by more than one at a time. */
 uint64_t timer_ticks(void);
+
+/* The interrupts actually taken, and the lost ticks the timeline was moved
+ * on by. delivered + caught up = ticks. On real hardware nothing is caught
+ * up; under emulation, a lot can be. timer_lost_ticks() is caught up since
+ * the last timer_stats_reset(). */
+uint64_t timer_delivered_ticks(void);
+uint64_t timer_caught_up_ticks(void);
+uint64_t timer_lost_ticks(void);
+
+/* Ticks more than TIMER_LATE_NS off since the last timer_stats_reset(). */
+uint64_t timer_late_ticks(void);
+
+/* The worst jitter, in cycles, since the previous call: what the status bar
+ * shows for the last second. */
+uint64_t timer_take_window_max(void);
+
+/* The tick statistics themselves, for the shell's stats and top: how far
+ * each interval was from nominal, and how long the handler ran. Written by
+ * the handler; copy them with hist_snapshot() (stats.h) before reading. */
+const histogram_t *timer_jitter_histogram(void);
+const histogram_t *timer_handler_histogram(void);
+
+/* The latest tick and the TSC at its handler's start, read together. */
+void timer_tick_snapshot(uint64_t *ticks, uint64_t *tick_tsc);
+
+/* Nanoseconds since timer_init(), from the TSC: much finer than a tick. */
+uint64_t timer_now_ns(void);
+
+/* The ticks that cover at least ms milliseconds. */
+uint64_t timer_ms_to_ticks(uint64_t ms);
+
+/* What the calibration found, for `clock` and `fetch`. */
+typedef struct {
+    const char *source;         /* the ruler: "HPET" or "PIT" */
+    uint64_t    source_hz;
+    uint64_t    tsc_hz;         /* the median of the runs, and the extremes */
+    uint64_t    tsc_min_hz;
+    uint64_t    tsc_max_hz;
+    uint64_t    lapic_hz;       /* APIC timer counts per second */
+    uint64_t    lapic_min_hz;
+    uint64_t    lapic_max_hz;
+    uint32_t    lapic_count;    /* counts per tick */
+    uint64_t    tick_cycles;    /* TSC cycles per tick */
+    rtc_time_t  boot_rtc;       /* the wall clock when timer_init() ran */
+} timer_info_t;
+
+const timer_info_t *timer_info(void);
+
+/* The wall clock: the RTC read once at timer_init(), plus the TSC since. */
+void timer_walltime(rtc_time_t *out);
+
+/* The reference clock, for checking the calibration over a long stretch:
+ * bench reads it at both ends. The HPET's whole counter; 0 and 0 ns without
+ * an HPET. */
+uint64_t timer_reference_now(void);
+uint64_t timer_reference_ns(uint64_t start, uint64_t end);
 
 /* The TSC value at which the latest tick's handler started, to measure how long
  * after its tick something else happened. */
 uint64_t timer_tick_tsc(void);
 
-/* Converts a difference of two rdtsc() values. Divides, so it is for reports
- * and not for the path being measured. */
+/* Converts a difference of two rdtsc() values: one multiply and a shift,
+ * cheap enough for anything but the handler itself. */
 uint64_t timer_cycles_to_ns(uint64_t cycles);
 
 /* Empties the tick statistics, so that a report covers a chosen stretch of

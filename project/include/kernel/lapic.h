@@ -40,6 +40,11 @@ void lapic_eoi(void);
 
 uint32_t lapic_id(void);
 
+/* Spurious interrupts seen since boot: an interrupt raised and then
+ * withdrawn before delivery. A few are harmless; a stream would mean a
+ * device line misconfigured. */
+uint32_t lapic_spurious_count(void);
+
 /* Sends this CPU an interrupt on LAPIC_VECTOR_SELFTEST, enables interrupts
  * just long enough to take it, and checks that the handler ran once and the
  * EOI cleared it. Proves, end to end, that delivery, the stub's iretq return

@@ -122,11 +122,11 @@ static void test_sharing(void)
     timer_stats_reset();
     for (int i = 0; i < SPINNERS; i++) {
         s[i].seed = 0x1111111111111111ULL * (uint64_t)(i + 1);
-        if (sched_create("spinner", spinner, &s[i], SCHED_PRIO_LOW) != 0) {
+        if (sched_create("spinner", spinner, &s[i], SCHED_PRIO_LOW) < 0) {
             test_fatal("no memory for a task", (uint64_t)i);
         }
     }
-    if (sched_create("beat", beat, NULL, SCHED_PRIO_HIGH) != 0) {
+    if (sched_create("beat", beat, NULL, SCHED_PRIO_HIGH) < 0) {
         test_fatal("no memory for a task", SPINNERS);
     }
     sched_sleep(SHARE_TICKS);
@@ -212,7 +212,7 @@ static uint64_t measure_switch(uint32_t n)
 
     hist_reset(&switch_hist);
     for (uint32_t i = 0; i < n; i++) {
-        if (sched_create("switcher", switcher, NULL, SCHED_PRIO_LOW) != 0) {
+        if (sched_create("switcher", switcher, NULL, SCHED_PRIO_LOW) < 0) {
             test_fatal("no memory for a task", i);
         }
     }
