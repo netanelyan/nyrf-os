@@ -629,11 +629,21 @@ DuckDuckGo, Lobsters, text-only news sites and documentation read well.
 ## The desktop
 
 [`kernel/gui/`](kernel/gui/) puts a desktop on the framebuffer: windows with
-rounded corners and soft shadows, a frosted top bar with the clock (a click
-shows the month), the processor's load and a power button (Restart, Shut
-Down), a dock that magnifies under the pointer and frosts whatever is behind
-it, notifications, right-click menus, and a launcher - Super on its own, or
-Ctrl+Space - that finds apps and files as you type.
+rounded corners and soft shadows, a frosted top bar, a dock that magnifies
+under the pointer and frosts whatever is behind it, notifications,
+right-click menus, and a launcher - Super on its own, or Ctrl+Space - that
+finds apps and files as you type.
+
+The top bar has the clock in the middle (a click shows the month). On the
+right are the processor's load and a power button (Restart, Shut Down), and
+beside the load, the status: the song Music is playing, the network (three
+bars, lit with an address, struck through with no card) and the sound (a
+speaker, with as many waves as it is loud). The wheel over the status turns
+the sound up or down. A click opens a panel that shows:
+- the network's address, gateway, DNS, the traffic both ways and the card;
+- a volume slider;
+- the song, with back, play or pause and on, and a click on its title to
+  bring Music forward.
 
 **Compositing.** One task, `desktop`, owns the screen. It keeps a back buffer
 and a list of damaged rectangles, and redraws each by painting the scene's

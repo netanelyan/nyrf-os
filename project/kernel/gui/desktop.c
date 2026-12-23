@@ -14,6 +14,7 @@
 #include <kernel/cpu.h>
 #include <kernel/fmt.h>
 #include <kernel/heap.h>
+#include <kernel/net.h>
 #include <kernel/pmm.h>
 #include <kernel/rtc.h>
 #include <kernel/sched.h>
@@ -609,6 +610,8 @@ static int weekday(int y, int m, int d)
     return (y + y / 4 - y / 100 + y / 400 + t[m - 1] + d) % 7;
 }
 
+static void status_paint(canvas_t *c, int right, int base);
+
 static void topbar_paint(canvas_t *c)
 {
     if (rect_empty(rect_intersect(rect_make(0, 0, scr_w, TOPBAR_H), c->clip))) {
@@ -679,6 +682,9 @@ static void topbar_paint(canvas_t *c)
         }
     }
     text_draw(c, face_bold, 11, rx - 32, base, GFX_RGB(UI_TEXT2), "CPU");
+    /* Left of the load, at a place that does not move with its digits. */
+    status_paint(c, scr_w - 46 - text_width_n(face_regular, 13, "100%", -1, TEXT_TABULAR) - 10 - CPU_HISTORY * 2 - 32 - 18,
+                 base);
 }
 
 /* -- notifications ---------------------------------------------------------------------------------- */
@@ -851,6 +857,300 @@ static int cal_mouse(int x, int y, uint8_t down)
     return 1;
 }
 
+/* -- the status: what plays, the network, the sound; and their panel ------------------------------- */
+
+static rect_t status_area; /* in the top bar, as last painted */
+static int    cc_open, cc_drag;
+
+static int32_t status_segs[256][4];
+
+/* The network: three bars, as for a signal - lit with an address, hollow
+ * while one is waited for, struck through without a card. */
+static void glyph_net(canvas_t *c, int x, int cy, int state, uint32_t ink)
+{
+    for (int i = 0; i < 3; i++) {
+        const int h = 5 + i * 4;
+        if (state == 2) {
+            gfx_rrect(c, x + i * 5, cy + 7 - h, 3, h, 1, GFX_RGB(ink));
+        } else {
+            gfx_rrect(c, x + i * 5, cy + 7 - h, 3, h, 1, gfx_rgba(ink, 70));
+        }
+    }
+    if (state == 0) {
+        path_t p;
+        path_init(&p, status_segs, 256);
+        path_stroke(&p, FX(x - 1), FX(cy + 7), FX(x + 14), FX(cy - 7), 360);
+        path_fill(c, &p, GFX_RGB(ink));
+    }
+}
+
+/* The sound: a speaker, and as many waves as it is loud - none and a cross when silent. */
+static void glyph_speaker(canvas_t *c, int x, int cy, int vol, uint32_t ink)
+{
+    path_t p;
+    path_init(&p, status_segs, 256);
+    path_rrect(&p, FX(x), FX(cy - 3), FX(4), FX(6), 64);
+    path_move(&p, FX(x + 3), FX(cy - 3));
+    path_line(&p, FX(x + 8), FX(cy - 7));
+    path_line(&p, FX(x + 8), FX(cy + 7));
+    path_line(&p, FX(x + 3), FX(cy + 3));
+    path_close(&p);
+    path_fill(c, &p, GFX_RGB(ink));
+    path_init(&p, status_segs, 256);
+    if (vol == 0) {
+        path_stroke(&p, FX(x + 11), FX(cy - 3), FX(x + 17), FX(cy + 3), 300);
+        path_stroke(&p, FX(x + 11), FX(cy + 3), FX(x + 17), FX(cy - 3), 300);
+    }
+    const int waves = vol == 0 ? 0 : vol < 34 ? 1 : vol < 67 ? 2 : 3;
+    for (int w = 0; w < waves; w++) {
+        const int32_t r = FX(4 + w * 3);
+        for (int a = 256 - 112; a < 256 + 112; a += 32) {
+            path_stroke(&p, FX(x + 8) + (int32_t)((int64_t)r * gfx_sin(a) / 16384),
+                        FX(cy) - (int32_t)((int64_t)r * gfx_cos(a) / 16384),
+                        FX(x + 8) + (int32_t)((int64_t)r * gfx_sin(a + 32) / 16384),
+                        FX(cy) - (int32_t)((int64_t)r * gfx_cos(a + 32) / 16384), 300);
+        }
+    }
+    path_fill(c, &p, GFX_RGB(ink));
+}
+
+static void glyph_note(canvas_t *c, int x, int cy, uint32_t ink)
+{
+    path_t p;
+    path_init(&p, status_segs, 256);
+    path_circle(&p, FX(x + 3), FX(cy + 4), FX(3));
+    path_rrect(&p, FX(x + 5), FX(cy - 7), 384, FX(11), 0);
+    path_move(&p, FX(x + 5), FX(cy - 7));
+    path_line(&p, FX(x + 10), FX(cy - 4));
+    path_line(&p, FX(x + 10), FX(cy - 1));
+    path_line(&p, FX(x + 5), FX(cy - 4));
+    path_close(&p);
+    path_fill(c, &p, GFX_RGB(ink));
+}
+
+static int net_state(void)
+{
+    net_info_t n;
+    net_info(&n);
+    return !n.card ? 0 : n.up ? 2 : 1;
+}
+
+static void status_paint(canvas_t *c, int right, int base)
+{
+    const int cy = TOPBAR_H / 2;
+    int       x  = right;
+    if (cc_open) {
+        gfx_rrect(c, status_area.x, 4, status_area.w, TOPBAR_H - 8, 7, gfx_rgba(UI_INK, 30));
+    }
+    if (sound_available()) {
+        x -= 18;
+        glyph_speaker(c, x, cy, sound_volume(), UI_TEXT);
+        x -= 12;
+    }
+    x -= 14;
+    glyph_net(c, x, cy, net_state(), UI_TEXT);
+    char title[96];
+    int  playing = 0;
+    if (music_status(title, sizeof(title), NULL, 0, &playing, NULL)) {
+        x -= 14;
+        const int tw = text_width(face_regular, 13, title);
+        const int w  = tw < 150 ? tw : 150;
+        x -= w;
+        text_draw_ex(c, face_regular, 13, x, base, GFX_RGB(playing ? UI_TEXT : UI_TEXT3), title, 0, 150);
+        x -= 16;
+        glyph_note(c, x, cy, playing ? ui_accent : UI_TEXT3);
+    }
+    status_area = rect_make(x - 8, 0, right - x + 14, TOPBAR_H);
+}
+
+static rect_t cc_rect(void)
+{
+    return rect_make(scr_w - 340, TOPBAR_H + 8, 328, 196 + (music_status(NULL, 0, NULL, 0, NULL, NULL) ? 92 : 0));
+}
+
+static rect_t cc_slider(void)
+{
+    const rect_t r = cc_rect();
+    return rect_make(r.x + 14, r.y + 138, r.w - 28, 28);
+}
+
+/* 0 back, 1 play or pause, 2 on; 3 the song itself. */
+static rect_t cc_music_btn(int k)
+{
+    const rect_t r = cc_rect();
+    const int    y = r.y + 192 + 40;
+    return k == 3 ? rect_make(r.x + 16, r.y + 196, r.w - 150, 64) : rect_make(r.x + r.w - 128 + k * 40, y - 16, 32, 32);
+}
+
+static void cc_show(int on)
+{
+    gui_damage_top(rect_inset(cc_rect(), -30));
+    cc_open = on;
+    cc_drag = 0;
+    gui_damage_top(rect_inset(cc_rect(), -30));
+    gui_damage_top(rect_make(0, 0, scr_w, TOPBAR_H));
+}
+
+static void human_bytes(char *out, size_t cap, uint64_t n)
+{
+    if (n < 1024 * 1024) {
+        ksnprintf(out, cap, "%lu KB", (unsigned long)((n + 512) / 1024));
+    } else {
+        ksnprintf(out, cap, "%lu.%lu MB", (unsigned long)(n / (1024 * 1024)), (unsigned long)(n % (1024 * 1024) * 10 / (1024 * 1024)));
+    }
+}
+
+static void cc_paint(canvas_t *c)
+{
+    if (!cc_open || rect_empty(rect_intersect(rect_inset(cc_rect(), -30), c->clip))) {
+        return;
+    }
+    const rect_t r = cc_rect();
+    gfx_shadow(c, r, &icon_shadow, 8, 140);
+    desktop_glass(c, r, 16, gfx_rgba(UI_GLASS, 200));
+    gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 16, gfx_rgba(UI_INK, 40));
+
+    /* The network. */
+    net_info_t n;
+    net_info(&n);
+    const int st = !n.card ? 0 : n.up ? 2 : 1;
+    gfx_circle(c, FX(r.x + 38), FX(r.y + 46), FX(19), st == 2 ? GFX_RGB(ui_accent) : gfx_rgba(UI_INK, 40));
+    glyph_net(c, r.x + 31, r.y + 46, st, st == 2 ? 0xFFFFFF : UI_TEXT2);
+    text_draw(c, face_bold, 14, r.x + 70, r.y + 40, GFX_RGB(UI_TEXT), "Network");
+    char line[128], a[20], b[20];
+    if (st == 2) {
+        net_format_ip(n.ip, a, sizeof(a));
+        ksnprintf(line, sizeof(line), "Connected \xC2\xB7 %s", a);
+    } else {
+        ksnprintf(line, sizeof(line), "%s", st == 1 ? "Waiting for an address\xE2\x80\xA6" : "No network card");
+    }
+    text_draw_ex(c, face_regular, 12, r.x + 70, r.y + 58, GFX_RGB(UI_TEXT2), line, 0, r.w - 90);
+    if (st == 2) {
+        net_format_ip(n.gateway, a, sizeof(a));
+        net_format_ip(n.dns, b, sizeof(b));
+        ksnprintf(line, sizeof(line), "Gateway %s \xC2\xB7 DNS %s", a, b);
+        text_draw_ex(c, face_regular, 11, r.x + 70, r.y + 75, GFX_RGB(UI_TEXT3), line, 0, r.w - 90);
+        human_bytes(a, sizeof(a), n.rx_bytes);
+        human_bytes(b, sizeof(b), n.tx_bytes);
+        ksnprintf(line, sizeof(line), "%s in \xC2\xB7 %s out \xC2\xB7 %s", a, b, n.model != NULL ? n.model : "");
+        text_draw_ex(c, face_regular, 11, r.x + 70, r.y + 90, GFX_RGB(UI_TEXT3), line, 0, r.w - 90);
+    }
+    gfx_fill(c, r.x + 16, r.y + 104, r.w - 32, 1, gfx_rgba(UI_INK, 30));
+
+    /* The sound. */
+    text_draw(c, face_bold, 13, r.x + 20, r.y + 128, GFX_RGB(UI_TEXT), "Sound");
+    if (sound_available()) {
+        const int v = sound_volume();
+        ksnprintf(line, sizeof(line), "%d%%", v);
+        text_draw_right(c, face_regular, 12, r.x + r.w - 20, r.y + 128, GFX_RGB(UI_TEXT2), line);
+        const rect_t s  = cc_slider();
+        const int    sy = s.y + s.h / 2 + 8;
+        glyph_speaker(c, s.x + 6, sy, 0 + (v > 0), UI_TEXT2);
+        const int x0 = s.x + 30, w = s.w - 60;
+        gfx_rrect(c, x0, sy - 3, w, 6, 3, gfx_rgba(UI_INK, 40));
+        gfx_rrect(c, x0, sy - 3, w * v / 100, 6, 3, GFX_RGB(ui_accent));
+        gfx_circle(c, FX(x0 + w * v / 100), FX(sy), FX(8), GFX_RGB(0xFFFFFF));
+        gfx_circle(c, FX(x0 + w * v / 100), FX(sy), FX(8) + 64, gfx_rgba(0x000000, 30));
+        gfx_circle(c, FX(x0 + w * v / 100), FX(sy), FX(8) - 64, GFX_RGB(0xFFFFFF));
+        glyph_speaker(c, s.x + s.w - 22, sy, 100, UI_TEXT2);
+    } else {
+        text_draw(c, face_regular, 12, r.x + 20, r.y + 150, GFX_RGB(UI_TEXT3), "No sound card");
+    }
+
+    /* What plays. */
+    char     title[96], artist[64];
+    int      playing;
+    uint32_t color;
+    if (music_status(title, sizeof(title), artist, sizeof(artist), &playing, &color)) {
+        gfx_fill(c, r.x + 16, r.y + 186, r.w - 32, 1, gfx_rgba(UI_INK, 30));
+        const int y = r.y + 232;
+        gfx_circle(c, FX(r.x + 44), FX(y), FX(24), GFX_RGB(0x121318));
+        gfx_circle(c, FX(r.x + 44), FX(y), FX(10), GFX_RGB(color));
+        gfx_circle(c, FX(r.x + 44), FX(y), FX(2), GFX_RGB(0x121318));
+        text_draw_ex(c, face_bold, 13, r.x + 80, y - 4, GFX_RGB(UI_TEXT), title, 0, r.w - 220);
+        text_draw_ex(c, face_regular, 12, r.x + 80, y + 14, GFX_RGB(UI_TEXT2), artist, 0, r.w - 220);
+        path_t p;
+        for (int k = 0; k < 3; k++) {
+            const rect_t bt = cc_music_btn(k);
+            const int    bx = bt.x + bt.w / 2, by = bt.y + bt.h / 2;
+            path_init(&p, status_segs, 256);
+            if (k == 1) {
+                gfx_circle(c, FX(bx), FX(by), FX(16), GFX_RGB(UI_TEXT));
+                if (playing) {
+                    path_rrect(&p, FX(bx - 6), FX(by - 7), FX(4), FX(14), 128);
+                    path_rrect(&p, FX(bx + 2), FX(by - 7), FX(4), FX(14), 128);
+                } else {
+                    path_move(&p, FX(bx - 4), FX(by - 7));
+                    path_line(&p, FX(bx + 8), FX(by));
+                    path_line(&p, FX(bx - 4), FX(by + 7));
+                    path_close(&p);
+                }
+                path_fill(c, &p, GFX_RGB(UI_WINDOW));
+                continue;
+            }
+            const int d = k == 0 ? -1 : 1;
+            path_rrect(&p, FX(bx + d * 6 - 1), FX(by - 6), FX(2), FX(12), 0);
+            path_move(&p, FX(bx - d * 6), FX(by - 6));
+            path_line(&p, FX(bx + d * 4), FX(by));
+            path_line(&p, FX(bx - d * 6), FX(by + 6));
+            path_close(&p);
+            path_fill(c, &p, GFX_RGB(UI_TEXT));
+        }
+    }
+}
+
+static void cc_volume_at(int x)
+{
+    const rect_t s  = cc_slider();
+    const int    x0 = s.x + 30, w = s.w - 60;
+    int          v  = (x - x0) * 100 / w;
+    sound_set_volume(v < 0 ? 0 : v > 100 ? 100 : v);
+    gui_damage_top(rect_inset(cc_rect(), -30));
+    gui_damage_top(rect_make(0, 0, scr_w, TOPBAR_H));
+}
+
+static int cc_mouse(int x, int y, uint8_t buttons, uint8_t down, uint8_t up)
+{
+    if (!cc_open) {
+        return 0;
+    }
+    if (cc_drag) {
+        if (buttons & MOUSE_LEFT) {
+            cc_volume_at(x);
+        }
+        if ((up & MOUSE_LEFT) || !(buttons & MOUSE_LEFT)) {
+            cc_drag = 0;
+        }
+        return 1;
+    }
+    const rect_t r = cc_rect();
+    if (!(down & MOUSE_LEFT)) {
+        return rect_contains(r, x, y);
+    }
+    if (!rect_contains(r, x, y)) {
+        cc_show(0);
+        return rect_contains(status_area, x, y); /* its own icons' click closes it */
+    }
+    if (sound_available() && rect_contains(cc_slider(), x, y)) {
+        cc_drag = 1;
+        cc_volume_at(x);
+    } else if (music_status(NULL, 0, NULL, 0, NULL, NULL)) {
+        for (int k = 0; k < 4; k++) {
+            if (rect_contains(cc_music_btn(k), x, y)) {
+                if (k == 3) {
+                    cc_show(0);
+                    gui_open(&app_music);
+                } else {
+                    music_command(k - 1);
+                }
+                gui_damage_top(rect_inset(cc_rect(), -30));
+                gui_damage_top(rect_make(0, 0, scr_w, TOPBAR_H));
+            }
+        }
+    }
+    return 1;
+}
+
 /* -- the desktop's own menu ------------------------------------------------------------------------- */
 
 static void desktop_pick(void *ctx, int id)
@@ -947,6 +1247,7 @@ void desktop_paint_above(canvas_t *c)
     dock_paint(c, now);
     toast_paint(c, now);
     cal_paint(c);
+    cc_paint(c);
     menu_paint(c);
     launcher_paint(c);
     switcher_paint(c);
@@ -1039,11 +1340,8 @@ void desktop_prepare(void)
 
 int desktop_mouse(int x, int y, uint8_t buttons, uint8_t down, uint8_t up, int wheel)
 {
-    (void)buttons;
-    (void)up;
-    (void)wheel;
     if (switcher_mouse(x, y, down) || launcher_mouse(x, y, down) || menu_mouse(x, y, down, up) ||
-        cal_mouse(x, y, down)) {
+        cal_mouse(x, y, down) || cc_mouse(x, y, buttons, down, up)) {
         return 1;
     }
     const rect_t d     = dock_rect();
@@ -1069,7 +1367,17 @@ int desktop_mouse(int x, int y, uint8_t buttons, uint8_t down, uint8_t up, int w
     }
     if (y < TOPBAR_H) {
         gui_set_cursor(CURSOR_ARROW);
-        if ((down & MOUSE_LEFT) && x >= scr_w - 40) {
+        if (wheel != 0 && rect_contains(status_area, x, y) && sound_available()) {
+            /* The wheel over the status: louder or quieter. */
+            sound_set_volume(sound_volume() - wheel * 5);
+            gui_damage_top(rect_make(0, 0, scr_w, TOPBAR_H));
+            if (cc_open) {
+                gui_damage_top(rect_inset(cc_rect(), -30));
+            }
+        } else if ((down & MOUSE_LEFT) && rect_contains(status_area, x, y)) {
+            cal_show(0);
+            cc_show(!cc_open);
+        } else if ((down & MOUSE_LEFT) && x >= scr_w - 40) {
             power_menu();
         } else if ((down & MOUSE_LEFT) && x > scr_w / 2 - 120 && x < scr_w / 2 + 120) {
             cal_show(!cal_open);
@@ -1173,7 +1481,10 @@ uint64_t desktop_tick(uint64_t now)
         cpu_hist[CPU_HISTORY - 1] = (uint8_t)cpu_now;
         cpu_last_ticks           = ticks;
         cpu_last_idle            = idle;
-        gui_damage_top(rect_make(scr_w - 200, 0, 200, TOPBAR_H));
+        gui_damage_top(rect_make(scr_w - 520, 0, 520, TOPBAR_H));
+        if (cc_open) {
+            gui_damage_top(rect_inset(cc_rect(), -30));
+        }
     }
     rtc_time_t t;
     timer_walltime(&t);

@@ -311,6 +311,8 @@ static mu_t *M(const window_t *w)
     return (mu_t *)w->priv;
 }
 
+static window_t *music_win; /* the one window, while it is open: the top bar asks it */
+
 int music_handles(const char *name)
 {
     const size_t n = strlen(name);
@@ -1014,6 +1016,7 @@ static void w_open(window_t *w)
     }
     m->cur      = -1;
     m->lcg      = (uint32_t)timer_now_ns();
+    music_win   = w;
     vfs_mkdir_p(NYSH_HOME "/Music", NULL);
     rescan(m);
 }
@@ -1037,7 +1040,45 @@ static void w_close(window_t *w)
     sound_stream_pause(0);
     kfree(m->t);
     kfree(m);
-    w->priv = NULL;
+    w->priv   = NULL;
+    music_win = music_win == w ? NULL : music_win;
+}
+
+/* For the top bar: the song there is (0 if none), and whether it plays. */
+int music_status(char *title, size_t tcap, char *artist, size_t acap, int *playing, uint32_t *color)
+{
+    const mu_t *m = music_win != NULL ? M(music_win) : NULL;
+    if (m == NULL || m->cur < 0) {
+        return 0;
+    }
+    const track_t *t = &m->t[m->cur];
+    if (title != NULL) {
+        ksnprintf(title, tcap, "%s", t->title);
+    }
+    if (artist != NULL) {
+        ksnprintf(artist, acap, "%s", t->artist[0] != '\0' ? t->artist : "Unknown artist");
+    }
+    if (playing != NULL) {
+        *playing = !m->paused && m->pl != NULL && m->pl->state == P_PLAYING;
+    }
+    if (color != NULL) {
+        *color = hue_of(t->title)[0];
+    }
+    return 1;
+}
+
+/* And its buttons: 0 plays or pauses, 1 skips on, -1 back. */
+void music_command(int what)
+{
+    mu_t *m = music_win != NULL ? M(music_win) : NULL;
+    if (m == NULL) {
+        return;
+    }
+    if (what == 0) {
+        toggle(music_win);
+    } else {
+        play(music_win, next_index(m, what));
+    }
 }
 
 /* A file from Files or `open`: into the library if it is not, and played. */
