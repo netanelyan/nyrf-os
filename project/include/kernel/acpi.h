@@ -67,4 +67,7 @@ int acpi_init(uint64_t rsdp_phys);
  * NULL. For the HPET table the timer step will need. Valid after acpi_init(). */
 const void *acpi_find_table(const char *signature);
 
+/* ACPI S5, soft off. Returns only if it did not work. */
+int acpi_poweroff(void);
+
 #endif /* NYRF_ACPI_H */

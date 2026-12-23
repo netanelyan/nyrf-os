@@ -156,26 +156,20 @@ static int cmd_reboot(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
-    /* Nothing kept on disk is left unsaved. */
-    if (persist_available()) {
-        persist_sync();
-    }
     term_puts(C_YELLOW G_BOLT C_RESET " rebooting\n");
+    term_flush();
+    power_reboot(); /* saves the home directory first */
+    return 1;
+}
 
-    /* The 8042 keyboard controller has a line to the CPU's reset pin - the
-     * PC/AT's way back out of protected mode - and command 0xFE pulses it. */
-    for (int i = 0; i < 100000 && (inb(0x64) & 0x02); i++) {
-        cpu_pause();
-    }
-    outb(0x64, 0xFE);
-
-    /* If that did nothing: a triple fault. With an empty IDT the breakpoint
-     * cannot be delivered, nor the fault that causes, and the CPU resets. */
-    struct {
-        uint16_t limit;
-        uint64_t base;
-    } __attribute__((packed)) no_idt = { 0, 0 };
-    __asm__ __volatile__("lidt %0\n\tint3" : : "m"(no_idt));
+static int cmd_shutdown(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    term_puts(C_GREY "saving, and switching off" C_RESET "\n");
+    term_flush();
+    power_off();
+    term_puts(C_RED "shutdown: the machine did not switch off" C_RESET "\n");
     return 1;
 }
 
@@ -305,5 +299,6 @@ const command_t cmds_system[] = {
     { "cpu",    "",  "what CPUID says, and the measured clock",    "system", cmd_cpu, NULL, 0 },
     { "mem",    "",  "physical memory in use",                     "system", cmd_mem, NULL, 0 },
     { "reboot", "",  "reset the machine",                          "system", cmd_reboot, NULL, 0 },
+    { "shutdown", "", "switch the machine off",                    "system", cmd_shutdown, NULL, 0 },
 };
 const int cmds_system_count = (int)(sizeof(cmds_system) / sizeof(cmds_system[0]));

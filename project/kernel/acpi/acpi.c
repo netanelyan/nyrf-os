@@ -1,6 +1,7 @@
 /* ACPI table discovery and MADT parsing. See include/kernel/acpi.h. */
 
 #include <kernel/acpi.h>
+#include <kernel/cpu.h>
 #include <kernel/vmm.h>
 #include <kernel/serial.h>
 
@@ -292,4 +293,54 @@ int acpi_init(uint64_t rsdp_phys)
                       (uint64_t)acpi_madt.override[i].flags);
     }
     return 0;
+}
+
+/* -- switching off ---------------------------------------------------------- *
+ *
+ * ACPI's S5: the sleep type for "soft off" is in the DSDT, as AML - a name,
+ * _S5_, with a package of values - and is written, with the enable bit, to
+ * the PM1 control registers the FADT names. Finding _S5_ by its bytes is the
+ * usual shortcut for an OS without an AML interpreter, and works on QEMU,
+ * Bochs and most firmware. */
+int acpi_poweroff(void)
+{
+    const uint8_t *fadt = acpi_find_table("FACP");
+    if (fadt == NULL) {
+        return -1;
+    }
+    const sdt_header_t *fh   = (const sdt_header_t *)(const void *)fadt;
+    const uint32_t      pm1a = *(const uint32_t *)(const void *)(fadt + 64);
+    const uint32_t      pm1b = *(const uint32_t *)(const void *)(fadt + 68);
+    uint64_t            dsdt = *(const uint32_t *)(const void *)(fadt + 40);
+    if (fh->length >= 148) {
+        uint64_t x = 0;
+        for (int b = 0; b < 8; b++) {
+            x |= (uint64_t)fadt[140 + b] << (8 * b);
+        }
+        dsdt = x != 0 ? x : dsdt;
+    }
+    uint16_t slp_a = 0, slp_b = 0;
+    if (dsdt != 0) {
+        const sdt_header_t *d = map_table(dsdt);
+        const uint8_t      *p = (const uint8_t *)(const void *)d;
+        for (uint32_t i = sizeof(sdt_header_t); i + 8 < d->length; i++) {
+            if (p[i] == '_' && p[i + 1] == 'S' && p[i + 2] == '5' && p[i + 3] == '_' &&
+                (p[i - 1] == 0x08 || (p[i - 2] == 0x08 && p[i - 1] == 0x5C)) && p[i + 4] == 0x12) {
+                const uint8_t *q = p + i + 5;
+                q += ((*q & 0xC0) >> 6) + 2; /* the package's length, then its count */
+                q += *q == 0x0A;              /* a byte prefix, if there is one */
+                slp_a = (uint16_t)((*q++ & 7) << 10);
+                q += *q == 0x0A;
+                slp_b = (uint16_t)((*q & 7) << 10);
+                break;
+            }
+        }
+    }
+    if (pm1a != 0) {
+        outw((uint16_t)pm1a, (uint16_t)(slp_a | (1u << 13)));
+    }
+    if (pm1b != 0) {
+        outw((uint16_t)pm1b, (uint16_t)(slp_b | (1u << 13)));
+    }
+    return -1; /* still here */
 }

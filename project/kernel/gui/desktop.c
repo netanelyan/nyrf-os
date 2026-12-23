@@ -11,6 +11,7 @@
 
 #include "widgets.h"
 
+#include <kernel/cpu.h>
 #include <kernel/fmt.h>
 #include <kernel/heap.h>
 #include <kernel/pmm.h>
@@ -582,11 +583,32 @@ static void topbar_paint(canvas_t *c)
     text_draw(c, face_regular, 13, cx, base, GFX_RGB(UI_TEXT2), date);
     text_draw_ex(c, face_bold, 13, cx + dw + 8, base, GFX_RGB(UI_TEXT), clock, TEXT_TABULAR, 0);
 
-    /* Right: the processor's load, as a sparkline and a number. */
+    /* Right: the power button; then the processor's load, as a sparkline
+     * and a number. */
+    {
+        static int32_t segs[128][4];
+        path_t         p;
+        const int32_t  cx = FX(scr_w - 22), cy = FX(TOPBAR_H / 2);
+        path_init(&p, segs, 128);
+        /* A ring open at the top, and the stroke through the gap. */
+        for (int k = 0; k < 14; k++) {
+            const int     a0 = 160 + k * 50, a1 = a0 + 50;
+            const int32_t r  = FX(6);
+            path_stroke(&p, cx + (int32_t)((int64_t)r * gfx_sin(a0) / 16384),
+                        cy - (int32_t)((int64_t)r * gfx_cos(a0) / 16384),
+                        cx + (int32_t)((int64_t)r * gfx_sin(a1 > 864 ? 864 : a1) / 16384),
+                        cy - (int32_t)((int64_t)r * gfx_cos(a1 > 864 ? 864 : a1) / 16384), 380);
+            if (a1 >= 864) {
+                break;
+            }
+        }
+        path_stroke(&p, cx, cy - FX(8), cx, cy - FX(1), 380);
+        path_fill(c, &p, GFX_RGB(UI_TEXT2));
+    }
     char pct[8];
     ksnprintf(pct, sizeof(pct), "%d%%", cpu_now);
     const int pw = text_width_n(face_regular, 13, pct, -1, TEXT_TABULAR);
-    int       rx = scr_w - 16 - pw;
+    int       rx = scr_w - 46 - pw;
     text_draw_ex(c, face_regular, 13, rx, base, GFX_RGB(UI_TEXT2), pct, TEXT_TABULAR, 0);
     rx -= 10 + CPU_HISTORY * 2;
     const int gy = (TOPBAR_H - 12) / 2;
@@ -768,6 +790,28 @@ static void desktop_pick(void *ctx, int id)
     }
 }
 
+static void power_pick(void *ctx, int id)
+{
+    (void)ctx;
+    if (id == 1) {
+        gui_open(&app_about);
+    } else if (id == 2) {
+        gui_notify("Restarting", "Saving your home directory first.");
+        power_reboot();
+    } else if (id == 3) {
+        power_off();
+        gui_notify("Shut Down", "The machine did not switch off.");
+    }
+}
+
+static void power_menu(void)
+{
+    static const menu_item_t items[] = {
+        { "About nyrf", 1, 0 }, { NULL, 0, MENU_SEPARATOR }, { "Restart", 2, 0 }, { "Shut Down", 3, MENU_DANGER },
+    };
+    menu_open(scr_w - 8, TOPBAR_H + 2, items, 4, power_pick, NULL);
+}
+
 void desktop_context_menu(int x, int y)
 {
     static const menu_item_t items[] = {
@@ -933,7 +977,9 @@ int desktop_mouse(int x, int y, uint8_t buttons, uint8_t down, uint8_t up, int w
     }
     if (y < TOPBAR_H) {
         gui_set_cursor(CURSOR_ARROW);
-        if ((down & MOUSE_LEFT) && x > scr_w / 2 - 120 && x < scr_w / 2 + 120) {
+        if ((down & MOUSE_LEFT) && x >= scr_w - 40) {
+            power_menu();
+        } else if ((down & MOUSE_LEFT) && x > scr_w / 2 - 120 && x < scr_w / 2 + 120) {
             cal_show(!cal_open);
         } else if ((down & MOUSE_LEFT) && x < 34) {
             launcher_show(1);

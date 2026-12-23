@@ -49,6 +49,16 @@ static inline uint32_t inl(uint16_t port)
     return value;
 }
 
+static inline void outw(uint16_t port, uint16_t value)
+{
+    __asm__ __volatile__("outw %0, %1" : : "a"(value), "Nd"(port));
+}
+
+/* The machine off, or reset, after saving what is kept on disk
+ * (kernel/dev/power.c). */
+int  power_off(void);
+void power_reboot(void);
+
 /* A write to an unused port, which takes roughly a microsecond on the ISA
  * bus. The 8259 PIC needs that much time between initialisation words on
  * old hardware; 0x80 is the POST diagnostic port, safe to scribble on. */
