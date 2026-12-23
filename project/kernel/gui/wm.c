@@ -946,6 +946,28 @@ void wm_key(const input_event_t *ev)
             return;
         }
         if (mods & MOD_SUPER) {
+            /* Super and a letter: the system's own shortcuts. */
+            if (ev->key == '\n') {
+                gui_open(&app_terminal);
+                return;
+            }
+            if (ev->key == 'e' || ev->key == 'E') {
+                gui_open(&app_files);
+                return;
+            }
+            if ((ev->key == 'q' || ev->key == 'Q') && w != NULL) {
+                gui_close(w);
+                return;
+            }
+            if (ev->key == 'd' || ev->key == 'D') {
+                /* Show the desktop: everything down into the dock. */
+                for (window_t *o = win_bottom; o != NULL; o = o->next) {
+                    if ((o->state & WIN_VISIBLE) && !(o->state & WIN_MINIMIZED)) {
+                        wm_minimize(o);
+                    }
+                }
+                return;
+            }
             if (w != NULL && ev->key == KEY_UP) {
                 wm_toggle_maximize(w);
             } else if (w != NULL && ev->key == KEY_DOWN) {

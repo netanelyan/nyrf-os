@@ -624,8 +624,8 @@ static void topbar_paint(canvas_t *c)
 
 /* -- notifications ---------------------------------------------------------------------------------- */
 
-#define TOAST_W 320
-#define TOAST_H 68
+#define TOAST_W 340
+#define TOAST_H 84
 
 static struct {
     char     title[48], body[96];
@@ -668,9 +668,25 @@ static void toast_paint(canvas_t *c, uint64_t now)
     gfx_shadow(c, r, &icon_shadow, 6, 110);
     desktop_glass(c, r, 16, gfx_rgba(0x15161c, 175));
     gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 16, gfx_rgba(0xFFFFFF, 40));
-    icon_draw(c, ICON_ABOUT, r.x + 14, r.y + 16, 36);
-    text_draw_ex(c, face_bold, 13, r.x + 62, r.y + 29, GFX_RGB(UI_TEXT), toast.title, 0, r.w - 76);
-    text_draw_ex(c, face_regular, 12, r.x + 62, r.y + 48, GFX_RGB(UI_TEXT2), toast.body, 0, r.w - 76);
+    icon_draw(c, ICON_ABOUT, r.x + 14, r.y + 18, 36);
+    text_draw_ex(c, face_bold, 13, r.x + 62, r.y + 30, GFX_RGB(UI_TEXT), toast.title, 0, r.w - 76);
+    /* The text on up to two lines, broken at a space. */
+    const int room = r.w - 76;
+    int       cut  = text_fit(face_regular, 12, toast.body, room);
+    if (toast.body[cut] != '\0') {
+        int k = cut;
+        while (k > 0 && toast.body[k] != ' ') {
+            k--;
+        }
+        cut = k > 0 ? k : cut;
+    }
+    char first[96];
+    ksnprintf(first, sizeof(first), "%.*s", cut, toast.body);
+    text_draw(c, face_regular, 12, r.x + 62, r.y + 50, GFX_RGB(UI_TEXT2), first);
+    const char *rest = toast.body + cut + (toast.body[cut] == ' ');
+    if (*rest != '\0') {
+        text_draw_ex(c, face_regular, 12, r.x + 62, r.y + 67, GFX_RGB(UI_TEXT2), rest, 0, room);
+    }
 }
 
 /* -- the calendar, under the clock ---------------------------------------------------------------- */

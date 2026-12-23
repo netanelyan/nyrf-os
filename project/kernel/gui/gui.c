@@ -6,6 +6,7 @@
 #include <kernel/cpu.h>
 #include <kernel/fmt.h>
 #include <kernel/vfs.h>
+#include <kernel/nysh.h>
 #include <kernel/heap.h>
 #include <kernel/sched.h>
 #include <kernel/serial.h>
@@ -540,6 +541,15 @@ void gui_init(const boot_info_t *bi)
         return;
     }
     started = 1;
+
+    /* The first boot: how to get about, once. */
+    vfs_node_t *seen;
+    if (vfs_lookup(NYSH_HOME "/.config/welcomed", NULL, &seen) != VFS_OK) {
+        gui_notify("Welcome to nyrf OS",
+                   "Super or Ctrl+Space finds anything; right-click for more; Super+Enter is a terminal.");
+        vfs_mkdir_p(NYSH_HOME "/.config", NULL);
+        vfs_write_file(NYSH_HOME "/.config/welcomed", NULL, "", 0, 0);
+    }
     serial_printf("[gui]   desktop %ux%u ready in %u ms\n", (unsigned)scr_w, (unsigned)scr_h,
                   (unsigned)((timer_now_ns() - t0) / 1000000));
 }
