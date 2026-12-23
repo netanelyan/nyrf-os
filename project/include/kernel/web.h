@@ -1,0 +1,186 @@
+/* The web engine (kernel/web/): what the browser (kernel/gui/app_web.c)
+ * turns a page into.
+ *
+ *   html.c    bytes to a tree: a tokenizer and the tree-building rules a
+ *             browser applies to real pages (implied ends, void elements,
+ *             raw text in script and style), entities, Latin-1 pages
+ *   css.c     styles: the browser's own defaults, the page's <style> and
+ *             <link rel=stylesheet>, style="" and the old attributes
+ *             (bgcolor, width, align); selectors by tag, class, id,
+ *             descendant and child; @media against the window's width
+ *   layout.c  boxes: blocks, lines of words, lists, tables, images, form
+ *             fields; into a display list of rectangles, text and images,
+ *             sorted top to bottom for drawing and hit-testing
+ *
+ * Everything for a page lives in one arena, freed with it. Laying out only
+ * measures text (it never draws), so a page is built on a task of its own;
+ * the desktop's task only draws the display list. */
+#ifndef NYRF_WEB_H
+#define NYRF_WEB_H
+
+#include <kernel/gfx.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* -- the arena ----------------------------------------------------------------------------- */
+
+typedef struct arena_block arena_block_t;
+typedef struct {
+    arena_block_t *head;
+    size_t         used; /* bytes, for about:memory */
+} arena_t;
+
+void *arena_alloc(arena_t *a, size_t n); /* zeroed */
+char *arena_strndup(arena_t *a, const char *s, size_t n);
+void  arena_free(arena_t *a);
+
+/* -- the tree (html.c) --------------------------------------------------------------------- */
+
+enum {
+    TAG_NONE, TAG_HTML, TAG_HEAD, TAG_BODY, TAG_TITLE, TAG_META, TAG_LINK, TAG_STYLE, TAG_SCRIPT, TAG_NOSCRIPT,
+    TAG_TEMPLATE, TAG_SVG, TAG_IFRAME, TAG_OBJECT, TAG_BASE, TAG_DIV, TAG_P, TAG_SPAN, TAG_A, TAG_B, TAG_STRONG,
+    TAG_I, TAG_EM, TAG_U, TAG_S, TAG_STRIKE, TAG_DEL, TAG_INS, TAG_SMALL, TAG_BIG, TAG_CODE, TAG_KBD, TAG_SAMP,
+    TAG_TT, TAG_VAR, TAG_PRE, TAG_BR, TAG_HR, TAG_H1, TAG_H2, TAG_H3, TAG_H4, TAG_H5, TAG_H6, TAG_UL, TAG_OL,
+    TAG_LI, TAG_DL, TAG_DT, TAG_DD, TAG_IMG, TAG_TABLE, TAG_THEAD, TAG_TBODY, TAG_TFOOT, TAG_TR, TAG_TD, TAG_TH,
+    TAG_CAPTION, TAG_COL, TAG_COLGROUP, TAG_BLOCKQUOTE, TAG_FORM, TAG_INPUT, TAG_BUTTON, TAG_SELECT, TAG_OPTION,
+    TAG_TEXTAREA, TAG_LABEL, TAG_NAV, TAG_HEADER, TAG_FOOTER, TAG_MAIN, TAG_SECTION, TAG_ARTICLE, TAG_ASIDE,
+    TAG_FIGURE, TAG_FIGCAPTION, TAG_CENTER, TAG_FONT, TAG_SUP, TAG_SUB, TAG_ABBR, TAG_CITE, TAG_Q, TAG_MARK,
+    TAG_TIME, TAG_ADDRESS, TAG_DETAILS, TAG_SUMMARY, TAG_PICTURE, TAG_SOURCE, TAG_VIDEO, TAG_AUDIO, TAG_CANVAS,
+    TAG_FIELDSET, TAG_LEGEND, TAG_WBR, TAG_MENU, TAG_DIALOG, TAG_HGROUP, TAG_OPTGROUP, TAG_MAP, TAG_AREA,
+    TAG_EMBED, TAG_COUNT
+};
+
+#define NODE_ELEMENT 1
+#define NODE_TEXT    2
+
+typedef struct attr {
+    const char  *name; /* lower case */
+    const char  *value;
+    struct attr *next;
+} attr_t;
+
+typedef struct style style_t;
+
+typedef struct node {
+    uint8_t      type;
+    uint8_t      tag;
+    const char  *name;   /* the tag's name, lower case: for selectors on tags this does not know */
+    char        *text;   /* a text node's, UTF-8 */
+    attr_t      *attrs;
+    struct node *parent, *first, *last, *next;
+    style_t     *style;
+    /* Form fields: what the page's visitor has typed or chosen. */
+    char        *value;
+    int          checked;
+} node_t;
+
+typedef struct {
+    arena_t *arena;
+    node_t  *root;
+    char     title[160];
+    char     base[1024];  /* <base href>, or the page's own address */
+    int      latin1;
+} doc_t;
+
+/* Parses len bytes of HTML into d (whose arena and base are set). */
+void        html_parse(doc_t *d, const char *html, size_t len);
+const char *node_attr(const node_t *n, const char *name);
+int         tag_of(const char *name, size_t n);
+
+/* -- styles (css.c) ------------------------------------------------------------------------ */
+
+enum { D_INLINE, D_BLOCK, D_NONE, D_LIST_ITEM, D_TABLE, D_ROW, D_CELL, D_INLINE_BLOCK, D_ROW_GROUP, D_CAPTION };
+enum { AL_LEFT, AL_CENTER, AL_RIGHT, AL_JUSTIFY };
+enum { LS_DISC, LS_CIRCLE, LS_SQUARE, LS_DECIMAL, LS_NONE, LS_ALPHA, LS_ROMAN };
+enum { WS_NORMAL, WS_PRE, WS_NOWRAP, WS_PRE_WRAP };
+
+#define LEN_AUTO (-32768)
+
+struct style {
+    uint8_t  display, align, list, white_space;
+    uint8_t  bold, italic, underline, strike, mono, hidden, valign; /* valign: 1 sup, 2 sub */
+    uint8_t  float_side;  /* 0, 1 left, 2 right: drawn in the flow, and only shrunk */
+    int16_t  font_size;   /* px */
+    int16_t  line_height; /* percent of the font size; 0: normal */
+    uint32_t color;       /* 0xRRGGBB */
+    uint32_t bg;          /* 0xAARRGGBB; 0: none */
+    int16_t  margin[4], padding[4], border[4]; /* top, right, bottom, left; margin may be LEN_AUTO */
+    uint32_t border_color[4];
+    int16_t  width, max_width, min_width, height; /* px, LEN_AUTO */
+    int16_t  width_pct, max_width_pct;            /* percent, or -1 */
+    int16_t  text_indent;
+    uint8_t  radius;
+};
+
+typedef struct css css_t;
+
+/* The page's styles: <style> text, <link> stylesheets (fetch is called for
+ * each, to return its text), all of them read into rules. */
+css_t *css_new(arena_t *a, int viewport_w);
+void   css_add(css_t *c, const char *text, size_t len);
+/* Every node's computed style, from the defaults, the rules and its own. */
+void   css_apply(css_t *c, doc_t *d);
+
+uint32_t css_color(const char *s, int *ok);
+
+/* -- layout (layout.c) ---------------------------------------------------------------------- */
+
+enum { IT_RECT, IT_TEXT, IT_IMAGE, IT_FIELD, IT_RULE, IT_BULLET, IT_BORDER };
+
+#define FONT_REGULAR 0
+#define FONT_BOLD    1
+#define FONT_LIGHT   2
+#define FONT_MONO    3
+
+typedef struct {
+    uint8_t     kind;
+    uint8_t     font;
+    uint8_t     underline, strike, italic;
+    int16_t     size;
+    int         x, y, w, h;   /* in the page; text: y is the top of the line box, baseline at y + base */
+    int16_t     base;
+    uint32_t    color;
+    const char *text;
+    int         len;
+    int         link;         /* index into links, or -1 */
+    int         image;        /* index into images, or -1 */
+    node_t     *field;        /* a form field */
+    uint8_t     radius;
+} item_t;
+
+typedef struct {
+    char   href[1024];
+    node_t *node;
+} link_t;
+
+typedef struct {
+    node_t    *node;          /* its <img>: kept across layouts, so pictures stay loaded */
+    char       src[1024];
+    char       alt[128];
+    int        w, h;          /* asked for by the page; 0 if not */
+    surface_t *pixels;        /* once loaded, the decoded picture */
+    int        failed;
+} image_t;
+
+typedef struct {
+    arena_t  arena;
+    doc_t    doc;
+    item_t  *items;
+    int      nitems, cap;
+    link_t  *links;
+    int      nlinks, link_cap;
+    image_t *images;
+    int      nimages, image_cap;
+    int      width, height;   /* laid out for, and the result's height */
+    uint32_t bg;              /* the page's background */
+    node_t  *focus;           /* the field typing goes into */
+} page_t;
+
+/* Lays the document out at width; the items and links replace what was. */
+void layout_page(page_t *p, int width);
+/* The first item with y + h > top, for drawing from. */
+int  layout_first_visible(const page_t *p, int top);
+/* What is at (x, y) in the page: a link (index), or -1; and the field. */
+int  layout_hit(const page_t *p, int x, int y, node_t **field);
+
+#endif /* NYRF_WEB_H */

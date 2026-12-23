@@ -1,0 +1,1896 @@
+/* Styles. See include/kernel/web.h.
+ *
+ * A rule is one selector - a list of them is several rules sharing their
+ * declarations - kept in a bucket by its rightmost part: its id, else its
+ * first class, else its tag, else the universal bucket. An element looks
+ * only in the buckets it could match: its id's, each of its classes', its
+ * tag's, and the universal one; so a page with five thousand rules costs
+ * each element a handful. Selectors match right to left.
+ *
+ * What a selector may hold: tags, *, .class, #id, [attr], [attr=v] (and
+ * ~= ^= $= *=), :first-child, :last-child, :link, :root and :not() of one
+ * of those; combinators ' ', '>', '+', '~'. A rule with anything else - a
+ * :hover, a ::before - never matches: drawing what a page means only on
+ * hover, or content it generates, is worse than leaving it out.
+ *
+ * The cascade: the browser's defaults, then the old presentational
+ * attributes (bgcolor, width, align), then the page's rules by specificity
+ * and order (!important after), then style="". Custom properties inherit,
+ * and var() is replaced before a value is read. */
+
+#include <kernel/fmt.h>
+#include <kernel/heap.h>
+#include <kernel/string.h>
+#include <kernel/web.h>
+
+enum {
+    P_NONE, P_DISPLAY, P_COLOR, P_BACKGROUND, P_BACKGROUND_COLOR, P_FONT, P_FONT_SIZE, P_FONT_WEIGHT, P_FONT_STYLE,
+    P_FONT_FAMILY, P_TEXT_ALIGN, P_TEXT_DECORATION, P_TEXT_DECORATION_LINE, P_MARGIN, P_MARGIN_TOP, P_MARGIN_RIGHT,
+    P_MARGIN_BOTTOM, P_MARGIN_LEFT, P_PADDING, P_PADDING_TOP, P_PADDING_RIGHT, P_PADDING_BOTTOM, P_PADDING_LEFT,
+    P_BORDER, P_BORDER_TOP, P_BORDER_RIGHT, P_BORDER_BOTTOM, P_BORDER_LEFT, P_BORDER_WIDTH, P_BORDER_COLOR,
+    P_BORDER_RADIUS, P_WIDTH, P_MAX_WIDTH, P_MIN_WIDTH, P_HEIGHT, P_LINE_HEIGHT, P_WHITE_SPACE, P_LIST_STYLE,
+    P_LIST_STYLE_TYPE, P_VISIBILITY, P_POSITION, P_LEFT, P_TOP, P_FLOAT, P_VERTICAL_ALIGN, P_TEXT_INDENT, P_CLIP,
+    P_MARGIN_INLINE, P_PADDING_INLINE, P_MARGIN_BLOCK, P_PADDING_BLOCK, P_OPACITY, P_CUSTOM, P_COUNT
+};
+
+static const struct {
+    const char *name;
+    uint8_t     id;
+} props[] = {
+    { "display", P_DISPLAY }, { "color", P_COLOR }, { "background", P_BACKGROUND },
+    { "background-color", P_BACKGROUND_COLOR }, { "font", P_FONT }, { "font-size", P_FONT_SIZE },
+    { "font-weight", P_FONT_WEIGHT }, { "font-style", P_FONT_STYLE }, { "font-family", P_FONT_FAMILY },
+    { "text-align", P_TEXT_ALIGN }, { "text-decoration", P_TEXT_DECORATION },
+    { "text-decoration-line", P_TEXT_DECORATION_LINE }, { "margin", P_MARGIN }, { "margin-top", P_MARGIN_TOP },
+    { "margin-right", P_MARGIN_RIGHT }, { "margin-bottom", P_MARGIN_BOTTOM }, { "margin-left", P_MARGIN_LEFT },
+    { "padding", P_PADDING }, { "padding-top", P_PADDING_TOP }, { "padding-right", P_PADDING_RIGHT },
+    { "padding-bottom", P_PADDING_BOTTOM }, { "padding-left", P_PADDING_LEFT }, { "border", P_BORDER },
+    { "border-top", P_BORDER_TOP }, { "border-right", P_BORDER_RIGHT }, { "border-bottom", P_BORDER_BOTTOM },
+    { "border-left", P_BORDER_LEFT }, { "border-width", P_BORDER_WIDTH }, { "border-color", P_BORDER_COLOR },
+    { "border-radius", P_BORDER_RADIUS }, { "width", P_WIDTH }, { "max-width", P_MAX_WIDTH },
+    { "min-width", P_MIN_WIDTH }, { "height", P_HEIGHT }, { "line-height", P_LINE_HEIGHT },
+    { "white-space", P_WHITE_SPACE }, { "list-style", P_LIST_STYLE }, { "list-style-type", P_LIST_STYLE_TYPE },
+    { "visibility", P_VISIBILITY }, { "position", P_POSITION }, { "left", P_LEFT }, { "top", P_TOP },
+    { "float", P_FLOAT }, { "vertical-align", P_VERTICAL_ALIGN }, { "text-indent", P_TEXT_INDENT },
+    { "clip", P_CLIP }, { "margin-inline", P_MARGIN_INLINE }, { "padding-inline", P_PADDING_INLINE },
+    { "margin-block", P_MARGIN_BLOCK }, { "padding-block", P_PADDING_BLOCK },
+    { "margin-inline-start", P_MARGIN_LEFT }, { "margin-inline-end", P_MARGIN_RIGHT },
+    { "padding-inline-start", P_PADDING_LEFT }, { "padding-inline-end", P_PADDING_RIGHT },
+    { "margin-block-start", P_MARGIN_TOP }, { "margin-block-end", P_MARGIN_BOTTOM },
+    { "padding-block-start", P_PADDING_TOP }, { "padding-block-end", P_PADDING_BOTTOM },
+    { "opacity", P_OPACITY },
+};
+
+typedef struct decl {
+    uint8_t      prop, important;
+    const char  *name; /* a custom property's */
+    const char  *value;
+    struct decl *next;
+} decl_t;
+
+typedef struct {
+    const char *tag, *id;
+    const char *cls[4];
+    int         ncls;
+    struct {
+        const char *name, *value;
+        uint8_t     op;
+    } attr[2];
+    int     nattr;
+    uint8_t first, last, link, root;
+    uint8_t not_kind; /* :not() of one simple selector: 1 tag, 2 class, 3 id, 4 attribute */
+    const char *not_value;
+    uint8_t comb; /* to the part on the left: ' ', '>', '+', '~' */
+} part_t;
+
+typedef struct rule {
+    part_t      *parts;
+    int          nparts;
+    uint32_t     spec, order;
+    decl_t      *decls;
+    struct rule *next;
+} rule_t;
+
+#define BUCKETS 2048
+
+struct css {
+    arena_t *a;
+    int      vw;
+    rule_t  *bucket[BUCKETS];
+    rule_t  *universal;
+    uint32_t order;
+};
+
+/* Custom properties, inherited: each element's on top of its parent's. */
+typedef struct var {
+    const char *name, *value;
+    struct var *next;
+} var_t;
+
+static char lower(char c)
+{
+    return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c;
+}
+
+/* The leading digits of s, as a number: "120px" and "120" are 120. */
+static int strtol_simple(const char *s)
+{
+    int v = 0;
+    for (; *s >= '0' && *s <= '9' && v < 100000; s++) {
+        v = v * 10 + (*s - '0');
+    }
+    return v;
+}
+
+static int space(char c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
+}
+
+static uint32_t hash(char kind, const char *s, size_t n)
+{
+    uint32_t h = 2166136261u ^ (uint8_t)kind;
+    for (size_t i = 0; i < n; i++) {
+        h = (h ^ (uint8_t)s[i]) * 16777619u;
+    }
+    return h % BUCKETS;
+}
+
+css_t *css_new(arena_t *a, int viewport_w)
+{
+    css_t *c = arena_alloc(a, sizeof(css_t));
+    if (c != NULL) {
+        c->a  = a;
+        c->vw = viewport_w;
+    }
+    return c;
+}
+
+/* -- selectors ---------------------------------------------------------------------------------- */
+
+static int ident_char(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+           (uint8_t)c >= 0x80 || c == '\\';
+}
+
+/* An identifier, its escapes undone, into the arena. */
+static const char *ident(css_t *c, const char **pp, const char *e, int fold)
+{
+    char        buf[128];
+    size_t      n = 0;
+    const char *p = *pp;
+    while (p < e && ident_char(*p) && n + 1 < sizeof(buf)) {
+        if (*p == '\\' && p + 1 < e) {
+            p++;
+        }
+        buf[n++] = fold ? lower(*p) : *p;
+        p++;
+    }
+    *pp = p;
+    return n > 0 ? arena_strndup(c->a, buf, n) : NULL;
+}
+
+/* One compound selector, up to a combinator: 0 if it is one this cannot match. */
+static int compound(css_t *c, const char **pp, const char *e, part_t *pt, uint32_t *spec)
+{
+    const char *p = *pp;
+    int         any = 0;
+    while (p < e) {
+        if (*p == '*') {
+            p++, any = 1;
+        } else if (*p == '#') {
+            p++;
+            pt->id = ident(c, &p, e, 0);
+            *spec += 65536, any = 1;
+        } else if (*p == '.') {
+            p++;
+            const char *cl = ident(c, &p, e, 0);
+            if (cl == NULL) {
+                return 0;
+            }
+            if (pt->ncls < 4) {
+                pt->cls[pt->ncls++] = cl;
+            }
+            *spec += 256, any = 1;
+        } else if (*p == '[') {
+            p++;
+            while (p < e && space(*p)) {
+                p++;
+            }
+            const char *name = ident(c, &p, e, 1);
+            uint8_t     op   = 0;
+            const char *val  = NULL;
+            while (p < e && space(*p)) {
+                p++;
+            }
+            if (p < e && *p != ']') {
+                if (*p == '=') {
+                    op = 1, p++;
+                } else if (p + 1 < e && p[1] == '=') {
+                    op = *p == '~' ? 2 : *p == '^' ? 3 : *p == '$' ? 4 : *p == '*' ? 5 : *p == '|' ? 3 : 9;
+                    p += 2;
+                } else {
+                    return 0;
+                }
+                while (p < e && space(*p)) {
+                    p++;
+                }
+                if (p < e && (*p == '"' || *p == '\'')) {
+                    const char q = *p++, *s = p;
+                    while (p < e && *p != q) {
+                        p++;
+                    }
+                    val = arena_strndup(c->a, s, (size_t)(p - s));
+                    p += p < e;
+                } else {
+                    val = ident(c, &p, e, 0);
+                }
+                while (p < e && *p != ']') {
+                    p++; /* flags like " i" */
+                }
+            }
+            p += p < e;
+            if (name == NULL || op == 9) {
+                return 0;
+            }
+            if (pt->nattr < 2) {
+                pt->attr[pt->nattr].name  = name;
+                pt->attr[pt->nattr].value = val;
+                pt->attr[pt->nattr].op    = op;
+                pt->nattr++;
+            }
+            *spec += 256, any = 1;
+        } else if (*p == ':') {
+            p++;
+            if (p < e && *p == ':') {
+                return 0; /* a pseudo-element: generated content is not drawn */
+            }
+            const char *name = ident(c, &p, e, 1);
+            if (name == NULL) {
+                return 0;
+            }
+            if (strcmp(name, "first-child") == 0) {
+                pt->first = 1;
+            } else if (strcmp(name, "last-child") == 0) {
+                pt->last = 1;
+            } else if (strcmp(name, "link") == 0 || strcmp(name, "any-link") == 0) {
+                pt->link = 1;
+            } else if (strcmp(name, "root") == 0) {
+                pt->root = 1;
+            } else if (strcmp(name, "not") == 0 && p < e && *p == '(') {
+                p++;
+                while (p < e && space(*p)) {
+                    p++;
+                }
+                if (p < e && *p == ':') {
+                    /* :not(:focus), :not(:hover)...: nothing here is focused or hovered, so: true. */
+                    int depth_n = 1;
+                    while (p < e && depth_n > 0) {
+                        p++;
+                        depth_n += p < e && *p == '(' ? 1 : p < e && *p == ')' ? -1 : 0;
+                    }
+                    p += p < e;
+                    *spec += 256, any = 1;
+                    continue;
+                }
+                if (p < e && *p == '.') {
+                    p++, pt->not_kind = 2;
+                } else if (p < e && *p == '#') {
+                    p++, pt->not_kind = 3;
+                } else if (p < e && *p == '[') {
+                    p++, pt->not_kind = 4;
+                } else {
+                    pt->not_kind = 1;
+                }
+                pt->not_value = ident(c, &p, e, pt->not_kind == 1 || pt->not_kind == 4);
+                while (p < e && space(*p)) {
+                    p++;
+                }
+                if (pt->not_kind == 4) {
+                    while (p < e && *p != ']') {
+                        p++;
+                    }
+                    p += p < e;
+                }
+                if (p >= e || *p != ')' || pt->not_value == NULL) {
+                    return 0;
+                }
+                p++;
+            } else if (strcmp(name, "where") == 0 || strcmp(name, "is") == 0) {
+                return 0;
+            } else {
+                return 0; /* :hover, :focus, :nth-child... */
+            }
+            *spec += 256, any = 1;
+            if (p < e && *p == '(') {
+                return 0;
+            }
+        } else if (ident_char(*p)) {
+            pt->tag = ident(c, &p, e, 1);
+            *spec += 1, any = 1;
+        } else {
+            break;
+        }
+    }
+    *pp = p;
+    return any;
+}
+
+static void add_rule(css_t *c, const char *sel, size_t n, decl_t *decls)
+{
+    part_t      parts[12];
+    int         np   = 0;
+    uint32_t    spec = 0;
+    const char *p = sel, *e = sel + n;
+    uint8_t     comb = 0;
+    while (p < e) {
+        while (p < e && space(*p)) {
+            p++;
+            comb = comb == 0 && np > 0 ? ' ' : comb;
+        }
+        if (p >= e) {
+            break;
+        }
+        if (*p == '>' || *p == '+' || *p == '~') {
+            comb = (uint8_t)*p++;
+            continue;
+        }
+        if (np == 12) {
+            return;
+        }
+        memset(&parts[np], 0, sizeof(part_t));
+        parts[np].comb = np > 0 ? (comb != 0 ? comb : ' ') : 0;
+        if (!compound(c, &p, e, &parts[np], &spec)) {
+            return;
+        }
+        np++;
+        comb = 0;
+    }
+    if (np == 0) {
+        return;
+    }
+    rule_t *r = arena_alloc(c->a, sizeof(rule_t));
+    part_t *ps = arena_alloc(c->a, sizeof(part_t) * (size_t)np);
+    if (r == NULL || ps == NULL) {
+        return;
+    }
+    memcpy(ps, parts, sizeof(part_t) * (size_t)np);
+    r->parts  = ps;
+    r->nparts = np;
+    r->spec   = spec;
+    r->order  = c->order++;
+    r->decls  = decls;
+    const part_t *k = &ps[np - 1];
+    rule_t      **slot;
+    if (k->id != NULL) {
+        slot = &c->bucket[hash('#', k->id, strlen(k->id))];
+    } else if (k->ncls > 0) {
+        slot = &c->bucket[hash('.', k->cls[0], strlen(k->cls[0]))];
+    } else if (k->tag != NULL) {
+        slot = &c->bucket[hash('t', k->tag, strlen(k->tag))];
+    } else {
+        slot = &c->universal;
+    }
+    r->next = *slot;
+    *slot   = r;
+}
+
+/* -- declarations ----------------------------------------------------------------------------------- */
+
+static int prop_of(const char *s, size_t n)
+{
+    for (unsigned i = 0; i < sizeof(props) / sizeof(props[0]); i++) {
+        if (strlen(props[i].name) == n && strncmp(props[i].name, s, n) == 0) {
+            return props[i].id;
+        }
+    }
+    return P_NONE;
+}
+
+static decl_t *parse_decls(css_t *c, const char *s, size_t n)
+{
+    decl_t     *head = NULL, **tail = &head;
+    const char *p = s, *e = s + n;
+    while (p < e) {
+        while (p < e && (space(*p) || *p == ';')) {
+            p++;
+        }
+        const char *name = p;
+        while (p < e && *p != ':' && *p != ';') {
+            p++;
+        }
+        if (p >= e || *p != ':') {
+            continue;
+        }
+        const char *ne = p;
+        while (ne > name && space(ne[-1])) {
+            ne--;
+        }
+        p++;
+        while (p < e && space(*p)) {
+            p++;
+        }
+        const char *v     = p;
+        int         depth = 0;
+        while (p < e && (depth > 0 || *p != ';')) {
+            if (*p == '(') {
+                depth++;
+            } else if (*p == ')') {
+                depth--;
+            } else if (*p == '"' || *p == '\'') {
+                const char q = *p++;
+                while (p < e && *p != q) {
+                    p++;
+                }
+            }
+            p += p < e;
+        }
+        const char *ve        = p;
+        int         important = 0;
+        while (ve > v && space(ve[-1])) {
+            ve--;
+        }
+        if (ve - v >= 10 && strncmp(ve - 10, "!important", 10) == 0) {
+            important = 1;
+            ve -= 10;
+            while (ve > v && space(ve[-1])) {
+                ve--;
+            }
+        }
+        const size_t nl = (size_t)(ne - name);
+        int          id = nl > 2 && name[0] == '-' && name[1] == '-' ? P_CUSTOM : prop_of(name, nl);
+        if (id == P_NONE) {
+            continue;
+        }
+        decl_t *d = arena_alloc(c->a, sizeof(decl_t));
+        if (d == NULL) {
+            break;
+        }
+        d->prop      = (uint8_t)id;
+        d->important = (uint8_t)important;
+        d->name      = id == P_CUSTOM ? arena_strndup(c->a, name, nl) : NULL;
+        d->value     = arena_strndup(c->a, v, (size_t)(ve - v));
+        *tail        = d;
+        tail         = &d->next;
+    }
+    return head;
+}
+
+/* -- @media ------------------------------------------------------------------------------------------ */
+
+static int media_matches(css_t *c, const char *q, size_t n)
+{
+    /* A comma is "or"; within one, everything must hold. */
+    const char *p = q, *e = q + n;
+    while (p < e) {
+        const char *end = p;
+        int         paren = 0;
+        while (end < e && (paren > 0 || *end != ',')) {
+            paren += *end == '(' ? 1 : *end == ')' ? -1 : 0;
+            end++;
+        }
+        int ok = 1, neg = 0;
+        for (const char *t = p; t < end && ok;) {
+            while (t < end && space(*t)) {
+                t++;
+            }
+            if (t >= end) {
+                break;
+            }
+            if (*t == '(') {
+                const char *close = t;
+                while (close < end && *close != ')') {
+                    close++;
+                }
+                char f[64];
+                size_t k = 0;
+                for (const char *x = t + 1; x < close && k + 1 < sizeof(f); x++) {
+                    if (!space(*x)) {
+                        f[k++] = lower(*x);
+                    }
+                }
+                f[k] = '\0';
+                int v = 0;
+                for (const char *d = strchr(f, ':'); d != NULL && *++d >= '0' && *d <= '9';) {
+                    v = v * 10 + (*d - '0');
+                }
+                if (strstr(f, "em") != NULL && strstr(f, "px") == NULL) {
+                    v *= 16;
+                }
+                if (strncmp(f, "min-width:", 10) == 0) {
+                    ok = c->vw >= v;
+                } else if (strncmp(f, "max-width:", 10) == 0) {
+                    ok = c->vw <= v;
+                } else if (strncmp(f, "prefers-color-scheme:", 21) == 0) {
+                    ok = strstr(f, "light") != NULL;
+                } else if (strncmp(f, "orientation:", 12) == 0) {
+                    ok = strstr(f, "landscape") != NULL;
+                } else if (strncmp(f, "hover:", 6) == 0 || strncmp(f, "pointer:", 8) == 0) {
+                    ok = strstr(f, "none") == NULL && strstr(f, "coarse") == NULL;
+                } else {
+                    ok = 0; /* prefers-reduced-motion, resolution, and what else: no */
+                }
+                t = close + (close < end);
+                continue;
+            }
+            const char *w = t;
+            while (t < end && !space(*t) && *t != '(') {
+                t++;
+            }
+            const size_t wl = (size_t)(t - w);
+            if (wl == 3 && strncmp(w, "not", 3) == 0) {
+                neg = 1;
+            } else if ((wl == 6 && strncmp(w, "screen", 6) == 0) || (wl == 3 && strncmp(w, "all", 3) == 0) ||
+                       (wl == 3 && strncmp(w, "and", 3) == 0) || (wl == 4 && strncmp(w, "only", 4) == 0)) {
+                /* fine */
+            } else {
+                ok = 0; /* print, speech */
+            }
+        }
+        if (ok != neg) {
+            return 1;
+        }
+        p = end + (end < e);
+    }
+    return 0;
+}
+
+/* -- sheets ---------------------------------------------------------------------------------------------- */
+
+static void sheet(css_t *c, const char *s, size_t n, int depth)
+{
+    const char *p = s, *e = s + n;
+    while (p < e) {
+        while (p < e && (space(*p) || *p == ';' || *p == '}')) {
+            p++;
+        }
+        if (p + 1 < e && p[0] == '/' && p[1] == '*') {
+            const char *q = p + 2;
+            while (q + 1 < e && !(q[0] == '*' && q[1] == '/')) {
+                q++;
+            }
+            p = q + 2 <= e ? q + 2 : e;
+            continue;
+        }
+        if (p >= e) {
+            break;
+        }
+        /* The prelude: up to the block, or a ';' for an at-rule without one. */
+        const char *pre = p;
+        while (p < e && *p != '{' && !(pre[0] == '@' && *p == ';')) {
+            if (*p == '/' && p + 1 < e && p[1] == '*') {
+                break;
+            }
+            p++;
+        }
+        if (p >= e || *p == ';' || *p != '{') {
+            p += p < e && *p == ';';
+            continue;
+        }
+        const char *pe = p;
+        const char *body = ++p;
+        int         depth_b = 1;
+        while (p < e && depth_b > 0) {
+            if (*p == '{') {
+                depth_b++;
+            } else if (*p == '}') {
+                depth_b--;
+            } else if (*p == '"' || *p == '\'') {
+                const char q = *p++;
+                while (p < e && *p != q) {
+                    p++;
+                }
+            } else if (*p == '/' && p + 1 < e && p[1] == '*') {
+                p += 2;
+                while (p + 1 < e && !(p[0] == '*' && p[1] == '/')) {
+                    p++;
+                }
+                p++;
+            }
+            p += p < e;
+        }
+        const char  *be = p - (depth_b == 0 ? 1 : 0);
+        const size_t bl = (size_t)(be - body);
+        if (pre[0] == '@') {
+            if (strncmp(pre, "@media", 6) == 0 && depth < 4) {
+                if (media_matches(c, pre + 6, (size_t)(pe - pre - 6))) {
+                    sheet(c, body, bl, depth + 1);
+                }
+            } else if ((strncmp(pre, "@supports", 9) == 0 || strncmp(pre, "@layer", 6) == 0 ||
+                        strncmp(pre, "@container", 10) == 0) && depth < 4) {
+                sheet(c, body, bl, depth + 1);
+            }
+            continue; /* @font-face, @keyframes, @page: nothing here */
+        }
+        decl_t *decls = parse_decls(c, body, bl);
+        if (decls == NULL) {
+            continue;
+        }
+        /* The selector list, each its own rule. */
+        for (const char *s0 = pre; s0 < pe;) {
+            const char *s1    = s0;
+            int         paren = 0;
+            while (s1 < pe && (paren > 0 || *s1 != ',')) {
+                paren += *s1 == '(' ? 1 : *s1 == ')' ? -1 : 0;
+                s1++;
+            }
+            add_rule(c, s0, (size_t)(s1 - s0), decls);
+            s0 = s1 + 1;
+        }
+    }
+}
+
+void css_add(css_t *c, const char *text, size_t len)
+{
+    if (c != NULL) {
+        sheet(c, text, len, 0);
+    }
+}
+
+/* -- matching ---------------------------------------------------------------------------------------------- */
+
+static int has_class(const node_t *n, const char *cls)
+{
+    const char *v = node_attr(n, "class");
+    if (v == NULL) {
+        return 0;
+    }
+    const size_t cl = strlen(cls);
+    for (const char *p = v; *p != '\0';) {
+        while (*p != '\0' && space(*p)) {
+            p++;
+        }
+        const char *w = p;
+        while (*p != '\0' && !space(*p)) {
+            p++;
+        }
+        if ((size_t)(p - w) == cl && strncmp(w, cls, cl) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static const node_t *prev_element(const node_t *n)
+{
+    const node_t *prev = NULL;
+    if (n->parent == NULL) {
+        return NULL;
+    }
+    for (const node_t *s = n->parent->first; s != NULL && s != n; s = s->next) {
+        if (s->type == NODE_ELEMENT) {
+            prev = s;
+        }
+    }
+    return prev;
+}
+
+static int attr_ok(const node_t *n, const char *name, const char *want, uint8_t op)
+{
+    const char *v = node_attr(n, name);
+    if (v == NULL) {
+        return 0;
+    }
+    if (op == 0 || want == NULL) {
+        return 1;
+    }
+    const size_t vl = strlen(v), wl = strlen(want);
+    switch (op) {
+    case 1: return strcmp(v, want) == 0;
+    case 2: {
+        for (const char *p = v; *p != '\0';) {
+            while (*p == ' ') {
+                p++;
+            }
+            const char *w = p;
+            while (*p != '\0' && *p != ' ') {
+                p++;
+            }
+            if ((size_t)(p - w) == wl && strncmp(w, want, wl) == 0) {
+                return 1;
+            }
+        }
+        return 0;
+    }
+    case 3: return vl >= wl && strncmp(v, want, wl) == 0;
+    case 4: return vl >= wl && strcmp(v + vl - wl, want) == 0;
+    case 5: return strstr(v, want) != NULL;
+    default: return 0;
+    }
+}
+
+static int match_part(const part_t *pt, const node_t *n)
+{
+    if (n->type != NODE_ELEMENT) {
+        return 0;
+    }
+    if (pt->tag != NULL && strcmp(pt->tag, n->name) != 0) {
+        return 0;
+    }
+    if (pt->id != NULL) {
+        const char *id = node_attr(n, "id");
+        if (id == NULL || strcmp(id, pt->id) != 0) {
+            return 0;
+        }
+    }
+    for (int i = 0; i < pt->ncls; i++) {
+        if (!has_class(n, pt->cls[i])) {
+            return 0;
+        }
+    }
+    for (int i = 0; i < pt->nattr; i++) {
+        if (!attr_ok(n, pt->attr[i].name, pt->attr[i].value, pt->attr[i].op)) {
+            return 0;
+        }
+    }
+    if (pt->first && prev_element(n) != NULL) {
+        return 0;
+    }
+    if (pt->last) {
+        for (const node_t *s = n->next; s != NULL; s = s->next) {
+            if (s->type == NODE_ELEMENT) {
+                return 0;
+            }
+        }
+    }
+    if (pt->link && !(n->tag == TAG_A && node_attr(n, "href") != NULL)) {
+        return 0;
+    }
+    if (pt->root && n->parent != NULL) {
+        return 0;
+    }
+    if (pt->not_kind != 0) {
+        const char *v = pt->not_value;
+        const int   hit = pt->not_kind == 1   ? strcmp(n->name, v) == 0
+                          : pt->not_kind == 2 ? has_class(n, v)
+                          : pt->not_kind == 3 ? (node_attr(n, "id") != NULL && strcmp(node_attr(n, "id"), v) == 0)
+                                              : node_attr(n, v) != NULL;
+        if (hit) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int matches(const part_t *p, int i, const node_t *n, int budget)
+{
+    if (!match_part(&p[i], n)) {
+        return 0;
+    }
+    if (i == 0) {
+        return 1;
+    }
+    if (budget <= 0) {
+        return 0;
+    }
+    switch (p[i].comb) {
+    case '>': return n->parent != NULL && matches(p, i - 1, n->parent, budget - 1);
+    case '+': {
+        const node_t *prev = prev_element(n);
+        return prev != NULL && matches(p, i - 1, prev, budget - 1);
+    }
+    case '~':
+        for (const node_t *s = n->parent != NULL ? n->parent->first : NULL; s != NULL && s != n; s = s->next) {
+            if (s->type == NODE_ELEMENT && matches(p, i - 1, s, budget - 1)) {
+                return 1;
+            }
+        }
+        return 0;
+    default:
+        for (const node_t *a = n->parent; a != NULL; a = a->parent) {
+            if (matches(p, i - 1, a, budget - 1)) {
+                return 1;
+            }
+        }
+        return 0;
+    }
+}
+
+/* -- values ---------------------------------------------------------------------------------------------------- */
+
+static const struct {
+    const char *name;
+    uint32_t    rgb;
+} named[] = {
+    { "black", 0x000000 }, { "white", 0xFFFFFF }, { "red", 0xFF0000 }, { "green", 0x008000 }, { "blue", 0x0000FF },
+    { "yellow", 0xFFFF00 }, { "orange", 0xFFA500 }, { "purple", 0x800080 }, { "gray", 0x808080 },
+    { "grey", 0x808080 }, { "silver", 0xC0C0C0 }, { "maroon", 0x800000 }, { "navy", 0x000080 },
+    { "teal", 0x008080 }, { "olive", 0x808000 }, { "lime", 0x00FF00 }, { "aqua", 0x00FFFF }, { "cyan", 0x00FFFF },
+    { "fuchsia", 0xFF00FF }, { "magenta", 0xFF00FF }, { "darkgray", 0xA9A9A9 }, { "darkgrey", 0xA9A9A9 },
+    { "lightgray", 0xD3D3D3 }, { "lightgrey", 0xD3D3D3 }, { "dimgray", 0x696969 }, { "whitesmoke", 0xF5F5F5 },
+    { "gainsboro", 0xDCDCDC }, { "darkblue", 0x00008B }, { "darkred", 0x8B0000 }, { "darkgreen", 0x006400 },
+    { "royalblue", 0x4169E1 }, { "steelblue", 0x4682B4 }, { "skyblue", 0x87CEEB }, { "lightblue", 0xADD8E6 },
+    { "brown", 0xA52A2A }, { "pink", 0xFFC0CB }, { "gold", 0xFFD700 }, { "beige", 0xF5F5DC }, { "ivory", 0xFFFFF0 },
+    { "crimson", 0xDC143C }, { "tomato", 0xFF6347 }, { "coral", 0xFF7F50 }, { "salmon", 0xFA8072 },
+    { "khaki", 0xF0E68C }, { "indigo", 0x4B0082 }, { "violet", 0xEE82EE }, { "tan", 0xD2B48C },
+    { "lightyellow", 0xFFFFE0 }, { "linen", 0xFAF0E6 }, { "aliceblue", 0xF0F8FF }, { "ghostwhite", 0xF8F8FF },
+    { "slategray", 0x708090 }, { "darkslategray", 0x2F4F4F }, { "midnightblue", 0x191970 },
+    { "dodgerblue", 0x1E90FF }, { "seagreen", 0x2E8B57 }, { "forestgreen", 0x228B22 }, { "firebrick", 0xB22222 },
+    { "chocolate", 0xD2691E }, { "goldenrod", 0xDAA520 }, { "orangered", 0xFF4500 }, { "lavender", 0xE6E6FA },
+    { "honeydew", 0xF0FFF0 }, { "mintcream", 0xF5FFFA }, { "snow", 0xFFFAFA }, { "seashell", 0xFFF5EE },
+    { "lightgreen", 0x90EE90 }, { "darkorange", 0xFF8C00 }, { "darkviolet", 0x9400D3 }, { "cornflowerblue", 0x6495ED },
+};
+
+static int num(const char **pp, const char *e, int *out, int *frac100)
+{
+    const char *p = *pp;
+    int         neg = 0, v = 0, f = 0, fd = 0, any = 0;
+    if (p < e && (*p == '-' || *p == '+')) {
+        neg = *p++ == '-';
+    }
+    while (p < e && *p >= '0' && *p <= '9') {
+        v = v * 10 + (*p++ - '0');
+        any = 1;
+        if (v > 100000) {
+            v = 100000;
+        }
+    }
+    if (p < e && *p == '.') {
+        p++;
+        while (p < e && *p >= '0' && *p <= '9') {
+            if (fd < 2) {
+                f = f * 10 + (*p - '0');
+                fd++;
+            }
+            p++;
+            any = 1;
+        }
+    }
+    while (fd < 2) {
+        f *= 10, fd++;
+    }
+    if (!any) {
+        return 0;
+    }
+    *out     = neg ? -v : v;
+    *frac100 = neg ? -f : f;
+    *pp      = p;
+    return 1;
+}
+
+static int hexv(char c)
+{
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+/* A colour as 0xAARRGGBB (alpha 255 when it gives none); ok 0 if it is not one. */
+uint32_t css_color(const char *s, int *ok)
+{
+    *ok = 0;
+    while (space(*s)) {
+        s++;
+    }
+    size_t n = strlen(s);
+    while (n > 0 && space(s[n - 1])) {
+        n--;
+    }
+    if (n == 0) {
+        return 0;
+    }
+    if (s[0] == '#') {
+        int d[8], k = 0;
+        for (size_t i = 1; i < n && k < 8; i++) {
+            if ((d[k] = hexv(s[i])) < 0) {
+                return 0;
+            }
+            k++;
+        }
+        *ok = 1;
+        if (k == 3 || k == 4) {
+            const uint32_t a = k == 4 ? (uint32_t)d[3] * 17 : 255;
+            return a << 24 | (uint32_t)d[0] * 17 << 16 | (uint32_t)d[1] * 17 << 8 | (uint32_t)d[2] * 17;
+        }
+        if (k == 6 || k == 8) {
+            const uint32_t a = k == 8 ? (uint32_t)(d[6] * 16 + d[7]) : 255;
+            return a << 24 | (uint32_t)(d[0] * 16 + d[1]) << 16 | (uint32_t)(d[2] * 16 + d[3]) << 8 | (uint32_t)(d[4] * 16 + d[5]);
+        }
+        *ok = 0;
+        return 0;
+    }
+    if (n >= 3 && (strncmp(s, "rgb", 3) == 0 || strncmp(s, "hsl", 3) == 0)) {
+        const int   hsl = s[0] == 'h';
+        const char *p = strchr(s, '('), *e = s + n;
+        if (p == NULL) {
+            return 0;
+        }
+        p++;
+        int v[4] = { 0, 0, 0, 255 }, k = 0;
+        while (p < e && k < 4) {
+            while (p < e && (space(*p) || *p == ',' || *p == '/')) {
+                p++;
+            }
+            int iv, fv;
+            if (!num(&p, e, &iv, &fv)) {
+                break;
+            }
+            if (p < e && *p == '%') {
+                p++;
+                v[k] = k == 3 ? (iv * 255 + 50) / 100 : hsl ? iv : (iv * 255 + 50) / 100;
+            } else if (k == 3) {
+                v[k] = (iv * 100 + fv) * 255 / 100;
+            } else {
+                v[k] = iv;
+                while (p < e && ((*p >= 'a' && *p <= 'z'))) {
+                    p++; /* deg */
+                }
+            }
+            k++;
+        }
+        if (k < 3) {
+            return 0;
+        }
+        for (int i = 0; i < 4; i++) {
+            v[i] = v[i] < 0 ? 0 : v[i];
+        }
+        if (hsl) { /* hue in degrees, saturation and lightness in percent */
+            const int h = ((v[0] % 360) + 360) % 360, sat = v[1] > 100 ? 100 : v[1], l = v[2] > 100 ? 100 : v[2];
+            const int c = (100 - (2 * l - 100 < 0 ? 100 - 2 * l : 2 * l - 100)) * sat; /* x10000 */
+            const int hp = h % 120 - 60;
+            const int x  = c * (60 - (hp < 0 ? -hp : hp)) / 60;
+            int       r = 0, g = 0, b = 0;
+            if (h < 60) r = c, g = x;
+            else if (h < 120) r = x, g = c;
+            else if (h < 180) g = c, b = x;
+            else if (h < 240) g = x, b = c;
+            else if (h < 300) r = x, b = c;
+            else r = c, b = x;
+            const int m = l * 100 - c / 2;
+            v[0] = (r + m) * 255 / 10000, v[1] = (g + m) * 255 / 10000, v[2] = (b + m) * 255 / 10000;
+        }
+        for (int i = 0; i < 4; i++) {
+            v[i] = v[i] > 255 ? 255 : v[i] < 0 ? 0 : v[i];
+        }
+        *ok = 1;
+        return (uint32_t)v[3] << 24 | (uint32_t)v[0] << 16 | (uint32_t)v[1] << 8 | (uint32_t)v[2];
+    }
+    if (n > 11 && strncmp(s, "light-dark(", 11) == 0) {
+        char        first[64];
+        const char *p = s + 11;
+        size_t      k = 0;
+        int         paren = 0;
+        while (*p != '\0' && (paren > 0 || *p != ',') && k + 1 < sizeof(first)) {
+            paren += *p == '(' ? 1 : *p == ')' ? -1 : 0;
+            first[k++] = *p++;
+        }
+        first[k] = '\0';
+        return css_color(first, ok); /* this browser is light */
+    }
+    if (n == 11 && strncmp(s, "transparent", 11) == 0) {
+        *ok = 1;
+        return 0;
+    }
+    for (unsigned i = 0; i < sizeof(named) / sizeof(named[0]); i++) {
+        const size_t l = strlen(named[i].name);
+        if (l == n) {
+            size_t j = 0;
+            while (j < n && lower(s[j]) == named[i].name[j]) {
+                j++;
+            }
+            if (j == n) {
+                *ok = 1;
+                return 0xFF000000u | named[i].rgb;
+            }
+        }
+    }
+    return 0;
+}
+
+/* A length in px: em of em_base, rem of 16, % of pct_base (or -1: not a
+ * percentage, flagged in *pct). ok 0 if it is none. */
+static int length(const char **pp, const char *e, int em_base, int pct_base, int vw, int *pct, int *ok)
+{
+    int iv, fv;
+    *ok = 0;
+    if (pct != NULL) {
+        *pct = -1;
+    }
+    while (*pp < e && space(**pp)) {
+        (*pp)++;
+    }
+    if (e - *pp >= 4 && strncmp(*pp, "auto", 4) == 0) {
+        *pp += 4;
+        *ok = 2;
+        return LEN_AUTO;
+    }
+    if (!num(pp, e, &iv, &fv)) {
+        return 0;
+    }
+    const int   x100 = iv * 100 + fv;
+    const char *u    = *pp;
+    while (*pp < e && ((**pp >= 'a' && **pp <= 'z') || **pp == '%')) {
+        (*pp)++;
+    }
+    const size_t ul = (size_t)(*pp - u);
+    *ok             = 1;
+    if (ul == 0 || (ul == 2 && strncmp(u, "px", 2) == 0)) {
+        return x100 / 100;
+    }
+    if (ul == 2 && strncmp(u, "em", 2) == 0) {
+        return x100 * em_base / 100;
+    }
+    if (ul == 3 && strncmp(u, "rem", 3) == 0) {
+        return x100 * 16 / 100;
+    }
+    if (ul == 2 && strncmp(u, "pt", 2) == 0) {
+        return x100 * 4 / 300;
+    }
+    if (ul == 2 && strncmp(u, "ex", 2) == 0) {
+        return x100 * em_base / 200;
+    }
+    if (ul == 2 && strncmp(u, "ch", 2) == 0) {
+        return x100 * em_base / 200;
+    }
+    if (ul == 2 && strncmp(u, "vw", 2) == 0) {
+        return x100 * vw / 10000;
+    }
+    if (ul == 2 && strncmp(u, "vh", 2) == 0) {
+        return x100 * 800 / 10000;
+    }
+    if (ul == 1 && u[0] == '%') {
+        if (pct != NULL) {
+            *pct = x100 / 100;
+        }
+        return pct_base >= 0 ? x100 * pct_base / 10000 : 0;
+    }
+    *ok = 0;
+    return 0;
+}
+
+/* -- the cascade --------------------------------------------------------------------------------------------------- */
+
+typedef struct {
+    int pos_abs, hidden_off;
+    int w1, h1; /* 1px boxes: visually hidden */
+} extra_t;
+
+static const char *substitute(css_t *c, const char *v, const var_t *vars, int depth);
+
+static int16_t clamp16(int v)
+{
+    if (v == LEN_AUTO) {
+        return LEN_AUTO; /* "auto" is a value of its own, not a very negative length */
+    }
+    return (int16_t)(v > 30000 ? 30000 : v < -30000 ? -30000 : v);
+}
+
+static void set_box(int16_t *box, const char *v, int em, int vw, int allow_auto)
+{
+    int         vals[4], n = 0, ok, pct;
+    const char *p = v, *e = v + strlen(v);
+    while (n < 4) {
+        const int x = length(&p, e, em, -1, vw, &pct, &ok);
+        if (!ok) {
+            break;
+        }
+        vals[n++] = ok == 2 ? (allow_auto ? LEN_AUTO : 0) : (pct >= 0 ? 0 : x);
+    }
+    if (n == 0) {
+        return;
+    }
+    const int t = vals[0], r = n > 1 ? vals[1] : t, b = n > 2 ? vals[2] : t, l = n > 3 ? vals[3] : r;
+    box[0] = clamp16(t), box[1] = clamp16(r), box[2] = clamp16(b), box[3] = clamp16(l);
+}
+
+static void set_border(style_t *s, int side, const char *v, int em)
+{
+    const char *p = v, *e = v + strlen(v);
+    int         width = -1, got_color = 0, none = 0;
+    uint32_t    color = 0;
+    while (p < e) {
+        while (p < e && space(*p)) {
+            p++;
+        }
+        const char *w = p;
+        int         paren = 0;
+        while (p < e && (paren > 0 || !space(*p))) {
+            paren += *p == '(' ? 1 : *p == ')' ? -1 : 0;
+            p++;
+        }
+        char tok[64];
+        const size_t tl = (size_t)(p - w) < sizeof(tok) - 1 ? (size_t)(p - w) : sizeof(tok) - 1;
+        memcpy(tok, w, tl);
+        tok[tl] = '\0';
+        if (tl == 0) {
+            continue;
+        }
+        int ok;
+        const char *q = tok;
+        const int   l = length(&q, tok + tl, em, -1, 0, NULL, &ok);
+        if (ok == 1 && *q == '\0') {
+            width = l;
+        } else if (strcmp(tok, "thin") == 0) {
+            width = 1;
+        } else if (strcmp(tok, "medium") == 0) {
+            width = 3;
+        } else if (strcmp(tok, "thick") == 0) {
+            width = 5;
+        } else if (strcmp(tok, "none") == 0 || strcmp(tok, "hidden") == 0) {
+            none = 1;
+        } else {
+            const uint32_t col = css_color(tok, &ok);
+            if (ok) {
+                color = col, got_color = 1;
+            }
+        }
+    }
+    for (int i = 0; i < 4; i++) {
+        if (side >= 0 && side != i) {
+            continue;
+        }
+        if (none) {
+            s->border[i] = 0;
+            continue;
+        }
+        s->border[i]       = (int16_t)(width >= 0 ? width : 3);
+        s->border_color[i] = got_color ? color : 0xFF000000u | s->color;
+    }
+}
+
+static int has_word(const char *v, const char *w)
+{
+    return strstr(v, w) != NULL;
+}
+
+static void font_size_of(style_t *s, const style_t *parent, const char *v)
+{
+    static const struct {
+        const char *k;
+        int         px;
+    } kw[] = { { "xx-small", 9 }, { "x-small", 10 }, { "small", 13 }, { "medium", 16 }, { "large", 18 },
+               { "x-large", 24 }, { "xx-large", 32 }, { "xxx-large", 48 } };
+    for (unsigned i = 0; i < sizeof(kw) / sizeof(kw[0]); i++) {
+        if (strcmp(v, kw[i].k) == 0) {
+            s->font_size = (int16_t)kw[i].px;
+            return;
+        }
+    }
+    if (strcmp(v, "smaller") == 0) {
+        s->font_size = (int16_t)(parent->font_size * 5 / 6);
+        return;
+    }
+    if (strcmp(v, "larger") == 0) {
+        s->font_size = (int16_t)(parent->font_size * 6 / 5);
+        return;
+    }
+    int         ok, pct;
+    const char *p = v;
+    if (strncmp(v, "clamp(", 6) == 0 || strncmp(v, "max(", 4) == 0 || strncmp(v, "min(", 4) == 0 ||
+        strncmp(v, "calc(", 5) == 0) {
+        p = strchr(v, '(') + 1; /* the first term is the usual answer */
+    }
+    const int px = length(&p, v + strlen(v), parent->font_size, parent->font_size, 1000, &pct, &ok);
+    if (ok == 1 && px > 0) {
+        s->font_size = (int16_t)(px < 6 ? 6 : px > 120 ? 120 : px);
+    }
+}
+
+static void apply(css_t *c, style_t *s, const style_t *parent, int prop, const char *v, extra_t *x)
+{
+    int         ok, pct;
+    const char *e  = v + strlen(v);
+    const int   em = s->font_size;
+    if (strcmp(v, "inherit") == 0) {
+        return; /* inherited ones are inherited already; the rest stay */
+    }
+    switch (prop) {
+    case P_DISPLAY:
+        if (strncmp(v, "none", 4) == 0) {
+            s->display = D_NONE;
+        } else if (strncmp(v, "inline-block", 12) == 0 || strncmp(v, "inline-flex", 11) == 0 ||
+                   strncmp(v, "inline-grid", 11) == 0 || strncmp(v, "inline-table", 12) == 0) {
+            s->display = D_INLINE_BLOCK;
+        } else if (strncmp(v, "inline", 6) == 0 || strncmp(v, "contents", 8) == 0) {
+            s->display = D_INLINE;
+        } else if (strncmp(v, "list-item", 9) == 0) {
+            s->display = D_LIST_ITEM;
+        } else if (strncmp(v, "table-row-group", 15) == 0 || strncmp(v, "table-header-group", 18) == 0 ||
+                   strncmp(v, "table-footer-group", 18) == 0) {
+            s->display = D_ROW_GROUP;
+        } else if (strncmp(v, "table-row", 9) == 0) {
+            s->display = D_ROW;
+        } else if (strncmp(v, "table-cell", 10) == 0) {
+            s->display = D_CELL;
+        } else if (strncmp(v, "table-caption", 13) == 0) {
+            s->display = D_CAPTION;
+        } else if (strncmp(v, "table", 5) == 0) {
+            s->display = D_TABLE;
+        } else {
+            s->display = D_BLOCK; /* block, flex, grid, flow-root */
+        }
+        break;
+    case P_COLOR: {
+        const uint32_t col = css_color(v, &ok);
+        if (ok && (col >> 24) > 40) {
+            s->color = col & 0xFFFFFF;
+        }
+        break;
+    }
+    case P_BACKGROUND:
+    case P_BACKGROUND_COLOR: {
+        if (strcmp(v, "none") == 0) {
+            s->bg = 0;
+            break;
+        }
+        /* The colour among the shorthand's words, if there is one. */
+        const char *p = v;
+        while (p < e) {
+            while (p < e && space(*p)) {
+                p++;
+            }
+            const char *w     = p;
+            int         paren = 0;
+            while (p < e && (paren > 0 || !space(*p))) {
+                paren += *p == '(' ? 1 : *p == ')' ? -1 : 0;
+                p++;
+            }
+            char         tok[96];
+            const size_t tl = (size_t)(p - w) < sizeof(tok) - 1 ? (size_t)(p - w) : sizeof(tok) - 1;
+            memcpy(tok, w, tl);
+            tok[tl]            = '\0';
+            const uint32_t col = css_color(tok, &ok);
+            if (ok) {
+                s->bg = col;
+            }
+        }
+        break;
+    }
+    case P_FONT: {
+        /* [style] [weight] size[/line-height] family */
+        if (has_word(v, "bold") || has_word(v, "600") || has_word(v, "700") || has_word(v, "800") || has_word(v, "900")) {
+            s->bold = 1;
+        }
+        s->italic = has_word(v, "italic") || has_word(v, "oblique");
+        for (const char *p = v; p < e; p++) {
+            if ((*p >= '0' && *p <= '9') || *p == '.') {
+                const char *q = p;
+                const int   px = length(&q, e, parent->font_size, parent->font_size, c->vw, &pct, &ok);
+                if (ok == 1 && q > p && (q[-1] == 'x' || q[-1] == 'm' || q[-1] == '%' || q[-1] == 't') && px > 0) {
+                    s->font_size = (int16_t)(px < 6 ? 6 : px > 120 ? 120 : px);
+                    break;
+                }
+                while (p < e && !space(*p)) {
+                    p++;
+                }
+            }
+        }
+        s->mono = has_word(v, "mono") || has_word(v, "courier") || has_word(v, "consolas") || has_word(v, "menlo");
+        break;
+    }
+    case P_FONT_SIZE: font_size_of(s, parent, v); break;
+    case P_FONT_WEIGHT: {
+        int w = 400;
+        if (strcmp(v, "bold") == 0 || strcmp(v, "bolder") == 0) {
+            w = 700;
+        } else if (strcmp(v, "lighter") == 0) {
+            w = 300;
+        } else if (v[0] >= '0' && v[0] <= '9') {
+            w = 0;
+            for (const char *p = v; *p >= '0' && *p <= '9'; p++) {
+                w = w * 10 + (*p - '0');
+            }
+        }
+        s->bold = w >= 600 ? 1 : w <= 300 ? 2 : 0;
+        break;
+    }
+    case P_FONT_STYLE: s->italic = strcmp(v, "italic") == 0 || strcmp(v, "oblique") == 0; break;
+    case P_FONT_FAMILY:
+        s->mono = has_word(v, "mono") || has_word(v, "Mono") || has_word(v, "ourier") || has_word(v, "onsolas") ||
+                  has_word(v, "enlo") || has_word(v, "Code");
+        break;
+    case P_TEXT_ALIGN:
+        s->align = has_word(v, "center") ? AL_CENTER : has_word(v, "right") || has_word(v, "end") ? AL_RIGHT
+                 : has_word(v, "justify")                                                ? AL_JUSTIFY
+                                                                                         : AL_LEFT;
+        break;
+    case P_TEXT_DECORATION:
+    case P_TEXT_DECORATION_LINE:
+        s->underline = has_word(v, "underline");
+        s->strike    = has_word(v, "line-through");
+        break;
+    case P_MARGIN: set_box(s->margin, v, em, c->vw, 1); break;
+    case P_PADDING: set_box(s->padding, v, em, c->vw, 0); break;
+    case P_MARGIN_INLINE:
+    case P_PADDING_INLINE:
+    case P_MARGIN_BLOCK:
+    case P_PADDING_BLOCK: {
+        int16_t box[4] = { 0, 0, 0, 0 };
+        set_box(box, v, em, c->vw, prop == P_MARGIN_INLINE || prop == P_MARGIN_BLOCK);
+        int16_t *dst = prop == P_MARGIN_INLINE || prop == P_MARGIN_BLOCK ? s->margin : s->padding;
+        if (prop == P_MARGIN_INLINE || prop == P_PADDING_INLINE) {
+            dst[3] = box[0], dst[1] = box[1];
+        } else {
+            dst[0] = box[0], dst[2] = box[1];
+        }
+        break;
+    }
+    case P_MARGIN_TOP: case P_MARGIN_RIGHT: case P_MARGIN_BOTTOM: case P_MARGIN_LEFT: {
+        const char *p = v;
+        const int   l = length(&p, e, em, -1, c->vw, &pct, &ok);
+        if (ok) {
+            s->margin[prop - P_MARGIN_TOP] = ok == 2 ? LEN_AUTO : clamp16(pct >= 0 ? 0 : l);
+        }
+        break;
+    }
+    case P_PADDING_TOP: case P_PADDING_RIGHT: case P_PADDING_BOTTOM: case P_PADDING_LEFT: {
+        const char *p = v;
+        const int   l = length(&p, e, em, -1, c->vw, &pct, &ok);
+        if (ok == 1) {
+            s->padding[prop - P_PADDING_TOP] = clamp16(pct >= 0 ? 0 : l);
+        }
+        break;
+    }
+    case P_BORDER: set_border(s, -1, v, em); break;
+    case P_BORDER_TOP: case P_BORDER_RIGHT: case P_BORDER_BOTTOM: case P_BORDER_LEFT:
+        set_border(s, prop - P_BORDER_TOP, v, em);
+        break;
+    case P_BORDER_WIDTH: set_box(s->border, v, em, c->vw, 0); break;
+    case P_BORDER_COLOR: {
+        const uint32_t col = css_color(v, &ok);
+        if (ok) {
+            for (int i = 0; i < 4; i++) {
+                s->border_color[i] = col;
+            }
+        }
+        break;
+    }
+    case P_BORDER_RADIUS: {
+        const char *p = v;
+        const int   r = length(&p, e, em, -1, c->vw, &pct, &ok);
+        if (ok == 1) {
+            s->radius = (uint8_t)(r < 0 ? 0 : r > 40 ? 40 : r);
+        }
+        break;
+    }
+    case P_WIDTH: case P_MAX_WIDTH: case P_MIN_WIDTH: case P_HEIGHT: {
+        const char *p = v;
+        if (strncmp(v, "calc(", 5) == 0 || strncmp(v, "min(", 4) == 0 || strncmp(v, "max(", 4) == 0 ||
+            strncmp(v, "fit-content", 11) == 0 || strncmp(v, "max-content", 11) == 0 || strncmp(v, "100%", 4) == 0) {
+            if (prop == P_WIDTH) {
+                s->width = LEN_AUTO, s->width_pct = -1;
+            }
+            break;
+        }
+        if (strcmp(v, "none") == 0) {
+            if (prop == P_MAX_WIDTH) {
+                s->max_width = LEN_AUTO, s->max_width_pct = -1;
+            }
+            break;
+        }
+        const int l = length(&p, e, em, -1, c->vw, &pct, &ok);
+        if (!ok) {
+            break;
+        }
+        if (prop == P_WIDTH) {
+            s->width     = ok == 2 || pct >= 0 ? LEN_AUTO : clamp16(l);
+            s->width_pct = (int16_t)(ok == 1 && pct >= 0 ? pct : -1);
+            x->w1        = ok == 1 && pct < 0 && l <= 1;
+        } else if (prop == P_MAX_WIDTH) {
+            s->max_width     = pct >= 0 || ok == 2 ? LEN_AUTO : clamp16(l);
+            s->max_width_pct = (int16_t)(pct >= 0 ? pct : -1);
+        } else if (prop == P_MIN_WIDTH) {
+            s->min_width = pct >= 0 || ok == 2 ? LEN_AUTO : clamp16(l);
+        } else {
+            s->height = pct >= 0 || ok == 2 ? LEN_AUTO : clamp16(l);
+            x->h1     = ok == 1 && pct < 0 && l <= 1;
+        }
+        break;
+    }
+    case P_LINE_HEIGHT: {
+        if (strcmp(v, "normal") == 0) {
+            s->line_height = 0;
+            break;
+        }
+        const char *p = v;
+        int         iv, fv;
+        if (num(&p, e, &iv, &fv)) {
+            const int x100 = iv * 100 + fv;
+            if (*p == '\0') {
+                s->line_height = (int16_t)x100;
+            } else if (*p == '%') {
+                s->line_height = (int16_t)(x100 / 100);
+            } else {
+                const char *q  = v;
+                const int   px = length(&q, e, em, -1, c->vw, &pct, &ok);
+                if (ok == 1 && em > 0) {
+                    s->line_height = (int16_t)(px * 100 / em);
+                }
+            }
+            s->line_height = s->line_height > 400 ? 400 : s->line_height < 80 && s->line_height != 0 ? 80 : s->line_height;
+        }
+        break;
+    }
+    case P_WHITE_SPACE:
+        s->white_space = strncmp(v, "pre-wrap", 8) == 0 || strncmp(v, "break-spaces", 12) == 0 ? WS_PRE_WRAP
+                         : strncmp(v, "pre-line", 8) == 0                                       ? WS_NORMAL
+                         : strncmp(v, "pre", 3) == 0                                            ? WS_PRE
+                         : strncmp(v, "nowrap", 6) == 0                                         ? WS_NOWRAP
+                                                                                                : WS_NORMAL;
+        break;
+    case P_LIST_STYLE:
+    case P_LIST_STYLE_TYPE:
+        if (has_word(v, "none")) {
+            s->list = LS_NONE;
+        } else if (has_word(v, "decimal")) {
+            s->list = LS_DECIMAL;
+        } else if (has_word(v, "circle")) {
+            s->list = LS_CIRCLE;
+        } else if (has_word(v, "square")) {
+            s->list = LS_SQUARE;
+        } else if (has_word(v, "alpha") || has_word(v, "latin")) {
+            s->list = LS_ALPHA;
+        } else if (has_word(v, "roman")) {
+            s->list = LS_ROMAN;
+        } else if (has_word(v, "disc")) {
+            s->list = LS_DISC;
+        }
+        break;
+    case P_VISIBILITY: s->hidden = strcmp(v, "hidden") == 0 || strcmp(v, "collapse") == 0; break;
+    case P_POSITION: x->pos_abs = strcmp(v, "absolute") == 0 || strcmp(v, "fixed") == 0; break;
+    case P_LEFT:
+    case P_TOP: {
+        const char *p = v;
+        const int   l = length(&p, e, em, -1, c->vw, &pct, &ok);
+        if (ok == 1 && pct < 0 && l <= -500) {
+            x->hidden_off = 1; /* moved off the page: hidden, for screen readers only */
+        }
+        break;
+    }
+    case P_CLIP:
+        if (strstr(v, "rect(0") != NULL || strstr(v, "rect(1px") != NULL) {
+            x->hidden_off = 1;
+        }
+        break;
+    case P_OPACITY:
+        if (v[0] == '0' && (v[1] == '\0' || (v[1] == '.' && v[2] == '0' && v[3] == '\0'))) {
+            s->hidden = 1; /* see-through entirely: there, but not seen */
+        }
+        break;
+    case P_FLOAT: s->float_side = strcmp(v, "left") == 0 ? 1 : strcmp(v, "right") == 0 ? 2 : 0; break;
+    case P_VERTICAL_ALIGN:
+        s->valign = strcmp(v, "super") == 0 ? 1 : strcmp(v, "sub") == 0 ? 2 : 0;
+        break;
+    case P_TEXT_INDENT: {
+        const char *p = v;
+        const int   l = length(&p, e, em, -1, c->vw, &pct, &ok);
+        if (ok == 1) {
+            s->text_indent = clamp16(pct >= 0 ? 0 : l);
+        }
+        break;
+    }
+    default: break;
+    }
+}
+
+/* var(--name, fallback), replaced from the custom properties in force. */
+static const char *substitute(css_t *c, const char *v, const var_t *vars, int depth)
+{
+    const char *at = strstr(v, "var(");
+    if (at == NULL || depth > 6) {
+        return v;
+    }
+    char   out[512];
+    size_t o = 0;
+    for (const char *p = v; *p != '\0' && o + 1 < sizeof(out);) {
+        if (strncmp(p, "var(", 4) != 0) {
+            out[o++] = *p++;
+            continue;
+        }
+        p += 4;
+        while (space(*p)) {
+            p++;
+        }
+        const char *name = p;
+        while (*p != '\0' && *p != ',' && *p != ')' && !space(*p)) {
+            p++;
+        }
+        const size_t nl = (size_t)(p - name);
+        while (space(*p)) {
+            p++;
+        }
+        const char *fallback = NULL;
+        size_t      fl       = 0;
+        if (*p == ',') {
+            p++;
+            while (space(*p)) {
+                p++;
+            }
+            fallback  = p;
+            int paren = 0;
+            while (*p != '\0' && (paren > 0 || *p != ')')) {
+                paren += *p == '(' ? 1 : *p == ')' ? -1 : 0;
+                p++;
+            }
+            fl = (size_t)(p - fallback);
+        }
+        p += *p == ')';
+        const char *val = NULL;
+        for (const var_t *x = vars; x != NULL && val == NULL; x = x->next) {
+            if (strlen(x->name) == nl && strncmp(x->name, name, nl) == 0) {
+                val = x->value;
+            }
+        }
+        char fb[256];
+        if (val == NULL && fallback != NULL) {
+            const size_t k = fl < sizeof(fb) - 1 ? fl : sizeof(fb) - 1;
+            memcpy(fb, fallback, k);
+            fb[k] = '\0';
+            val   = fb;
+        }
+        if (val != NULL) {
+            const char *inner = substitute(c, val, vars, depth + 1);
+            for (const char *q = inner; *q != '\0' && o + 1 < sizeof(out); q++) {
+                out[o++] = *q;
+            }
+        }
+    }
+    return arena_strndup(c->a, out, o);
+}
+
+/* -- the defaults, and the old attributes ----------------------------------------------------------------------- */
+
+static void defaults(style_t *s, const node_t *n, const style_t *parent)
+{
+    const int f = parent->font_size;
+    switch (n->tag) {
+    case TAG_HEAD: case TAG_TITLE: case TAG_META: case TAG_LINK: case TAG_STYLE: case TAG_SCRIPT:
+    case TAG_TEMPLATE: case TAG_SVG: case TAG_BASE: case TAG_SOURCE: case TAG_MAP: case TAG_AREA:
+    case TAG_IFRAME: case TAG_OBJECT: case TAG_EMBED: case TAG_VIDEO: case TAG_AUDIO: case TAG_CANVAS:
+    case TAG_OPTION: case TAG_OPTGROUP: case TAG_COL: case TAG_COLGROUP: case TAG_DIALOG:
+        s->display = D_NONE;
+        break;
+    case TAG_HTML: case TAG_DIV: case TAG_NAV: case TAG_HEADER: case TAG_FOOTER: case TAG_MAIN: case TAG_SECTION:
+    case TAG_ARTICLE: case TAG_ASIDE: case TAG_FIGCAPTION: case TAG_DETAILS: case TAG_SUMMARY: case TAG_HGROUP:
+    case TAG_NOSCRIPT: case TAG_LEGEND: case TAG_FORM:
+        s->display = D_BLOCK;
+        break;
+    case TAG_BODY:
+        s->display = D_BLOCK;
+        for (int i = 0; i < 4; i++) {
+            s->margin[i] = 8;
+        }
+        break;
+    case TAG_P: case TAG_DL:
+        s->display   = D_BLOCK;
+        s->margin[0] = s->margin[2] = (int16_t)f;
+        break;
+    case TAG_H1: case TAG_H2: case TAG_H3: case TAG_H4: case TAG_H5: case TAG_H6: {
+        static const int16_t size100[6] = { 200, 150, 117, 100, 83, 67 }, marg100[6] = { 67, 83, 100, 133, 167, 233 };
+        const int            h          = n->tag - TAG_H1;
+        s->display                      = D_BLOCK;
+        s->bold                         = 1;
+        s->font_size                    = (int16_t)(f * size100[h] / 100);
+        s->margin[0] = s->margin[2] = (int16_t)(s->font_size * marg100[h] / 100);
+        break;
+    }
+    case TAG_UL: case TAG_OL: case TAG_MENU: {
+        s->display = D_BLOCK;
+        int nested = 0;
+        for (const node_t *a = n->parent; a != NULL; a = a->parent) {
+            nested += a->tag == TAG_UL || a->tag == TAG_OL;
+        }
+        s->margin[0] = s->margin[2] = (int16_t)(nested ? 0 : f);
+        s->padding[3] = 40;
+        s->list = n->tag == TAG_OL ? LS_DECIMAL : nested == 0 ? LS_DISC : nested == 1 ? LS_CIRCLE : LS_SQUARE;
+        if (n->tag == TAG_OL) {
+            const char *t = node_attr(n, "type");
+            s->list = t != NULL && (t[0] == 'a' || t[0] == 'A') ? LS_ALPHA : t != NULL && (t[0] == 'i' || t[0] == 'I') ? LS_ROMAN : LS_DECIMAL;
+        }
+        break;
+    }
+    case TAG_LI: s->display = D_LIST_ITEM; break;
+    case TAG_DT: s->display = D_BLOCK; break;
+    case TAG_DD:
+        s->display   = D_BLOCK;
+        s->margin[3] = 40;
+        break;
+    case TAG_BLOCKQUOTE: case TAG_FIGURE:
+        s->display   = D_BLOCK;
+        s->margin[0] = s->margin[2] = (int16_t)f;
+        s->margin[1] = s->margin[3] = 40;
+        break;
+    case TAG_PRE:
+        s->display     = D_BLOCK;
+        s->mono        = 1;
+        s->white_space = WS_PRE;
+        s->margin[0] = s->margin[2] = (int16_t)f;
+        break;
+    case TAG_ADDRESS: s->display = D_BLOCK, s->italic = 1; break;
+    case TAG_CENTER: s->display = D_BLOCK, s->align = AL_CENTER; break;
+    case TAG_HR:
+        s->display   = D_BLOCK;
+        s->margin[0] = s->margin[2] = 8;
+        s->border[0]       = 1;
+        s->border_color[0] = 0xFFD0D3DA;
+        break;
+    case TAG_FIELDSET:
+        s->display = D_BLOCK;
+        s->margin[0] = s->margin[2] = 8;
+        for (int i = 0; i < 4; i++) {
+            s->padding[i] = 10, s->border[i] = 1, s->border_color[i] = 0xFFC8CBD2;
+        }
+        break;
+    case TAG_TABLE:
+        s->display = D_TABLE;
+        s->align   = AL_LEFT; /* as browsers do for the pages that lean on it: a table does not inherit <center> */
+        break;
+    case TAG_CAPTION: s->display = D_CAPTION, s->align = AL_CENTER; break;
+    case TAG_THEAD: case TAG_TBODY: case TAG_TFOOT: s->display = D_ROW_GROUP; break;
+    case TAG_TR: s->display = D_ROW; break;
+    case TAG_TD: case TAG_TH:
+        s->display = D_CELL;
+        for (int i = 0; i < 4; i++) {
+            s->padding[i] = 2;
+        }
+        if (n->tag == TAG_TH) {
+            s->bold = 1, s->align = AL_CENTER;
+        }
+        break;
+    case TAG_B: case TAG_STRONG: s->bold = 1; break;
+    case TAG_I: case TAG_EM: case TAG_CITE: case TAG_VAR: s->italic = 1; break;
+    case TAG_U: case TAG_INS: s->underline = 1; break;
+    case TAG_S: case TAG_STRIKE: case TAG_DEL: s->strike = 1; break;
+    case TAG_SMALL: s->font_size = (int16_t)(f * 5 / 6); break;
+    case TAG_BIG: s->font_size = (int16_t)(f * 6 / 5); break;
+    case TAG_CODE: case TAG_KBD: case TAG_SAMP: case TAG_TT: s->mono = 1; break;
+    case TAG_SUP: s->valign = 1, s->font_size = (int16_t)(f * 3 / 4); break;
+    case TAG_SUB: s->valign = 2, s->font_size = (int16_t)(f * 3 / 4); break;
+    case TAG_MARK: s->bg = 0xFFFFF0A0; break;
+    case TAG_A:
+        if (node_attr(n, "href") != NULL) {
+            s->color     = 0x2B63D9;
+            s->underline = 1;
+        }
+        break;
+    case TAG_IMG: case TAG_INPUT: case TAG_BUTTON: case TAG_SELECT: case TAG_TEXTAREA:
+        s->display = D_INLINE_BLOCK;
+        break;
+    default: break;
+    }
+    if (n->tag == TAG_INPUT) {
+        const char *t = node_attr(n, "type");
+        if (t != NULL && strcmp(t, "hidden") == 0) {
+            s->display = D_NONE;
+        }
+    }
+    if (node_attr(n, "hidden") != NULL) {
+        s->display = D_NONE;
+    }
+}
+
+/* bgcolor, color, width, align: what pages wrote before CSS, and some still do. */
+static void attributes(css_t *c, style_t *s, const node_t *n, const style_t *parent)
+{
+    int         ok;
+    const char *v;
+    if ((v = node_attr(n, "bgcolor")) != NULL) {
+        const uint32_t col = css_color(v[0] == '#' || v[0] > '9' ? v : v, &ok);
+        if (!ok && strlen(v) == 6) {
+            char h[8] = "#";
+            memcpy(h + 1, v, 7);
+            const uint32_t c2 = css_color(h, &ok);
+            if (ok) {
+                s->bg = c2;
+            }
+        } else if (ok) {
+            s->bg = col;
+        }
+    }
+    if (n->tag == TAG_FONT || n->tag == TAG_BODY) {
+        if ((v = node_attr(n, n->tag == TAG_FONT ? "color" : "text")) != NULL) {
+            const uint32_t col = css_color(v, &ok);
+            if (ok) {
+                s->color = col & 0xFFFFFF;
+            }
+        }
+        if (n->tag == TAG_FONT && (v = node_attr(n, "size")) != NULL) {
+            static const int sizes[8] = { 10, 13, 16, 18, 24, 32, 48, 48 };
+            int k = v[0] == '+' || v[0] == '-' ? 3 + (v[0] == '+' ? 1 : -1) * (v[1] - '0') : v[0] - '0';
+            k     = k < 1 ? 1 : k > 7 ? 7 : k;
+            s->font_size = (int16_t)sizes[k - 1];
+        }
+        if (n->tag == TAG_FONT && (v = node_attr(n, "face")) != NULL) {
+            s->mono = has_word(v, "ourier") || has_word(v, "mono");
+        }
+    }
+    if ((v = node_attr(n, "align")) != NULL && n->tag != TAG_IMG) {
+        s->align = has_word(v, "center") || has_word(v, "middle") ? AL_CENTER : has_word(v, "right") ? AL_RIGHT : AL_LEFT;
+        if (n->tag == TAG_TABLE && has_word(v, "center")) {
+            s->margin[1] = s->margin[3] = LEN_AUTO;
+        }
+    }
+    if ((v = node_attr(n, "width")) != NULL &&
+        (n->tag == TAG_TABLE || n->tag == TAG_TD || n->tag == TAG_TH || n->tag == TAG_IMG || n->tag == TAG_HR)) {
+        const char *p = v;
+        int         pct;
+        const int   l = length(&p, v + strlen(v), s->font_size, -1, c->vw, &pct, &ok);
+        if (ok == 1) {
+            s->width     = pct >= 0 ? LEN_AUTO : clamp16(l);
+            s->width_pct = (int16_t)(pct >= 0 ? pct : -1);
+        }
+    }
+    if ((v = node_attr(n, "height")) != NULL && n->tag == TAG_IMG) {
+        s->height = clamp16(strtol_simple(v));
+    }
+    if (n->tag == TAG_TABLE && (v = node_attr(n, "border")) != NULL && v[0] != '0') {
+        for (int i = 0; i < 4; i++) {
+            s->border[i] = 1, s->border_color[i] = 0xFF9AA0AA;
+        }
+    }
+    if ((n->tag == TAG_TD || n->tag == TAG_TH) && n->parent != NULL) {
+        /* cellpadding, from the table above */
+        const node_t *t = n->parent;
+        while (t != NULL && t->tag != TAG_TABLE) {
+            t = t->parent;
+        }
+        if (t != NULL && (v = node_attr(t, "cellpadding")) != NULL) {
+            const int p = strtol_simple(v);
+            for (int i = 0; i < 4; i++) {
+                s->padding[i] = clamp16(p);
+            }
+        }
+        if (t != NULL && (v = node_attr(t, "border")) != NULL && v[0] != '0') {
+            for (int i = 0; i < 4; i++) {
+                s->border[i] = 1, s->border_color[i] = 0xFFC0C4CC;
+            }
+        }
+        if ((v = node_attr(n, "valign")) != NULL) {
+            (void)v;
+        }
+        if (node_attr(n, "nowrap") != NULL) {
+            s->white_space = WS_NOWRAP;
+        }
+    }
+    (void)parent;
+}
+
+/* -- every node ---------------------------------------------------------------------------------------------------- */
+
+typedef struct {
+    const rule_t *r;
+    uint32_t      key; /* specificity, then order */
+} hit_t;
+
+#define HITS_MAX 384
+
+static void collect(rule_t *list, const node_t *n, hit_t *hits, int *nh)
+{
+    for (rule_t *r = list; r != NULL; r = r->next) {
+        if (*nh < HITS_MAX && matches(r->parts, r->nparts - 1, n, 64)) {
+            int dup = 0;
+            for (int i = 0; i < *nh && !dup; i++) {
+                dup = hits[i].r == r;
+            }
+            if (!dup) {
+                hits[(*nh)++] = (hit_t){ r, 0 };
+            }
+        }
+    }
+}
+
+static void sort_hits(hit_t *h, int n)
+{
+    for (int i = 1; i < n; i++) { /* insertion: there are few */
+        const hit_t x = h[i];
+        int         j = i - 1;
+        while (j >= 0 && (h[j].r->spec > x.r->spec || (h[j].r->spec == x.r->spec && h[j].r->order > x.r->order))) {
+            h[j + 1] = h[j];
+            j--;
+        }
+        h[j + 1] = x;
+    }
+}
+
+static void style_node(css_t *c, node_t *n, const style_t *parent, const var_t *pvars, hit_t *hits)
+{
+    style_t *s = arena_alloc(c->a, sizeof(style_t));
+    if (s == NULL) {
+        return;
+    }
+    n->style = s;
+    /* Inherited: from the parent. The rest: initial. */
+    s->font_size   = parent->font_size;
+    s->line_height = parent->line_height;
+    s->color       = parent->color;
+    s->bold        = parent->bold;
+    s->italic      = parent->italic;
+    s->mono        = parent->mono;
+    s->align       = parent->align;
+    s->list        = parent->list;
+    s->white_space = parent->white_space;
+    s->hidden      = parent->hidden;
+    s->underline   = parent->underline; /* text-decoration paints through descendants */
+    s->strike      = parent->strike;
+    s->display     = D_INLINE;
+    s->width = s->max_width = s->min_width = s->height = LEN_AUTO;
+    s->width_pct = s->max_width_pct = -1;
+    defaults(s, n, parent);
+    attributes(c, s, n, parent);
+
+    /* The page's rules for it. */
+    int nh = 0;
+    if (c != NULL) {
+        const char *id = node_attr(n, "id");
+        if (id != NULL) {
+            collect(c->bucket[hash('#', id, strlen(id))], n, hits, &nh);
+        }
+        const char *cls = node_attr(n, "class");
+        for (const char *p = cls; p != NULL && *p != '\0';) {
+            while (*p != '\0' && space(*p)) {
+                p++;
+            }
+            const char *w = p;
+            while (*p != '\0' && !space(*p)) {
+                p++;
+            }
+            if (p > w) {
+                collect(c->bucket[hash('.', w, (size_t)(p - w))], n, hits, &nh);
+            }
+        }
+        collect(c->bucket[hash('t', n->name, strlen(n->name))], n, hits, &nh);
+        collect(c->universal, n, hits, &nh);
+        sort_hits(hits, nh);
+    }
+    decl_t *inline_decls = NULL;
+    const char *st = node_attr(n, "style");
+    if (st != NULL && c != NULL) {
+        inline_decls = parse_decls(c, st, strlen(st));
+    }
+    /* Custom properties first: they are what var() reads. */
+    const var_t *vars = pvars;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i <= nh; i++) {
+            for (const decl_t *d = i < nh ? hits[i].r->decls : inline_decls; d != NULL; d = d->next) {
+                if (d->prop == P_CUSTOM && (int)d->important == pass) {
+                    var_t *v = arena_alloc(c->a, sizeof(var_t));
+                    if (v != NULL) {
+                        v->name  = d->name;
+                        v->value = d->value;
+                        v->next  = (var_t *)vars;
+                        vars     = v;
+                    }
+                }
+            }
+        }
+    }
+    extra_t x = { 0, 0, 0, 0 };
+    /* Font sizes first - em means them - then the rest; !important last. */
+    for (int round = 0; round < 4; round++) {
+        const int sizes = round % 2 == 0, important = round >= 2;
+        for (int i = 0; i <= nh; i++) {
+            for (const decl_t *d = i < nh ? hits[i].r->decls : inline_decls; d != NULL; d = d->next) {
+                if (d->prop == P_CUSTOM || (int)d->important != important) {
+                    continue;
+                }
+                if ((d->prop == P_FONT_SIZE || d->prop == P_FONT) != sizes) {
+                    continue;
+                }
+                apply(c, s, parent, d->prop, substitute(c, d->value, vars, 0), &x);
+            }
+        }
+    }
+    if (x.pos_abs && (x.hidden_off || (x.w1 && x.h1) || s->hidden)) {
+        s->display = D_NONE; /* "visually hidden": for screen readers, not for the screen */
+    }
+    for (node_t *ch = n->first; ch != NULL; ch = ch->next) {
+        if (ch->type == NODE_ELEMENT) {
+            style_node(c, ch, s, vars, hits);
+        } else {
+            ch->style = s;
+        }
+    }
+}
+
+void css_apply(css_t *c, doc_t *d)
+{
+    if (d->root == NULL) {
+        return;
+    }
+    static const style_t initial = { .font_size = 16, .color = 0x1D2027, .display = D_BLOCK };
+    hit_t *hits = kmalloc(sizeof(hit_t) * HITS_MAX);
+    if (hits == NULL) {
+        return;
+    }
+    style_node(c, d->root, &initial, NULL, hits);
+    kfree(hits);
+}

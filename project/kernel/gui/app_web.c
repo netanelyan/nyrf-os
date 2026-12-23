@@ -1,0 +1,1442 @@
+/* Web: the browser.
+ *
+ * A page is fetched, parsed, styled and laid out by a task of its own (the
+ * engine is kernel/web/), and handed to the window whole; the desktop's
+ * task only draws it, the items in view. The same task then fetches the
+ * page's pictures - PNG and JPEG - one by one, and the window lays the page
+ * out again as they arrive, at most a few times a second.
+ *
+ * It depends on no one's service. The start page is its own; searches go to
+ * DuckDuckGo's plain-HTML edition (lite.duckduckgo.com), which needs no
+ * script and keeps no history, or wherever an address is typed. There is
+ * no JavaScript, no cookie store, nothing written about where it has been.
+ *
+ * The address bar tells how a page came: a green lock when TLS 1.3 and its
+ * certificate checked out, an orange one - and a line under the toolbar
+ * saying why - when the certificate did not, none for plain HTTP. */
+
+#include "widgets.h"
+
+#include <kernel/fmt.h>
+#include <kernel/heap.h>
+#include <kernel/http.h>
+#include <kernel/net.h>
+#include <kernel/nysh.h>
+#include <kernel/png.h>
+#include <kernel/sched.h>
+#include <kernel/string.h>
+#include <kernel/timer.h>
+#include <kernel/vfs.h>
+#include <kernel/web.h>
+
+#define BAR_H      52
+#define STATUS_H   24
+#define HIST_MAX   32
+#define IMAGES_MAX 48
+#define HOME       "about:home"
+#define SEARCH     "https://lite.duckduckgo.com/lite/?q="
+
+surface_t *jpeg_decode(const uint8_t *data, size_t len, const char **why);
+
+/* -- loading, on its own task -------------------------------------------------------------- */
+
+typedef struct {
+    node_t     *node;
+    char        url[URL_MAX];
+} want_t;
+
+typedef struct {
+    char         url[URL_MAX];
+    char        *form;
+    int          method;
+    int          width;
+    volatile int done, orphan;
+    volatile int phase; /* 0 connecting, 1 styling, 2 pictures */
+    page_t      *page;
+    http_response_t r;
+    /* Pictures: what to fetch, and what has come (taken by the window). */
+    want_t      want[IMAGES_MAX];
+    int         nwant;
+    struct {
+        node_t    *node;
+        surface_t *s;
+    } got[IMAGES_MAX];
+    volatile int ngot, nfailed;
+    node_t      *failed[IMAGES_MAX];
+} load_t;
+
+static const char start_page[] =
+    "<!doctype html><html><head><title>New Tab</title><style>"
+    "body{background:#f3f4f8;margin:0;color:#1d2027}"
+    ".wrap{max-width:660px;margin:0 auto;padding:86px 24px 40px;text-align:center}"
+    "h1{font-size:44px;font-weight:700;margin:0 0 10px;color:#22252e}"
+    ".sub{color:#6c7180;margin:0 0 30px;font-size:16px}"
+    "form{margin:0 0 40px}"
+    ".tiles{margin:0 0 28px}"
+    ".tiles a{display:inline-block;background:#ffffff;border:1px solid #dfe2ea;border-radius:12px;"
+    "padding:14px 20px;margin:6px;color:#22252e;text-decoration:none;font-weight:600}"
+    ".foot{color:#9aa0ad;font-size:13px}"
+    "</style></head><body><div class=wrap>"
+    "<h1>Where to?</h1>"
+    "<p class=sub>Search the web, or type an address in the bar above.</p>"
+    "<form action=\"https://lite.duckduckgo.com/lite/\" method=get>"
+    "<input name=q size=44 placeholder=\"Search with DuckDuckGo\"> <input type=submit value=Search></form>"
+    "<div class=tiles>"
+    "<a href=\"https://en.wikipedia.org/wiki/Main_Page\">Wikipedia</a>"
+    "<a href=\"https://news.ycombinator.com/\">Hacker News</a>"
+    "<a href=\"https://lobste.rs/\">Lobsters</a>"
+    "<a href=\"https://text.npr.org/\">NPR Text</a>"
+    "<a href=\"https://lite.cnn.com/\">CNN Lite</a>"
+    "<a href=\"https://www.debian.org/\">Debian</a>"
+    "<a href=\"https://www.kernel.org/\">kernel.org</a>"
+    "<a href=\"https://example.com/\">Example</a>"
+    "</div>"
+    "<p class=foot>nyrf Web &middot; no scripts, no cookies, no history kept &middot; TLS 1.3 with certificates checked</p>"
+    "</div></body></html>";
+
+static void escape_into(char *out, size_t cap, const char *s)
+{
+    size_t o = 0;
+    for (; *s != '\0' && o + 6 < cap; s++) {
+        if (*s == '<') {
+            memcpy(out + o, "&lt;", 4), o += 4;
+        } else if (*s == '&') {
+            memcpy(out + o, "&amp;", 5), o += 5;
+        } else {
+            out[o++] = *s;
+        }
+    }
+    out[o] = '\0';
+}
+
+/* A page of our own: errors, pictures, plain text, downloads. */
+static char *made_page(const char *title, const char *body_html)
+{
+    const size_t n = strlen(body_html) + strlen(title) + 512;
+    char        *h = kmalloc(n);
+    if (h != NULL) {
+        ksnprintf(h, n,
+                  "<html><head><title>%s</title></head><body style=\"background:#f3f4f8;margin:0\">"
+                  "<div style=\"max-width:640px;margin:0 auto;padding:90px 24px\">%s</div></body></html>",
+                  title, body_html);
+    }
+    return h;
+}
+
+static void add_sheet(css_t *css, load_t *l, const char *href, const char *base)
+{
+    char url[URL_MAX];
+    if (!url_resolve(base, href, url, sizeof(url))) {
+        return;
+    }
+    http_response_t r;
+    if (http_request(HTTP_GET, url, NULL, &r, 2u << 20, 8000) == 0 && r.status == 200 && r.body != NULL) {
+        css_add(css, (const char *)r.body, r.len);
+    }
+    http_free(&r);
+    (void)l;
+}
+
+/* Style sheets, in the order the page has them. */
+static void sheets(css_t *css, load_t *l, node_t *n, const char *base, int *count)
+{
+    for (node_t *c = n->first; c != NULL; c = c->next) {
+        if (c->type != NODE_ELEMENT || l->orphan) {
+            continue;
+        }
+        if (c->tag == TAG_STYLE && c->first != NULL && c->first->text != NULL) {
+            const char *media = node_attr(c, "media");
+            if (media == NULL || strstr(media, "print") == NULL) {
+                css_add(css, c->first->text, strlen(c->first->text));
+            }
+        } else if (c->tag == TAG_LINK && *count < 10) {
+            const char *rel = node_attr(c, "rel"), *href = node_attr(c, "href"), *media = node_attr(c, "media");
+            if (rel != NULL && strstr(rel, "stylesheet") != NULL && strstr(rel, "alternate") == NULL && href != NULL &&
+                (media == NULL || strstr(media, "print") == NULL)) {
+                (*count)++;
+                add_sheet(css, l, href, base);
+            }
+        } else {
+            sheets(css, l, c, base, count);
+        }
+    }
+}
+
+static void collect_images(load_t *l, node_t *n, const char *base)
+{
+    for (node_t *c = n->first; c != NULL && l->nwant < IMAGES_MAX; c = c->next) {
+        if (c->type != NODE_ELEMENT || (c->style != NULL && c->style->display == D_NONE)) {
+            continue;
+        }
+        if (c->tag == TAG_IMG) {
+            const char *src = node_attr(c, "src");
+            const char *lazy = node_attr(c, "data-src");
+            if ((src == NULL || strncmp(src, "data:", 5) == 0) && lazy != NULL) {
+                src = lazy;
+            }
+            if (src != NULL && url_resolve(base, src, l->want[l->nwant].url, URL_MAX)) {
+                l->want[l->nwant++].node = c;
+            }
+        }
+        collect_images(l, c, base);
+    }
+}
+
+static int is_type(const char *t, const char *want)
+{
+    return strncmp(t, want, strlen(want)) == 0;
+}
+
+static void fetch_main(void *arg)
+{
+    load_t *l = arg;
+    char   *html = NULL;
+    size_t  hlen = 0;
+    char    msg[1400];
+    if (strcmp(l->url, HOME) == 0) {
+        html = kmalloc(sizeof(start_page));
+        if (html != NULL) {
+            memcpy(html, start_page, sizeof(start_page));
+            hlen = sizeof(start_page) - 1;
+        }
+        ksnprintf(l->r.url, sizeof(l->r.url), "%s", HOME);
+        l->r.status = 200;
+    } else if (http_request(l->method, l->url, l->form, &l->r, 8u << 20, 30000) != 0) {
+        char e[300], u[URL_MAX + 64];
+        escape_into(e, sizeof(e), l->r.error);
+        escape_into(u, sizeof(u), l->url);
+        ksnprintf(msg, sizeof(msg),
+                  "<h1 style=\"font-size:30px\">This page could not be opened</h1>"
+                  "<p style=\"color:#6c7180\">%s</p><p style=\"color:#9aa0ad\">%s</p>", e, u);
+        html = made_page("Could not open the page", msg);
+        hlen = html != NULL ? strlen(html) : 0;
+    } else {
+        const char *t = l->r.type;
+        if (t[0] == '\0' || is_type(t, "text/html") || is_type(t, "application/xhtml")) {
+            html     = (char *)l->r.body;
+            hlen     = l->r.len;
+            l->r.body = NULL;
+        } else if (is_type(t, "image/")) {
+            char u[URL_MAX + 64];
+            escape_into(u, sizeof(u), l->r.url);
+            ksnprintf(msg, sizeof(msg), "<html><head><title>%s</title></head><body style=\"background:#1b1c21;margin:0\">"
+                                        "<center><img src=\"%s\"></center></body></html>", u, u);
+            html = kmalloc(strlen(msg) + 1);
+            if (html != NULL) {
+                memcpy(html, msg, strlen(msg) + 1);
+                hlen = strlen(html);
+            }
+        } else if (is_type(t, "text/")) {
+            /* Plain text, as it is. */
+            const size_t n = l->r.len * 5 + 128;
+            html           = kmalloc(n);
+            if (html != NULL) {
+                size_t o = (size_t)ksnprintf(html, n, "<html><body><pre style=\"white-space:pre-wrap\">");
+                for (size_t i = 0; i < l->r.len && o + 8 < n; i++) {
+                    const char c = (char)l->r.body[i];
+                    if (c == '<') {
+                        memcpy(html + o, "&lt;", 4), o += 4;
+                    } else if (c == '&') {
+                        memcpy(html + o, "&amp;", 5), o += 5;
+                    } else {
+                        html[o++] = c;
+                    }
+                }
+                o += (size_t)ksnprintf(html + o, n - o, "</pre></body></html>");
+                hlen = o;
+            }
+        } else {
+            /* Anything else is a download: into ~/Downloads, by the address's last part. */
+            const char *slash = strrchr(l->r.url, '/');
+            char        name[96], path[VFS_PATH_MAX];
+            ksnprintf(name, sizeof(name), "%s", slash != NULL && slash[1] != '\0' ? slash + 1 : "download");
+            for (char *c = name; *c != '\0'; c++) {
+                if (*c == '?' || *c == '#') {
+                    *c = '\0';
+                    break;
+                }
+            }
+            vfs_mkdir_p(NYSH_HOME "/Downloads", NULL);
+            ksnprintf(path, sizeof(path), "%s/Downloads/%s", NYSH_HOME, name);
+            const int ok = vfs_write_file(path, NULL, l->r.body, l->r.len, 0) == VFS_OK;
+            char      e[200];
+            escape_into(e, sizeof(e), name);
+            ksnprintf(msg, sizeof(msg),
+                      "<h1 style=\"font-size:30px\">%s</h1><p style=\"color:#6c7180\">%s %u KiB of %s%s</p>",
+                      ok ? "Downloaded" : "Not downloaded", ok ? "Saved" : "Could not save", (unsigned)(l->r.len / 1024),
+                      l->r.type, ok ? " in ~/Downloads." : ".");
+            (void)e;
+            html = made_page(name, msg);
+            hlen = html != NULL ? strlen(html) : 0;
+        }
+        http_free(&l->r);
+    }
+
+    /* Parsed, styled, laid out. */
+    page_t *p = kzalloc(sizeof(page_t));
+    if (p != NULL && html != NULL) {
+        p->doc.arena = &p->arena;
+        ksnprintf(p->doc.base, sizeof(p->doc.base), "%s", l->r.url);
+        html_parse(&p->doc, html, hlen);
+        if (strcmp(p->doc.base, l->r.url) != 0) {
+            char b[URL_MAX];
+            if (url_resolve(l->r.url, p->doc.base, b, sizeof(b))) {
+                ksnprintf(p->doc.base, sizeof(p->doc.base), "%s", b);
+            }
+        }
+        l->phase  = 1;
+        css_t *c  = css_new(&p->arena, l->width);
+        int    nsheets = 0;
+        if (c != NULL && p->doc.root != NULL) {
+            sheets(c, l, p->doc.root, p->doc.base, &nsheets);
+        }
+        css_apply(c, &p->doc);
+        layout_page(p, l->width);
+        collect_images(l, p->doc.root, p->doc.base);
+    }
+    kfree(html);
+    sched_preempt_disable();
+    l->page   = p;
+    l->phase  = 2;
+    l->done   = 1;
+    sched_preempt_enable();
+
+    /* The pictures, one at a time, until all are in or the window has gone. */
+    for (int i = 0; i < l->nwant && !l->orphan; i++) {
+        http_response_t r;
+        surface_t      *s = NULL;
+        if (http_request(HTTP_GET, l->want[i].url, NULL, &r, 6u << 20, 12000) == 0 && r.status == 200 && r.body != NULL) {
+            const char *why = NULL;
+            if (r.len > 8 && r.body[0] == 0x89 && r.body[1] == 'P') {
+                s = png_decode(r.body, r.len, &why);
+            } else if (r.len > 3 && r.body[0] == 0xFF && r.body[1] == 0xD8) {
+                s = jpeg_decode(r.body, r.len, &why);
+            }
+        }
+        http_free(&r);
+        /* A picture far larger than a window ever shows it: halved, to save memory. */
+        while (s != NULL && (s->w > 2400 || s->h > 2400)) {
+            surface_t *h = gfx_half(s);
+            surface_free(s);
+            s = h;
+        }
+        sched_preempt_disable();
+        if (s != NULL && l->ngot < IMAGES_MAX) {
+            l->got[l->ngot].node = l->want[i].node;
+            l->got[l->ngot].s    = s;
+            l->ngot++;
+        } else if (s == NULL && l->nfailed < IMAGES_MAX) {
+            l->failed[l->nfailed++] = l->want[i].node;
+        }
+        sched_preempt_enable();
+    }
+
+    sched_preempt_disable();
+    const int orphan = l->orphan;
+    l->phase         = 3;
+    sched_preempt_enable();
+    if (orphan) {
+        for (int i = 0; i < l->ngot; i++) {
+            surface_free(l->got[i].s);
+        }
+        kfree(l->form);
+        kfree(l);
+    }
+    sched_exit();
+}
+
+/* -- the window ------------------------------------------------------------------------------------ */
+
+typedef struct {
+    char url[URL_MAX];
+    int  scroll;
+} hist_t;
+
+typedef struct {
+    page_t  *page;
+    char     url[URL_MAX];
+    int      secure, verified;
+    char     trust[96];
+    int      scroll, want_scroll;
+    hist_t   back[HIST_MAX], fwd[HIST_MAX];
+    int      nback, nfwd;
+    load_t  *load;
+    uint64_t load_t0;
+    int      relayout;          /* pictures came: lay out again */
+    uint64_t last_layout_ms;
+    char     addr[URL_MAX];
+    int      addr_len, addr_focus, addr_all;
+    int      hover_link, hover_btn;
+    int      pressed_link;
+    int      dragging_bar, drag_y0, drag_scroll0;
+} web_t;
+
+static web_t *W(const window_t *w)
+{
+    return (web_t *)w->priv;
+}
+
+static int page_w(const window_t *w)
+{
+    return w->content->w - 12; /* the scroll bar's room */
+}
+
+static int page_h(const window_t *w)
+{
+    const web_t *b = W(w);
+    return w->content->h - BAR_H - (b->secure && !b->verified && b->page != NULL ? STATUS_H : 0);
+}
+
+static int page_top(const window_t *w)
+{
+    const web_t *b = W(w);
+    return BAR_H + (b->secure && !b->verified && b->page != NULL ? STATUS_H : 0);
+}
+
+static void free_page(page_t *p)
+{
+    if (p == NULL) {
+        return;
+    }
+    for (int i = 0; i < p->nimages; i++) {
+        surface_free(p->images[i].pixels);
+    }
+    kfree(p->items);
+    kfree(p->links);
+    kfree(p->images);
+    arena_free(&p->arena);
+    kfree(p);
+}
+
+static void drop_load(web_t *b)
+{
+    if (b->load == NULL) {
+        return;
+    }
+    sched_preempt_disable();
+    load_t *l = b->load;
+    if (l->phase == 3) {
+        sched_preempt_enable();
+        for (int i = 0; i < l->ngot; i++) {
+            surface_free(l->got[i].s);
+        }
+        if (l->done && l->page != b->page) {
+            free_page(l->page);
+        }
+        kfree(l->form);
+        kfree(l);
+    } else {
+        l->orphan = 1;
+        if (l->done && l->page != b->page) {
+            page_t *p = l->page;
+            l->page   = NULL;
+            sched_preempt_enable();
+            free_page(p);
+        } else {
+            sched_preempt_enable();
+        }
+    }
+    b->load = NULL;
+}
+
+static void set_addr(web_t *b, const char *s)
+{
+    ksnprintf(b->addr, sizeof(b->addr), "%s", strcmp(s, HOME) == 0 ? "" : s);
+    b->addr_len = (int)strlen(b->addr);
+}
+
+static void navigate(window_t *w, const char *url, int method, const char *form, int remember)
+{
+    web_t *b = W(w);
+    drop_load(b);
+    if (remember && b->url[0] != '\0') {
+        if (b->nback == HIST_MAX) {
+            memmove(b->back, b->back + 1, sizeof(hist_t) * (HIST_MAX - 1));
+            b->nback--;
+        }
+        ksnprintf(b->back[b->nback].url, URL_MAX, "%s", b->url);
+        b->back[b->nback++].scroll = b->scroll;
+        b->nfwd                    = 0;
+    }
+    load_t *l = kzalloc(sizeof(load_t));
+    if (l == NULL) {
+        return;
+    }
+    ksnprintf(l->url, sizeof(l->url), "%s", url);
+    l->method = method;
+    if (form != NULL) {
+        l->form = kmalloc(strlen(form) + 1);
+        if (l->form != NULL) {
+            memcpy(l->form, form, strlen(form) + 1);
+        }
+    }
+    l->width = page_w(w);
+    if (sched_create("web", fetch_main, l, SCHED_PRIO_SHELL) < 0) {
+        kfree(l->form);
+        kfree(l);
+        return;
+    }
+    b->load       = l;
+    b->load_t0    = timer_now_ns();
+    b->addr_focus = 0;
+    set_addr(b, url);
+    gui_redraw(w);
+}
+
+/* What was typed: an address, or words to search for. */
+static void go_typed(window_t *w, const char *typed)
+{
+    while (*typed == ' ') {
+        typed++;
+    }
+    if (*typed == '\0') {
+        navigate(w, HOME, HTTP_GET, NULL, 1);
+        return;
+    }
+    char url[URL_MAX];
+    int  has_space = strchr(typed, ' ') != NULL, has_dot = strchr(typed, '.') != NULL;
+    if (strstr(typed, "://") != NULL || strncmp(typed, "about:", 6) == 0) {
+        ksnprintf(url, sizeof(url), "%s", typed);
+    } else if (!has_space && (has_dot || strncmp(typed, "localhost", 9) == 0)) {
+        ksnprintf(url, sizeof(url), "https://%s", typed);
+    } else {
+        size_t o = (size_t)ksnprintf(url, sizeof(url), "%s", SEARCH);
+        for (const char *c = typed; *c != '\0' && o + 4 < sizeof(url); c++) {
+            const uint8_t ch = (uint8_t)*c;
+            if (ch == ' ') {
+                url[o++] = '+';
+            } else if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '.' || ch == '_') {
+                url[o++] = (char)ch;
+            } else {
+                static const char hex[] = "0123456789ABCDEF";
+                url[o++] = '%', url[o++] = hex[ch >> 4], url[o++] = hex[ch & 15];
+            }
+        }
+        url[o] = '\0';
+    }
+    navigate(w, url, HTTP_GET, NULL, 1);
+}
+
+void web_open_url(const char *url)
+{
+    window_t *w = gui_open(&app_web);
+    if (w != NULL && W(w) != NULL) {
+        navigate(w, url, HTTP_GET, NULL, 1);
+    }
+}
+
+static void history_go(window_t *w, int forward)
+{
+    web_t *b = W(w);
+    if (forward ? b->nfwd == 0 : b->nback == 0) {
+        return;
+    }
+    hist_t *from = forward ? &b->fwd[--b->nfwd] : &b->back[--b->nback];
+    hist_t *to   = forward ? b->back : b->fwd;
+    int    *nto  = forward ? &b->nback : &b->nfwd;
+    if (*nto < HIST_MAX) {
+        ksnprintf(to[*nto].url, URL_MAX, "%s", b->url);
+        to[(*nto)++].scroll = b->scroll;
+    }
+    const int scroll = from->scroll;
+    char      url[URL_MAX];
+    ksnprintf(url, sizeof(url), "%s", from->url);
+    navigate(w, url, HTTP_GET, NULL, 0);
+    b->want_scroll = scroll;
+}
+
+/* -- forms ----------------------------------------------------------------------------------------------- */
+
+static int text_field(const node_t *n)
+{
+    if (n->tag == TAG_TEXTAREA) {
+        return 1;
+    }
+    if (n->tag != TAG_INPUT) {
+        return 0;
+    }
+    const char *t = node_attr(n, "type");
+    return t == NULL || strcmp(t, "text") == 0 || strcmp(t, "search") == 0 || strcmp(t, "email") == 0 ||
+           strcmp(t, "url") == 0 || strcmp(t, "password") == 0 || strcmp(t, "tel") == 0 || strcmp(t, "number") == 0;
+}
+
+static char *field_value(page_t *p, node_t *n)
+{
+    if (n->value == NULL) {
+        n->value = arena_alloc(&p->arena, 512);
+        if (n->value != NULL) {
+            const char *v = node_attr(n, "value");
+            if (n->tag == TAG_TEXTAREA && n->first != NULL && n->first->text != NULL) {
+                v = n->first->text;
+            }
+            ksnprintf(n->value, 512, "%s", v != NULL ? v : "");
+        }
+    }
+    return n->value;
+}
+
+static void urlencode(char *out, size_t cap, size_t *o, const char *s)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    for (; *s != '\0' && *o + 4 < cap; s++) {
+        const uint8_t c = (uint8_t)*s;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+            out[(*o)++] = (char)c;
+        } else if (c == ' ') {
+            out[(*o)++] = '+';
+        } else {
+            out[(*o)++] = '%', out[(*o)++] = hex[c >> 4], out[(*o)++] = hex[c & 15];
+        }
+    }
+    out[*o] = '\0';
+}
+
+static void form_fields(page_t *p, node_t *n, node_t *pressed, char *out, size_t cap, size_t *o)
+{
+    for (node_t *c = n->first; c != NULL; c = c->next) {
+        if (c->type != NODE_ELEMENT) {
+            continue;
+        }
+        const char *name = node_attr(c, "name");
+        const char *val  = NULL;
+        char        opt[256];
+        if (name != NULL && c->tag == TAG_INPUT) {
+            const char *t = node_attr(c, "type");
+            if (text_field(c)) {
+                val = field_value(p, c);
+            } else if (t != NULL && strcmp(t, "hidden") == 0) {
+                val = node_attr(c, "value");
+            } else if (t != NULL && (strcmp(t, "checkbox") == 0 || strcmp(t, "radio") == 0)) {
+                const int on = c->value != NULL ? c->checked : node_attr(c, "checked") != NULL;
+                val          = on ? (node_attr(c, "value") != NULL ? node_attr(c, "value") : "on") : NULL;
+            } else if (c == pressed) {
+                val = node_attr(c, "value");
+            }
+        } else if (name != NULL && c->tag == TAG_TEXTAREA) {
+            val = field_value(p, c);
+        } else if (name != NULL && c->tag == TAG_BUTTON && c == pressed) {
+            val = node_attr(c, "value");
+        } else if (name != NULL && c->tag == TAG_SELECT) {
+            /* The chosen option: the one marked selected, or the first. */
+            node_t *chosen = NULL;
+            for (node_t *op = c->first; op != NULL; op = op->next) {
+                if (op->tag == TAG_OPTION && (chosen == NULL || node_attr(op, "selected") != NULL || op->checked)) {
+                    chosen = op;
+                }
+            }
+            if (chosen != NULL) {
+                val = node_attr(chosen, "value");
+                if (val == NULL && chosen->first != NULL && chosen->first->text != NULL) {
+                    ksnprintf(opt, sizeof(opt), "%s", chosen->first->text);
+                    val = opt;
+                }
+            }
+        }
+        if (name != NULL && val != NULL && *o + 4 < cap) {
+            if (*o > 0) {
+                out[(*o)++] = '&';
+            }
+            urlencode(out, cap, o, name);
+            out[(*o)++] = '=';
+            urlencode(out, cap, o, val);
+        }
+        if (c->tag != TAG_SELECT) {
+            form_fields(p, c, pressed, out, cap, o);
+        }
+    }
+}
+
+static void submit(window_t *w, node_t *from)
+{
+    web_t  *b    = W(w);
+    node_t *form = from;
+    while (form != NULL && form->tag != TAG_FORM) {
+        form = form->parent;
+    }
+    if (form == NULL || b->page == NULL) {
+        return;
+    }
+    char  *query = kmalloc(4096);
+    size_t o     = 0;
+    if (query == NULL) {
+        return;
+    }
+    query[0] = '\0';
+    form_fields(b->page, form, from, query, 4096, &o);
+    const char *action = node_attr(form, "action");
+    const char *method = node_attr(form, "method");
+    char        url[URL_MAX], target[URL_MAX];
+    if (action == NULL || action[0] == '\0' || !url_resolve(b->page->doc.base, action, target, sizeof(target))) {
+        ksnprintf(target, sizeof(target), "%s", b->url);
+    }
+    const int post = method != NULL && (method[0] == 'p' || method[0] == 'P');
+    if (post) {
+        navigate(w, target, HTTP_POST, query, 1);
+    } else {
+        char *q = strchr(target, '?');
+        if (q != NULL) {
+            *q = '\0';
+        }
+        ksnprintf(url, sizeof(url), "%s?%s", target, query);
+        navigate(w, url, HTTP_GET, NULL, 1);
+    }
+    kfree(query);
+}
+
+/* -- drawing ------------------------------------------------------------------------------------------- */
+
+static face_t *face_of(int font)
+{
+    return font == FONT_BOLD ? face_bold : font == FONT_LIGHT ? face_light : face_regular;
+}
+
+static uint32_t argb(uint32_t c)
+{
+    const uint32_t a = c >> 24;
+    return a == 255 ? GFX_RGB(c & 0xFFFFFF) : gfx_rgba(c & 0xFFFFFF, a);
+}
+
+static void draw_item(canvas_t *c, const web_t *b, const page_t *p, const item_t *it, int dy)
+{
+    const int x = it->x, y = it->y - dy;
+    switch (it->kind) {
+    case IT_RECT:
+        if (it->radius > 0 && it->w > 2 * it->radius && it->h > 2 * it->radius) {
+            gfx_rrect(c, x, y, it->w, it->h, it->radius, argb(it->color));
+        } else {
+            gfx_fill(c, x, y, it->w, it->h, argb(it->color));
+        }
+        break;
+    case IT_TEXT: {
+        const int hover = it->link >= 0 && it->link == b->hover_link;
+        const uint32_t col = GFX_RGB(hover ? 0x1748B0 : it->color);
+        if (it->font == FONT_MONO) {
+            ui_mono(c, x, y + it->base - 12, it->text, it->len, col);
+        } else {
+            char buf[512];
+            const int n = it->len < (int)sizeof(buf) - 1 ? it->len : (int)sizeof(buf) - 1;
+            memcpy(buf, it->text, (size_t)n);
+            buf[n] = '\0';
+            text_draw(c, face_of(it->font), it->size, x, y + it->base, col, buf);
+        }
+        if (it->underline || hover) {
+            gfx_fill(c, x, y + it->base + 2, it->w, it->size >= 22 ? 2 : 1, col);
+        }
+        if (it->strike) {
+            gfx_fill(c, x, y + it->base - it->size * 3 / 10, it->w, 1, col);
+        }
+        break;
+    }
+    case IT_IMAGE: {
+        const image_t *im = it->image >= 0 && it->image < p->nimages ? &p->images[it->image] : NULL;
+        if (im != NULL && im->pixels != NULL) {
+            gfx_blit_scaled(c, rect_make(x, y, it->w, it->h), im->pixels, rect_make(0, 0, im->pixels->w, im->pixels->h), 255);
+        } else {
+            gfx_rrect(c, x, y, it->w, it->h, 4, GFX_RGB(0xE7E9EF));
+        }
+        break;
+    }
+    case IT_BULLET:
+        if (it->base == LS_SQUARE) {
+            gfx_fill(c, x, y, it->w, it->h, GFX_RGB(it->color));
+        } else if (it->base == LS_CIRCLE) {
+            gfx_circle(c, FX(x) + FX(it->w) / 2, FX(y) + FX(it->h) / 2, FX(it->w) / 2, GFX_RGB(it->color));
+            gfx_circle(c, FX(x) + FX(it->w) / 2, FX(y) + FX(it->h) / 2, FX(it->w) / 2 - FX(1), GFX_RGB(0xFFFFFF));
+        } else {
+            gfx_circle(c, FX(x) + FX(it->w) / 2, FX(y) + FX(it->h) / 2, FX(it->w) / 2, GFX_RGB(it->color));
+        }
+        break;
+    case IT_FIELD: {
+        node_t     *n    = it->field;
+        const char *type = node_attr(n, "type");
+        const int   focused = p->focus == n;
+        if (n->tag == TAG_INPUT && type != NULL && (strcmp(type, "checkbox") == 0 || strcmp(type, "radio") == 0)) {
+            const int on = n->value != NULL ? n->checked : node_attr(n, "checked") != NULL;
+            const int r  = strcmp(type, "radio") == 0 ? 8 : 4;
+            gfx_rrect(c, x, y, 16, 16, r, GFX_RGB(on ? ui_accent : 0xFFFFFF));
+            gfx_rrect_stroke(c, x, y, 16, 16, r, GFX_RGB(on ? ui_accent : 0xA9AEBA));
+            if (on) {
+                ui_glyph(c, GLYPH_CHECK, x + 8, y + 8, 10, GFX_RGB(0xFFFFFF));
+            }
+            break;
+        }
+        const int button = n->tag == TAG_BUTTON ||
+                           (n->tag == TAG_INPUT && type != NULL && (strcmp(type, "submit") == 0 || strcmp(type, "button") == 0 ||
+                                                                    strcmp(type, "reset") == 0 || strcmp(type, "image") == 0));
+        char label[256];
+        label[0] = '\0';
+        if (button) {
+            gfx_rrect_gradient(c, x, y, it->w, it->h, 8, GFX_RGB(0xFFFFFF), GFX_RGB(0xEEF0F4));
+            gfx_rrect_stroke(c, x, y, it->w, it->h, 8, GFX_RGB(0xC3C7D0));
+            if (n->tag == TAG_BUTTON) {
+                size_t o = 0;
+                for (const node_t *t = n->first; t != NULL && o + 1 < sizeof(label); t = t->next) {
+                    if (t->type == NODE_TEXT) {
+                        for (const char *s = t->text; *s != '\0' && o + 1 < sizeof(label); s++) {
+                            label[o++] = *s == '\n' || *s == '\t' ? ' ' : *s;
+                        }
+                    }
+                }
+                label[o] = '\0';
+            } else {
+                const char *v = node_attr(n, "value");
+                ksnprintf(label, sizeof(label), "%s", v != NULL ? v : strcmp(type, "reset") == 0 ? "Reset" : "Submit");
+            }
+            const char *l = label;
+            while (*l == ' ') {
+                l++;
+            }
+            text_draw_centered(c, face_bold, it->size > 15 ? 14 : it->size, x + it->w / 2, y + it->h / 2 + 5,
+                               GFX_RGB(0x22252E), l);
+            break;
+        }
+        gfx_rrect(c, x, y, it->w, it->h, 8, GFX_RGB(0xFFFFFF));
+        gfx_rrect_stroke(c, x, y, it->w, it->h, 8, GFX_RGB(focused ? ui_accent : 0xC3C7D0));
+        if (focused) {
+            gfx_rrect_stroke(c, x - 1, y - 1, it->w + 2, it->h + 2, 9, gfx_rgba(ui_accent, 90));
+        }
+        canvas_t inner = canvas_sub(c, x + 8, y, it->w - 16, it->h);
+        if (n->tag == TAG_SELECT) {
+            node_t *chosen = NULL;
+            for (node_t *op = n->first; op != NULL; op = op->next) {
+                if (op->tag == TAG_OPTION && (chosen == NULL || node_attr(op, "selected") != NULL || op->checked)) {
+                    chosen = op;
+                }
+            }
+            if (chosen != NULL && chosen->first != NULL && chosen->first->text != NULL) {
+                ksnprintf(label, sizeof(label), "%s", chosen->first->text);
+            }
+            text_draw_ex(&inner, face_regular, 14, 0, it->h / 2 + 5, GFX_RGB(0x22252E), label, 0, it->w - 40);
+            ui_glyph(c, GLYPH_CHEVRON, x + it->w - 14, y + it->h / 2, 10, GFX_RGB(0x6C7180));
+            break;
+        }
+        const char *v = n->value;
+        if (v == NULL) {
+            v = node_attr(n, "value");
+        }
+        const int   pw          = type != NULL && strcmp(type, "password") == 0;
+        const char *placeholder = node_attr(n, "placeholder");
+        if (v != NULL && v[0] != '\0') {
+            if (pw) {
+                char dots[128];
+                size_t k = strlen(v) < 40 ? strlen(v) : 40, o = 0;
+                for (size_t i = 0; i < k; i++) {
+                    memcpy(dots + o, "\xE2\x80\xA2", 3), o += 3;
+                }
+                dots[o] = '\0';
+                text_draw(&inner, face_regular, 14, 0, it->h / 2 + 5, GFX_RGB(0x22252E), dots);
+            } else {
+                /* The end of it in view, where typing happens. */
+                const int full = text_width(face_regular, 14, v);
+                const int off  = focused && full > it->w - 20 ? full - (it->w - 20) : 0;
+                text_draw(&inner, face_regular, 14, -off, it->h / 2 + 5, GFX_RGB(0x22252E), v);
+                if (focused) {
+                    gfx_fill(&inner, full - off + 1, 6, 2, it->h - 12, GFX_RGB(ui_accent));
+                }
+            }
+        } else {
+            if (placeholder != NULL) {
+                text_draw_ex(&inner, face_regular, 14, 0, it->h / 2 + 5, GFX_RGB(0x9AA0AD), placeholder, 0, it->w - 20);
+            }
+            if (focused) {
+                gfx_fill(&inner, 1, 6, 2, it->h - 12, GFX_RGB(ui_accent));
+            }
+        }
+        break;
+    }
+    default: break;
+    }
+}
+
+enum { B_NONE, B_BACK, B_FWD, B_RELOAD, B_HOME, B_ADDR };
+
+static rect_t btn_rect(const window_t *w, int b)
+{
+    switch (b) {
+    case B_BACK: return rect_make(10, 11, 30, 30);
+    case B_FWD: return rect_make(42, 11, 30, 30);
+    case B_RELOAD: return rect_make(74, 11, 30, 30);
+    case B_HOME: return rect_make(106, 11, 30, 30);
+    case B_ADDR: return rect_make(146, 9, w->content->w - 160, 34);
+    default: return rect_make(0, 0, 0, 0);
+    }
+}
+
+static void lock_glyph(canvas_t *c, int x, int y, uint32_t col)
+{
+    gfx_rrect(c, x, y + 6, 12, 9, 2, col);
+    gfx_rrect_stroke(c, x + 2, y, 8, 10, 4, col);
+    gfx_rrect_stroke(c, x + 3, y + 1, 6, 8, 3, col);
+}
+
+static void reload_glyph(canvas_t *c, int cx, int cy, uint32_t col, int stop)
+{
+    if (stop) {
+        path_t         p;
+        static int32_t segs[64][4];
+        path_init(&p, segs, 64);
+        path_stroke(&p, FX(cx - 5), FX(cy - 5), FX(cx + 5), FX(cy + 5), FX(2));
+        path_stroke(&p, FX(cx + 5), FX(cy - 5), FX(cx - 5), FX(cy + 5), FX(2));
+        path_fill(c, &p, col);
+        return;
+    }
+    /* A ring with a gap, and the head of an arrow. */
+    gfx_circle(c, FX(cx), FX(cy), FX(7), col);
+    gfx_circle(c, FX(cx), FX(cy), FX(5), GFX_RGB(0xF3F4F8));
+    gfx_fill(c, cx, cy - 8, 8, 6, GFX_RGB(0xF3F4F8));
+    path_t         p;
+    static int32_t segs[32][4];
+    path_init(&p, segs, 32);
+    path_move(&p, FX(cx + 1), FX(cy - 10));
+    path_line(&p, FX(cx + 6), FX(cy - 6));
+    path_line(&p, FX(cx + 1), FX(cy - 2));
+    path_close(&p);
+    path_fill(c, &p, col);
+}
+
+static void home_glyph(canvas_t *c, int cx, int cy, uint32_t col)
+{
+    path_t         p;
+    static int32_t segs[32][4];
+    path_init(&p, segs, 32);
+    path_move(&p, FX(cx), FX(cy - 8));
+    path_line(&p, FX(cx + 8), FX(cy - 1));
+    path_line(&p, FX(cx - 8), FX(cy - 1));
+    path_close(&p);
+    path_fill(c, &p, col);
+    gfx_fill(c, cx - 5, cy - 1, 10, 8, col);
+    gfx_fill(c, cx - 1, cy + 2, 3, 5, GFX_RGB(0xF3F4F8));
+}
+
+static void w_draw(window_t *w, canvas_t *c)
+{
+    web_t    *b  = W(w);
+    const int cw = w->content->w, ch = w->content->h;
+    const int top = page_top(w), ph = page_h(w);
+    page_t   *p  = b->page;
+
+    /* The page. */
+    gfx_fill(c, 0, top, cw, ph, p != NULL && p->bg != 0 ? argb(p->bg | 0xFF000000u) : GFX_RGB(0xFFFFFF));
+    if (p != NULL) {
+        canvas_t pc = canvas_sub(c, 0, top, cw - 12, ph);
+        for (int i = 0; i < p->nitems; i++) {
+            const item_t *it = &p->items[i];
+            if (it->y + it->h < b->scroll || it->y > b->scroll + ph) {
+                continue;
+            }
+            draw_item(&pc, b, p, it, b->scroll);
+        }
+        /* The scroll bar. */
+        if (p->height > ph) {
+            const int track = ph - 8, thumb = track * ph / p->height < 30 ? 30 : track * ph / p->height;
+            const int pos   = (track - thumb) * b->scroll / (p->height - ph);
+            gfx_rrect(c, cw - 9, top + 4 + pos, 6, thumb, 3, gfx_rgba(0x30333C, b->dragging_bar ? 150 : 90));
+        }
+    }
+    if (b->secure && !b->verified && p != NULL) {
+        gfx_fill(c, 0, BAR_H, cw, STATUS_H, GFX_RGB(0xFFF1D6));
+        char line[160];
+        ksnprintf(line, sizeof(line), "Not verified: %s. Anyone on the way could read or change this page.", b->trust);
+        text_draw_ex(c, face_regular, 12, 14, BAR_H + 16, GFX_RGB(0x8A5A00), line, 0, cw - 28);
+    }
+
+    /* The toolbar. */
+    gfx_fill(c, 0, 0, cw, BAR_H, GFX_RGB(0xF3F4F8));
+    gfx_fill(c, 0, BAR_H - 1, cw, 1, GFX_RGB(0xDCDFE6));
+    for (int k = B_BACK; k <= B_HOME; k++) {
+        const rect_t r       = btn_rect(w, k);
+        const int    enabled = k == B_BACK ? b->nback > 0 : k == B_FWD ? b->nfwd > 0 : 1;
+        const uint32_t col   = GFX_RGB(enabled ? 0x3A3E49 : 0xB4B8C2);
+        if (enabled && b->hover_btn == k) {
+            gfx_rrect(c, r.x, r.y, r.w, r.h, 8, GFX_RGB(0xE3E5EB));
+        }
+        const int cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+        if (k == B_BACK) {
+            ui_glyph(c, GLYPH_BACK, cx, cy, 14, col);
+        } else if (k == B_FWD) {
+            ui_glyph(c, GLYPH_FORWARD, cx, cy, 14, col);
+        } else if (k == B_RELOAD) {
+            reload_glyph(c, cx, cy, col, b->load != NULL && !b->load->done);
+        } else {
+            home_glyph(c, cx, cy, col);
+        }
+    }
+    const rect_t a = btn_rect(w, B_ADDR);
+    gfx_rrect(c, a.x, a.y, a.w, a.h, 17, GFX_RGB(0xFFFFFF));
+    gfx_rrect_stroke(c, a.x, a.y, a.w, a.h, 17, GFX_RGB(b->addr_focus ? ui_accent : 0xD7DAE2));
+    int tx = a.x + 16;
+    if (!b->addr_focus && b->url[0] != '\0' && strncmp(b->url, "about:", 6) != 0) {
+        if (b->secure) {
+            lock_glyph(c, tx, a.y + 9, GFX_RGB(b->verified ? 0x23A55A : 0xE38A00));
+            tx += 20;
+        }
+    }
+    canvas_t ac = canvas_sub(c, tx, a.y, a.x + a.w - tx - 14, a.h);
+    if (b->addr_focus) {
+        if (b->addr_all && b->addr_len > 0) {
+            const int sw = text_width(face_regular, 14, b->addr);
+            gfx_rrect(&ac, -2, 8, sw + 4, a.h - 16, 4, gfx_rgba(ui_accent, 70));
+        }
+        const int full = text_width(face_regular, 14, b->addr);
+        const int off  = full > ac.clip.w - 10 ? full - (ac.clip.w - 10) : 0;
+        text_draw(&ac, face_regular, 14, -off, a.h / 2 + 5, GFX_RGB(0x1D2027), b->addr);
+        if (!b->addr_all) {
+            gfx_fill(&ac, full - off + 1, 9, 2, a.h - 18, GFX_RGB(ui_accent));
+        }
+    } else if (b->url[0] == '\0' || strcmp(b->url, HOME) == 0) {
+        text_draw(&ac, face_regular, 14, 0, a.h / 2 + 5, GFX_RGB(0x9AA0AD), "Search or type an address");
+    } else {
+        /* The host dark, the rest of the address light. */
+        const char *u    = b->url;
+        const char *host = strstr(u, "://");
+        host             = host != NULL ? host + 3 : u;
+        const char *rest = host;
+        while (*rest != '\0' && *rest != '/') {
+            rest++;
+        }
+        char h[160];
+        const size_t hl = (size_t)(rest - host) < sizeof(h) - 1 ? (size_t)(rest - host) : sizeof(h) - 1;
+        memcpy(h, host, hl);
+        h[hl]       = '\0';
+        const int w1 = text_draw(&ac, face_regular, 14, 0, a.h / 2 + 5, GFX_RGB(0x1D2027), h);
+        if (strcmp(rest, "/") != 0) {
+            text_draw_ex(&ac, face_regular, 14, w1, a.h / 2 + 5, GFX_RGB(0x9AA0AD), rest, 0, ac.clip.w - w1);
+        }
+    }
+    /* Loading: a line growing under the toolbar. */
+    if (b->load != NULL && !b->load->done) {
+        const uint64_t ms   = (timer_now_ns() - b->load_t0) / 1000000;
+        const int      span = (int)((uint64_t)cw * (ms < 9000 ? ms + 300 : 9300) / 10000);
+        gfx_fill(c, 0, BAR_H - 2, span, 2, GFX_RGB(ui_accent));
+    }
+    /* Where a link goes, at the foot of the page. */
+    if (p != NULL && b->hover_link >= 0 && b->hover_link < p->nlinks) {
+        char url[URL_MAX];
+        if (url_resolve(p->doc.base, p->links[b->hover_link].href, url, sizeof(url))) {
+            const int tw = text_width(face_regular, 12, url) + 20;
+            const int ww = tw < cw / 2 ? tw : cw / 2;
+            gfx_rrect(c, 8, ch - 30, ww, 22, 8, gfx_rgba(0x1D2027, 225));
+            canvas_t sc = canvas_sub(c, 18, ch - 30, ww - 20, 22);
+            text_draw_ex(&sc, face_regular, 12, 0, 15, GFX_RGB(0xFFFFFF), url, 0, ww - 20);
+        }
+    }
+}
+
+/* -- input ---------------------------------------------------------------------------------------------- */
+
+static void scroll_to(window_t *w, int s)
+{
+    web_t    *b   = W(w);
+    const int max = b->page != NULL && b->page->height > page_h(w) ? b->page->height - page_h(w) : 0;
+    s             = s < 0 ? 0 : s > max ? max : s;
+    if (s != b->scroll) {
+        b->scroll = s;
+        gui_redraw(w);
+    }
+}
+
+static void follow(window_t *w, int link)
+{
+    web_t *b = W(w);
+    if (b->page == NULL || link < 0 || link >= b->page->nlinks) {
+        return;
+    }
+    const char *href = b->page->links[link].href;
+    if (href[0] == '#') {
+        return; /* a place in this page: not followed (yet) */
+    }
+    char url[URL_MAX];
+    if (url_resolve(b->page->doc.base, href, url, sizeof(url))) {
+        navigate(w, url, HTTP_GET, NULL, 1);
+    }
+}
+
+static int btn_at(const window_t *w, int x, int y)
+{
+    for (int k = B_BACK; k <= B_ADDR; k++) {
+        if (rect_contains(btn_rect(w, k), x, y)) {
+            return k;
+        }
+    }
+    return B_NONE;
+}
+
+static void press(window_t *w, int k)
+{
+    web_t *b = W(w);
+    switch (k) {
+    case B_BACK: history_go(w, 0); break;
+    case B_FWD: history_go(w, 1); break;
+    case B_RELOAD:
+        if (b->load != NULL && !b->load->done) {
+            drop_load(b);
+        } else if (b->url[0] != '\0') {
+            const int s = b->scroll;
+            char      url[URL_MAX];
+            ksnprintf(url, sizeof(url), "%s", b->url);
+            navigate(w, url, HTTP_GET, NULL, 0);
+            b->want_scroll = s;
+        }
+        break;
+    case B_HOME: navigate(w, HOME, HTTP_GET, NULL, 1); break;
+    case B_ADDR:
+        b->addr_focus = 1;
+        b->addr_all   = 1;
+        set_addr(b, b->url);
+        if (b->page != NULL) {
+            b->page->focus = NULL;
+        }
+        break;
+    default: break;
+    }
+    gui_redraw(w);
+}
+
+static void type_into(char *buf, size_t cap, int *len, const gui_event_t *e)
+{
+    if (e->key == '\b') {
+        while (*len > 0 && ((uint8_t)buf[*len - 1] & 0xC0) == 0x80) {
+            (*len)--;
+        }
+        if (*len > 0) {
+            (*len)--;
+        }
+    } else if (e->key >= 32 && e->key < 0x100 && *len + 2 < (int)cap) {
+        if (e->key < 0x80) {
+            buf[(*len)++] = (char)e->key;
+        } else {
+            buf[(*len)++] = (char)(0xC0 | (e->key >> 6));
+            buf[(*len)++] = (char)(0x80 | (e->key & 0x3F));
+        }
+    }
+    buf[*len] = '\0';
+}
+
+static void w_event(window_t *w, const gui_event_t *e)
+{
+    web_t    *b   = W(w);
+    page_t   *p   = b->page;
+    const int top = page_top(w);
+    switch (e->type) {
+    case GUI_MOUSE_DOWN: {
+        if (e->y < BAR_H) {
+            const int k = btn_at(w, e->x, e->y);
+            press(w, k);
+            if (k != B_ADDR) {
+                b->addr_focus = 0;
+            }
+            break;
+        }
+        b->addr_focus = 0;
+        if (p != NULL && p->height > page_h(w) && e->x >= w->content->w - 12) {
+            b->dragging_bar = 1;
+            b->drag_y0      = e->y;
+            b->drag_scroll0 = b->scroll;
+            break;
+        }
+        if (p == NULL) {
+            break;
+        }
+        node_t   *f    = NULL;
+        const int link = layout_hit(p, e->x, e->y - top + b->scroll, &f);
+        p->focus       = NULL;
+        if (f != NULL) {
+            const char *type = node_attr(f, "type");
+            if (text_field(f)) {
+                p->focus = f;
+                field_value(p, f);
+            } else if (f->tag == TAG_INPUT && type != NULL && (strcmp(type, "checkbox") == 0 || strcmp(type, "radio") == 0)) {
+                if (f->value == NULL) {
+                    f->checked = node_attr(f, "checked") != NULL;
+                    field_value(p, f);
+                }
+                f->checked = strcmp(type, "radio") == 0 ? 1 : !f->checked;
+            } else if (f->tag == TAG_SELECT) {
+                /* The next option, round and round. */
+                node_t *first = NULL, *cur = NULL, *next = NULL;
+                for (node_t *op = f->first; op != NULL; op = op->next) {
+                    if (op->tag != TAG_OPTION) {
+                        continue;
+                    }
+                    first = first == NULL ? op : first;
+                    if (cur != NULL && next == NULL) {
+                        next = op;
+                    }
+                    if (node_attr(op, "selected") != NULL || op->checked) {
+                        cur = op;
+                    }
+                }
+                cur  = cur != NULL ? cur : first;
+                next = next != NULL ? next : first;
+                for (node_t *op = f->first; op != NULL; op = op->next) {
+                    op->checked = op == next;
+                    for (attr_t *a = op->attrs; a != NULL; a = a->next) {
+                        if (strcmp(a->name, "selected") == 0) {
+                            a->name = "was-selected";
+                        }
+                    }
+                }
+            } else {
+                const char *t = node_attr(f, "type");
+                if (f->tag == TAG_BUTTON ? (t == NULL || strcmp(t, "submit") == 0) : (t != NULL && (strcmp(t, "submit") == 0 || strcmp(t, "image") == 0))) {
+                    submit(w, f);
+                    break;
+                }
+            }
+            gui_redraw(w);
+            break;
+        }
+        b->pressed_link = link;
+        gui_redraw(w);
+        break;
+    }
+    case GUI_MOUSE_UP:
+        b->dragging_bar = 0;
+        if (p != NULL && e->y >= top && b->pressed_link >= 0) {
+            node_t   *f;
+            const int link = layout_hit(p, e->x, e->y - top + b->scroll, &f);
+            if (link == b->pressed_link) {
+                follow(w, link);
+            }
+        }
+        b->pressed_link = -1;
+        break;
+    case GUI_MOUSE_MOVE: {
+        if (b->dragging_bar && p != NULL) {
+            const int track = page_h(w) - 8;
+            scroll_to(w, b->drag_scroll0 + (e->y - b->drag_y0) * p->height / (track > 0 ? track : 1));
+            break;
+        }
+        int link = -1;
+        if (p != NULL && e->y >= top) {
+            node_t *f;
+            link = layout_hit(p, e->x, e->y - top + b->scroll, &f);
+        }
+        const int hb = e->y < BAR_H ? btn_at(w, e->x, e->y) : B_NONE;
+        if (link != b->hover_link || hb != b->hover_btn) {
+            b->hover_link = link;
+            b->hover_btn  = hb;
+            gui_set_cursor(hb == B_ADDR ? CURSOR_TEXT : CURSOR_ARROW);
+            gui_redraw(w);
+        }
+        break;
+    }
+    case GUI_LEAVE:
+        if (b->hover_link >= 0 || b->hover_btn != B_NONE) {
+            b->hover_link = -1;
+            b->hover_btn  = B_NONE;
+            gui_redraw(w);
+        }
+        break;
+    case GUI_WHEEL: scroll_to(w, b->scroll + e->wheel * 60); break;
+    case GUI_KEY: {
+        const uint16_t k = e->key;
+        if ((e->mods & MOD_CTRL) && (k == 'l' || k == 'L')) {
+            press(w, B_ADDR);
+            break;
+        }
+        if ((e->mods & MOD_ALT) && k == KEY_LEFT) {
+            history_go(w, 0);
+            break;
+        }
+        if ((e->mods & MOD_ALT) && k == KEY_RIGHT) {
+            history_go(w, 1);
+            break;
+        }
+        if (k == KEY_F1 + 4 || ((e->mods & MOD_CTRL) && (k == 'r' || k == 'R'))) {
+            press(w, B_RELOAD);
+            break;
+        }
+        if (b->addr_focus) {
+            if (k == '\n') {
+                char typed[URL_MAX];
+                ksnprintf(typed, sizeof(typed), "%s", b->addr);
+                b->addr_focus = 0;
+                go_typed(w, typed);
+            } else if (k == 0x1B) {
+                b->addr_focus = 0;
+                set_addr(b, b->url);
+            } else {
+                if (b->addr_all && (k == '\b' || (k >= 32 && k < 0x100))) {
+                    b->addr_len = 0;
+                    b->addr[0]  = '\0';
+                }
+                b->addr_all = 0;
+                type_into(b->addr, sizeof(b->addr), &b->addr_len, e);
+            }
+            gui_redraw(w);
+            break;
+        }
+        if (p != NULL && p->focus != NULL) {
+            char *v = field_value(p, p->focus);
+            if (v != NULL) {
+                int len = (int)strlen(v);
+                if (k == '\n' && p->focus->tag != TAG_TEXTAREA) {
+                    submit(w, p->focus);
+                    break;
+                }
+                if (k == '\n') {
+                    if (len + 2 < 512) {
+                        v[len++] = '\n', v[len] = '\0';
+                    }
+                } else if (k == 0x1B) {
+                    p->focus = NULL;
+                } else {
+                    type_into(v, 512, &len, e);
+                }
+                gui_redraw(w);
+                break;
+            }
+        }
+        const int ph = page_h(w);
+        switch (k) {
+        case KEY_DOWN: scroll_to(w, b->scroll + 50); break;
+        case KEY_UP: scroll_to(w, b->scroll - 50); break;
+        case KEY_PGDN: case ' ': scroll_to(w, b->scroll + ph - 60); break;
+        case KEY_PGUP: scroll_to(w, b->scroll - ph + 60); break;
+        case KEY_HOME: scroll_to(w, 0); break;
+        case KEY_END: scroll_to(w, 1 << 30); break;
+        case '\b': history_go(w, 0); break;
+        default: break;
+        }
+        break;
+    }
+    default: break;
+    }
+}
+
+static void adopt_images(window_t *w)
+{
+    web_t  *b = W(w);
+    load_t *l = b->load;
+    if (l == NULL || b->page == NULL || l->page != b->page) {
+        return;
+    }
+    sched_preempt_disable();
+    const int n = l->ngot, nf = l->nfailed;
+    struct {
+        node_t    *node;
+        surface_t *s;
+    } got[IMAGES_MAX];
+    node_t *failed[IMAGES_MAX];
+    memcpy(got, l->got, sizeof(got[0]) * (size_t)n);
+    memcpy(failed, l->failed, sizeof(node_t *) * (size_t)nf);
+    l->ngot    = 0;
+    l->nfailed = 0;
+    sched_preempt_enable();
+    page_t *p = b->page;
+    for (int i = 0; i < n; i++) {
+        int placed = 0;
+        for (int k = 0; k < p->nimages && !placed; k++) {
+            if (p->images[k].node == got[i].node && p->images[k].pixels == NULL) {
+                p->images[k].pixels = got[i].s;
+                placed              = 1;
+            }
+        }
+        if (!placed) {
+            surface_free(got[i].s);
+        }
+    }
+    for (int i = 0; i < nf; i++) {
+        for (int k = 0; k < p->nimages; k++) {
+            if (p->images[k].node == failed[i]) {
+                p->images[k].failed = 1;
+            }
+        }
+    }
+    if (n > 0 || nf > 0) {
+        b->relayout = 1;
+    }
+}
+
+static void w_tick(window_t *w)
+{
+    web_t  *b = W(w);
+    load_t *l = b->load;
+    if (l != NULL && l->done && l->page != NULL && l->page != b->page) {
+        /* A page has come: it replaces the one shown. */
+        sched_preempt_disable();
+        page_t *p = l->page;
+        sched_preempt_enable();
+        free_page(b->page);
+        b->page = p;
+        ksnprintf(b->url, sizeof(b->url), "%s", l->r.url[0] != '\0' ? l->r.url : l->url);
+        b->secure   = l->r.secure;
+        b->verified = l->r.verified;
+        ksnprintf(b->trust, sizeof(b->trust), "%s", l->r.trust);
+        b->scroll     = 0;
+        b->hover_link = -1;
+        if (b->want_scroll > 0) {
+            b->scroll      = b->want_scroll;
+            b->want_scroll = 0;
+        }
+        set_addr(b, b->url);
+        gui_set_title(w, p->doc.title[0] != '\0' ? p->doc.title : "Web");
+        if (p->width != page_w(w)) {
+            b->relayout = 1;
+        }
+        scroll_to(w, b->scroll);
+        gui_redraw(w);
+    }
+    adopt_images(w);
+    if (l != NULL && l->phase == 3 && l->ngot == 0 && l->nfailed == 0) {
+        /* All its pictures in: the loader is done with. */
+        b->load = NULL;
+        kfree(l->form);
+        kfree(l);
+        gui_redraw(w);
+    }
+    const uint64_t now = timer_now_ns() / 1000000;
+    if (b->relayout && b->page != NULL && now - b->last_layout_ms > 250) {
+        b->relayout       = 0;
+        b->last_layout_ms = now;
+        layout_page(b->page, page_w(w));
+        scroll_to(w, b->scroll);
+        gui_redraw(w);
+    }
+    if (b->load != NULL && !b->load->done) {
+        gui_redraw(w); /* the line under the toolbar grows */
+    }
+}
+
+static void w_resized(window_t *w)
+{
+    web_t *b = W(w);
+    if (b->page != NULL && b->page->width != page_w(w)) {
+        b->relayout = 1;
+    }
+    gui_redraw(w);
+}
+
+static void w_open(window_t *w)
+{
+    web_t *b = kzalloc(sizeof(web_t));
+    w->priv  = b;
+    if (b == NULL) {
+        return;
+    }
+    b->hover_link   = -1;
+    b->pressed_link = -1;
+    w->title_bg     = 0xF3F4F8;
+    net_info_t n;
+    net_info(&n);
+    navigate(w, HOME, HTTP_GET, NULL, 0);
+}
+
+static void w_close(window_t *w)
+{
+    web_t *b = W(w);
+    if (b == NULL) {
+        return;
+    }
+    drop_load(b);
+    free_page(b->page);
+    kfree(b);
+    w->priv = NULL;
+}
+
+const app_t app_web = {
+    .name = "Web", .icon = ICON_WEB, .w = 1040, .h = 680, .min_w = 480, .min_h = 300, .flags = APP_SEAMLESS,
+    .open = w_open, .draw = w_draw, .event = w_event, .tick = w_tick, .tick_ms = 50, .close = w_close,
+    .resized = w_resized,
+};

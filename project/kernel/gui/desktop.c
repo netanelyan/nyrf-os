@@ -414,7 +414,7 @@ void desktop_glass(canvas_t *c, rect_t r, int radius, uint32_t tint)
 #define DOCK_RADIUS 22
 #define DOCK_LIFT   14 /* how far a hovered icon rises */
 
-static const app_t *const pinned[] = { &app_terminal, &app_files, &app_monitor, &app_settings, &app_calc,
+static const app_t *const pinned[] = { &app_terminal, &app_web, &app_files, &app_monitor, &app_settings, &app_calc,
                                         &app_comet, &app_about };
 #define PINNED   ((int)(sizeof(pinned) / sizeof(pinned[0])))
 #define DOCK_MAX 12

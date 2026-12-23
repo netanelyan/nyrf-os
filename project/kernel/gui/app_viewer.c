@@ -1,6 +1,6 @@
 /* Viewer: pictures.
  *
- * A PNG opens fitted to the window - never past its own size - on a dark
+ * A picture - PNG or JPEG - opens fitted to the window - never past its own size - on a dark
  * ground, with a bar along the bottom: the previous and next picture in the
  * folder, its name and size, the zoom, and a button that makes it the
  * wallpaper. The wheel zooms about the pointer, a drag moves the picture,
@@ -60,12 +60,26 @@ static viewer_t *V(const window_t *w)
     return (viewer_t *)w->priv;
 }
 
+static int ends_ci(const char *name, const char *ext)
+{
+    const size_t n = strlen(name), k = strlen(ext);
+    if (n <= k) {
+        return 0;
+    }
+    for (size_t i = 0; i < k; i++) {
+        if ((name[n - k + i] | 0x20) != ext[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 int viewer_handles(const char *name)
 {
-    const size_t n = strlen(name);
-    return n > 4 && name[n - 4] == '.' && (name[n - 3] | 0x20) == 'p' && (name[n - 2] | 0x20) == 'n' &&
-           (name[n - 1] | 0x20) == 'g';
+    return ends_ci(name, ".png") || ends_ci(name, ".jpg") || ends_ci(name, ".jpeg");
 }
+
+surface_t *jpeg_decode(const uint8_t *data, size_t len, const char **why);
 
 /* -- loading ----------------------------------------------------------------------------- */
 
@@ -79,7 +93,8 @@ int picture_load(const char *path, surface_t **mip, int max, const char **why)
         *why = "the file could not be read";
         return 0;
     }
-    mip[0] = png_decode((const uint8_t *)data, len, why);
+    const uint8_t *b = (const uint8_t *)data;
+    mip[0]           = len > 2 && b[0] == 0xFF && b[1] == 0xD8 ? jpeg_decode(b, len, why) : png_decode(b, len, why);
     kfree(data);
     if (mip[0] == NULL) {
         return 0;

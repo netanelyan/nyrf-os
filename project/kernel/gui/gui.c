@@ -465,7 +465,9 @@ static void run_requests(void)
         case GUI_REQ_OPEN: {
             const app_t *app = gui_app_by_name(r->text[0]);
             vfs_node_t  *node;
-            if (app != NULL) {
+            if (strncmp(r->text[0], "http://", 7) == 0 || strncmp(r->text[0], "https://", 8) == 0) {
+                web_open_url(r->text[0]);
+            } else if (app != NULL) {
                 gui_open(app);
             } else if (vfs_lookup(r->text[0], NULL, &node) == VFS_OK) {
                 if (node->type == VFS_DIR) {

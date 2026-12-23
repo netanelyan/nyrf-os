@@ -83,7 +83,7 @@ const app_t app_about = {
 const app_t *gui_app_by_name(const char *name)
 {
     static const app_t *const all[] = { &app_terminal, &app_files, &app_monitor, &app_settings, &app_calc,
-                                        &app_about, &app_editor, &app_comet, &app_viewer };
+                                        &app_about, &app_editor, &app_comet, &app_viewer, &app_web };
     for (unsigned i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
         const char *n = all[i]->name;
         /* Case-blind, and on the first word: "about" opens "About nyrf". */

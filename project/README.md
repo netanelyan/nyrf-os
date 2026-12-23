@@ -422,6 +422,53 @@ of the shell lock, so the other terminals carry on. `make run` gives the
 machine QEMU's user-mode network (`-nic user,model=e1000`); `make check`
 keeps `-net none`, so the network is never part of what the check measures.
 
+## The web
+
+**Web** ([`kernel/gui/app_web.c`](kernel/gui/app_web.c)) is a browser on an
+engine written for it ([`kernel/web/`](kernel/web/)), with no outside code:
+
+- **HTML** ([`html.c`](kernel/web/html.c)): a tokenizer and the
+  tree-building rules real pages depend on. That covers implied end tags,
+  void elements, the raw text of script and style, character references by
+  name and number (Windows-1252 included), and Latin-1 pages.
+- **CSS** ([`css.c`](kernel/web/css.c)): the page's `<style>` and linked
+  stylesheets (fetched in document order), `style=""`, and the old
+  presentational attributes. Selectors cover tags, classes, ids, attributes,
+  `:first-child`, `:last-child`, `:not()`, and the four combinators. Rules
+  are bucketed by their rightmost part, so an element only tests the few
+  that could match it. The cascade follows specificity, order and
+  `!important`. Custom properties are supported with `var()`, `@media` is
+  evaluated against the window's width, and `light-dark()` takes the light
+  value. A rule that needs `:hover` or `::before` never matches. A
+  "visually hidden" box (positioned off the page, clipped to nothing, or at
+  opacity 0) is not drawn.
+- **Layout** ([`layout.c`](kernel/web/layout.c)): block boxes with
+  collapsing margins, lines of words on a shared baseline, and text-align.
+  It handles inline blocks, lists with every marker kind, tables in two
+  passes (each column between its narrowest and widest), images scaled to
+  their column, and form fields. Text is Inter; `<pre>` and `<code>` use
+  the terminal's bitmap font.
+- **Pictures**: PNG, and JPEG baseline and progressive
+  ([`kernel/gfx/jpeg.c`](kernel/gfx/jpeg.c)), checked against the Windows
+  wallpapers on the host (a 3840x2400 progressive JPEG in 241 ms).
+
+A page is fetched, parsed, styled and laid out by a task of its own, and
+handed to the window whole. That same task then fetches the page's
+pictures, and the window lays the page out again as they arrive. The
+address bar searches when what is typed is not an address. Back, forward,
+reload and home all work, as do links, forms (GET and POST, with text
+fields, checkboxes, radios and selects), Ctrl+L, Alt+arrows and F5. A file
+that is not a page downloads into `~/Downloads`. The lock is green when TLS
+1.3 and the certificate both check out. It is orange when the certificate
+does not, with a line saying why, and absent for plain HTTP.
+
+It depends on no one's service. The start page is its own, and searches go
+to DuckDuckGo's plain-HTML edition, which needs no script and keeps no
+history. There is no JavaScript, no cookie store, and nothing is written
+about where it has been. Pages built for script engines (single-page apps)
+show what their HTML has, which is often little. Wikipedia, Hacker News,
+DuckDuckGo, Lobsters, text-only news sites and documentation read well.
+
 ## The desktop
 
 [`kernel/gui/`](kernel/gui/) puts a desktop on the framebuffer: windows with
@@ -559,6 +606,9 @@ a calibration error that a 10 ms window cannot.
 | `kernel/dev/ahci.c` | PCI configuration, and SATA disks through AHCI |
 | `kernel/gfx/gfx.c`, `raster.c`, `ttf.c` | surfaces and drawing; paths; TrueType and text |
 | `kernel/gfx/png.c`, `kernel/lib/zlib.c` | PNG both ways; inflate (raw, zlib, gzip) and deflate |
+| `kernel/gfx/jpeg.c` | JPEG, baseline and progressive |
+| `kernel/web/html.c`, `css.c`, `layout.c` | the web engine: tree, styles, boxes |
+| `kernel/net/*.c`, `kernel/lib/crypto.c`, `pubkey.c` | the network stack, TLS 1.3, certificates |
 | `kernel/gui/gui.c`, `wm.c`, `desktop.c` | the compositor; windows; wallpaper, top bar, dock, toasts |
 | `kernel/gui/launcher.c`, `icons.c`, `widgets.c` | the launcher; icons; the pieces apps share |
 | `kernel/gui/app_*.c` | the apps, one file each |

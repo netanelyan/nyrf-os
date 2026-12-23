@@ -88,10 +88,15 @@ project/
     │                             the path rasterizer
     ├── gfx/ttf.c                 TrueType: outlines, kerning, a glyph cache
     ├── gfx/png.c                 PNG: every colour type and depth, Adam7; encoding
+    ├── gfx/jpeg.c                JPEG: baseline and progressive
+    ├── web/html.c                HTML: tokenizer, tree building, entities
+    ├── web/css.c                 CSS: selectors, cascade, var(), @media
+    ├── web/layout.c              boxes, lines, lists, tables, images, fields
     ├── gui/gui.c                 the compositor: damage, layers, the desktop task
     ├── gui/wm.c                  windows: focus, frames, drag, resize, snap, animation
     ├── gui/desktop.c             wallpapers, the top bar, the dock, toasts
     ├── gui/launcher.c, icons.c, widgets.c   search; icons; shared widgets
+    ├── gui/app_web.c             Web: the browser
     ├── gui/app_*.c               Terminal, Files, Text, Viewer, Monitor,
     │                             Settings, Calculator, About, Comet
     ├── lib/string.c, fmt.c       mem*/str* and a freestanding vsnprintf

@@ -219,6 +219,43 @@ static void render(canvas_t *c, int id, int x, int y, int size)
         path_fill(c, &p, GFX_RGB(0x2f7d4f));
         break;
     }
+    case ICON_WEB: {
+        base(c, x, y, size, 0x4fd6c8, 0x2a63e6);
+        /* A globe: its rim, a meridian, the equator and two parallels; a light behind. */
+        const int32_t cx = U(32) + FX(x), cy = U(32) + FX(y);
+        gfx_circle(c, cx, cy, U(20), gfx_rgba(0xFFFFFF, 60));
+        path_circle(&p, cx, cy, U(19));
+        hole(&p, cx, cy, U(16));
+        path_fill(c, &p, gfx_rgba(0xFFFFFF, 250));
+        path_init(&p, segs, 4096);
+        const int32_t k = (int32_t)((int64_t)U(8) * 1131 / 2048), kv = (int32_t)((int64_t)U(18) * 1131 / 2048);
+        /* The meridian, an ellipse 8 wide and 18 tall, as a ring of two. */
+        for (int ring = 0; ring < 2; ring++) {
+            const int32_t rx = ring == 0 ? U(9) : U(6), ry = U(18) - (ring == 0 ? 0 : U(1));
+            const int32_t kx = (int32_t)((int64_t)rx * 1131 / 2048), ky = (int32_t)((int64_t)ry * 1131 / 2048);
+            if (ring == 0) {
+                path_move(&p, cx + rx, cy);
+                path_cubic(&p, cx + rx, cy - ky, cx + kx, cy - ry, cx, cy - ry);
+                path_cubic(&p, cx - kx, cy - ry, cx - rx, cy - ky, cx - rx, cy);
+                path_cubic(&p, cx - rx, cy + ky, cx - kx, cy + ry, cx, cy + ry);
+                path_cubic(&p, cx + kx, cy + ry, cx + rx, cy + ky, cx + rx, cy);
+            } else {
+                path_move(&p, cx + rx, cy);
+                path_cubic(&p, cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry);
+                path_cubic(&p, cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy);
+                path_cubic(&p, cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry);
+                path_cubic(&p, cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy);
+            }
+            path_close(&p);
+        }
+        (void)k;
+        (void)kv;
+        path_stroke(&p, U(14) + FX(x), U(32) + FX(y), U(50) + FX(x), U(32) + FX(y), U(3));
+        path_stroke(&p, U(18) + FX(x), U(23) + FX(y), U(46) + FX(x), U(23) + FX(y), U(2) + 64);
+        path_stroke(&p, U(18) + FX(x), U(41) + FX(y), U(46) + FX(x), U(41) + FX(y), U(2) + 64);
+        path_fill(c, &p, gfx_rgba(0xFFFFFF, 235));
+        break;
+    }
     case ICON_PICTURE: {
         /* A picture in a list: the print alone. */
         path_rrect(&p, U(7) + FX(x), U(12) + FX(y), U(50), U(40), U(5));
