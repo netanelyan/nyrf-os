@@ -384,6 +384,17 @@ converted. Any other disk is never written: the disk booted from has a
 partition table, and is left alone. Delete `home.img` for a home directory
 as the initrd has it.
 
+**Archives** ([`cmd_archive.c`](kernel/shell/cmd_archive.c)), so files travel
+to and from other computers in the shapes they already come in: `gzip` and
+`gunzip`, `tar -c|t|x[z]f` (ustar, gzipped with `z`, recognised by its magic
+on the way in either way), and `zip` and `unzip [-l] [-d dir]`, which
+deflate where that is smaller, store where not, and check every CRC.
+Folders are taken whole. Unpacking refuses absolute names and any `..`, so
+no archive can write outside where it is unpacked. Checked both ways
+against Python's zipfile, tarfile and gzip: what nyrf makes opens there
+byte for byte, what they make unpacks here, and a zip whose entry was
+`../../evil.txt` leaves that entry out.
+
 ## Programs
 
 Programs run in ring 3, each in an address space of its own
