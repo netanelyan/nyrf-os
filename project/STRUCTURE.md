@@ -6,6 +6,11 @@ boot flow as `poc1/`, but `serial` moved into `kernel/dev/`, headers moved into
 `include/`, and the entry stub moved under `kernel/arch/x86_64/`. `poc1/` is
 frozen as the proof snapshot; `project/` is the tree that grows from here.
 
+It has since grown POC 2: ACPI, the APICs, the calibrated clock, the
+scheduler, input, and the terminal and shell. [`README.md`](README.md) covers
+those, with the criteria and measurements; these notes cover the boot path and
+the foundations under them, and map the rest.
+
 ## The one idea to hold on to
 
 There are **two separate programs** in this directory, built by two different
@@ -45,24 +50,34 @@ project/
     ├── arch/x86_64/entry.asm     _start: boot page tables, jump to the higher
     │                             half, stack setup, call into C
     ├── arch/x86_64/gdt.c, tss.c  our own GDT and TSS (IST1 for #DF)
-    ├── arch/x86_64/idt.c, isr.asm  256 stubs, handler registration, dump
+    ├── arch/x86_64/idt.c, isr.asm  256 stubs; faults dumped, interrupts dispatched
+    │                             and timed; the IRQ path is also the context switch
     ├── arch/x86_64/pic.c         8259s remapped to 32-47 and masked
     ├── arch/x86_64/lapic.c       Local APIC enable, EOI, self-IPI test
-    ├── acpi/acpi.c               RSDP -> XSDT -> MADT
-    ├── dev/hpet.c                the clock the other clocks are calibrated with
-    ├── time/timer.c              calibration, the 1000 Hz tick, jitter statistics
+    ├── arch/x86_64/ioapic.c      IO APIC: ISA lines to vectors, MADT overrides
+    ├── acpi/acpi.c               RSDP -> XSDT -> MADT, HPET
+    ├── dev/hpet.c, pit.c, rtc.c  the ruler (or its fallback) and the wall clock
+    ├── time/timer.c              calibration, the 1000 Hz tick, jitter statistics,
+    │                             lost-tick catch-up, the clock API
+    ├── time/stats.c              the shell's measurements, the kernel's delay bounds
     ├── sched/sched.c             fixed-priority preemptive scheduler
     ├── sched/sched_test.c        its self-test; also shows how to write a task
     ├── lib/histogram.c           constant-time recording, median / p99 / max
-    ├── main.c                    kernel_main: bring-up order, test pattern,
-    │                             then the periodic jitter report
+    ├── main.c                    kernel_main: bring-up order, self-tests, devices,
+    │                             then the shell; main ends
     ├── mm/pmm.c                  physical memory manager (bitmap, 4 KiB pages)
     ├── mm/vmm.c                  our own 4-level page tables, direct map, W^X
     ├── mm/heap.c                 kmalloc/kfree: size classes + mapped pages
-    ├── lib/string.c              memset/memcpy the compiler may emit calls to
+    ├── input/input.c             the queue the keyboards and the mouse feed
+    ├── dev/ps2kbd.c, ps2mouse.c  the 8042's two ports
     ├── dev/serial.c              16550 UART driver (compiled into BOTH halves)
+    ├── dev/serial_tx.c, serial_input.c   COM1 output ring; COM1 as a keyboard
+    ├── term/                     the terminal emulator, glyphs, themes, fonts
+    ├── shell/                    nysh: editor, prompts, plugins, commands
+    ├── lib/string.c, fmt.c       mem*/str* and a freestanding vsnprintf
     └── link.ld                   loaded at 0x100000, linked at
                                   0xFFFFFFFF80100000; section layout
+tools/                            check.py (the make check harness), bdf2c.py
 ```
 
 ## Read them in this order
@@ -83,9 +98,10 @@ A packed struct, 72 bytes, carrying:
 
 - **framebuffer**: `fb_base`, `fb_size`, `width`, `height`, `stride`,
   `pixel_format`
-- **memory map**: `mmap_ptr`, `mmap_size`, `desc_size` — collected now, used by
-  the future physical memory manager
-- **ACPI**: `rsdp` — collected now, used by the future APIC timer
+- **memory map**: `mmap_ptr`, `mmap_size`, `desc_size` — what the physical
+  memory manager is built from
+- **ACPI**: `rsdp` — where `kernel/acpi/` starts looking for the APICs and
+  the HPET
 - **`magic`** = `"NYRFOS01"`. The kernel refuses to draw if it does not match,
   so a wrong pointer becomes a clean stop instead of garbage on screen.
 
@@ -176,31 +192,27 @@ single glance in GDB.
 Why a separate stack at all: the firmware stack lives in memory the kernel is
 free to reclaim.
 
-## `kernel/main.c` — the whole POC kernel
+## `kernel/main.c` — the boot sequence
 
-`serial_init`, verify magic, then one nested loop drawing a **graded** test
-pattern, then halt. The pattern is chosen to fail visibly:
-
-- three vertical bars (R/G/B), each a dark→bright ramp → a swapped RGB/BGR
-  order shows up as red and blue trading places, and banding is visible too
-- a one-pixel white frame → if `stride` were confused with `width`, the frame
-  would run diagonally instead of square
-
-A single filled rectangle would have caught neither. `pack()` handles both byte
-orders so the kernel never needs `uefi.h`.
-
-Since the POC it brings up, in this order, before drawing: GDT/TSS/IDT,
-the PMM, the VMM (own page tables, switch to them), the heap, ACPI, boot
-memory reclaim, PIC masking, the Local APIC, the HPET and the tick, the
-scheduler. Each runs a self-test on every boot. The framebuffer is now written
-through the direct map. `sched_init()` turns `kernel_main` into the task
-"main", which ends in a loop that sleeps and prints the tick statistics.
+`serial_init`, verify magic, then everything in dependency order: GDT, TSS
+and IDT; the PMM, the VMM (own page tables, switch to them), the heap; ACPI,
+boot memory reclaim, PIC masking, the Local APIC; the HPET (or the PIT) and
+the tick, which is where interrupts are enabled; the scheduler. Each of those
+runs a self-test on every boot, and their time is logged. Then the IO APIC,
+the terminal on the framebuffer, the keyboard, mouse and serial input - set up
+with interrupts closed, see the comment there - the serial writer, and the
+shell task; `kernel_main`, the task "main" since `sched_init()`, then ends.
+The README's "Flow" section has the sequence with what each step does.
 
 `NYRF_TEST_FAULT=1..6` (via `KERNEL_CFLAGS_EXTRA`) provokes, in turn: #DE,
 #PF on an unmapped address, #PF writing into `.text`, #PF executing from
 `.bss` (NX), #PF on a null read, and #DF from a task that overflows its stack.
 3 to 5 prove the page tables enforce what they claim; 6 proves the page below a
 task's stack is unmapped and that IST1 does its job.
+
+POC 1's graded test pattern lives on as the shell's `pattern`
+(`term_test_pattern()` in `kernel/term/terminal.c`), which draws it over the
+whole screen until a key. `pack()` there handles both byte orders.
 
 ## `kernel/mm/pmm.c` — physical memory manager
 
@@ -348,9 +360,16 @@ Highest priority runs, equal priorities take turns of one tick.
 
 ## `kernel/dev/serial.c` — 16550 UART on COM1
 
-Polled, interrupt-free, `outb`/`inb` inline asm. `serial_init` sets divisor 1
-(115200 baud), 8N1, FIFOs on. Plus `serial_putc/puts/put_hex/put_dec` and a
-tiny `serial_printf` supporting `%s %x %u %c %%`.
+Polled, `outb`/`inb` inline asm. `serial_init` sets divisor 1 (115200 baud),
+8N1, FIFOs on. Plus `serial_putc/puts/put_hex/put_dec` and a tiny
+`serial_printf` supporting `%s %x %u %c %%`.
+
+In the kernel, once the scheduler runs, output goes through a sink instead:
+`kernel/dev/serial_tx.c` queues it in a ring that a writer task drains, so
+nothing waits for the wire (each byte is a VM exit under a hypervisor), and
+`serial_panic()` drains it directly on a fatal path. Receiving is
+`kernel/dev/serial_input.c`: COM1 on IRQ 4, VT100 sequences decoded into
+key codes, a second keyboard.
 
 **This file is compiled into both halves** — twice, two ABIs, two object
 suffixes (`.efi.o` and `.k.o`). It is the only output channel that survives
@@ -374,8 +393,8 @@ the log.
 
 ## `Makefile`
 
-Targets: `all`, `run`, `run-fat`, `debug`, `check`, `check-fat`, `jitter`,
-`clean`.
+Targets: `all`, `run`, `run-fat`, `debug`, `check`, `check-hw`, `check-boot`,
+`check-fat`, `jitter`, `clean`.
 
 Two toolchain paths per half, selected by `TOOLCHAIN=gcc|clang|zig`:
 
@@ -399,26 +418,28 @@ Two toolchain paths per half, selected by `TOOLCHAIN=gcc|clang|zig`:
   presents an *empty* volume for a vvfat path containing non-ASCII characters,
   and the firmware then drops to the UEFI shell. The 8.3 short form is always
   ASCII.
-- **`make check` is the consistency test**: 10 headless runs, greps each log for
-  `"test pattern drawn"`, requires 10/10. A single failure means the code
-  depends on timing — most likely the memory-map refresh loop. `check-fat` is
-  the same test without `parted` and `mtools`, for Windows. Every boot starts
-  from a fresh copy of the firmware's variable store.
+- **`make check` is the consistency test**: ten headless sessions driven by
+  `tools/check.py` under `-icount`, deterministic time, each judged against
+  every criterion in the README; 10/10 required. `make check-hw` runs the same
+  session on the real CPU through WHPX or KVM. `make check-boot` is the plain
+  boot test: ten boots, each to the shell's "ready" line; a single failure
+  means the code depends on timing - most likely the memory-map refresh loop.
+  `check-fat` is the same without `parted` and `mtools`, for Windows. Every
+  boot starts from a fresh copy of the firmware's variable store.
 - **`make jitter` measures the kernel alone**: QEMU's `-icount` lets time pass
-  by the instruction, so the host cannot make a tick late. The output is
-  identical on every run, which makes it the thing to compare before and after
-  a change. It has no caches or bus delays, so it is not a prediction for real
-  hardware.
+  by the instruction, so the host cannot make a tick late. The self-tests'
+  output is identical on every run, which makes it the thing to compare before
+  and after a change. It has no caches or bus delays, so it is not a
+  prediction for real hardware.
 
 ---
 
 ## Where the next work goes
 
-Done: features 1-4 of the research document — UEFI boot, descriptor tables and
+Done: features 1-4 of the research document - UEFI boot, descriptor tables and
 interrupt controllers, memory management, the calibrated tick and the
-deterministic scheduler — and the measuring part of feature 7. Next is feature
-5, graphics: a back buffer, drawing primitives and an 8x16 font. The font
-matters beyond the game, because most PCs have no serial port: on-screen text
-is what makes it possible to read the jitter numbers on real hardware. The IO
-APIC (whose address and overrides `acpi_madt` already holds) comes with the
-input layer, feature 6.
+deterministic scheduler - the measuring part of feature 7, and POC 2's input
+and terminal (feature 6, stage a): PS/2 keyboard and mouse, the serial line,
+and nysh. Next is feature 5, graphics: a back buffer and drawing primitives,
+which take the framebuffer over from the terminal - the terminal's fonts and
+drawn glyphs are already there to draw text with.

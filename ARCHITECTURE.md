@@ -11,7 +11,7 @@ not an image.
 
 ## Boot flow
 
-Which file is running, from power-on to the running scheduler.
+Which file is running, from power-on to the shell.
 
 ```mermaid
 flowchart TD
@@ -34,10 +34,10 @@ flowchart TD
         ENTRY --> KMAIN["<b>kernel/main.c</b> - kernel_main<br/>GDT/TSS/IDT, check the magic"]
         KMAIN --> MM["<b>kernel/mm/</b><br/>PMM bitmap, own page tables (CR3), heap"]
         MM --> IRQ["<b>acpi/acpi.c, arch/x86_64/pic.c, lapic.c</b><br/>MADT, PIC masked, Local APIC enabled"]
-        IRQ --> TICK["<b>dev/hpet.c, time/timer.c</b><br/>calibrate against the HPET, 1000 Hz tick,<br/>jitter statistics"]
+        IRQ --> TICK["<b>dev/hpet.c, time/timer.c</b><br/>calibrate against the HPET (or PIT), 1000 Hz tick,<br/>jitter statistics, lost-tick catch-up"]
         TICK --> SCHED["<b>sched/sched.c</b><br/>kernel_main becomes a task,<br/>idle task, self-test"]
-        SCHED --> DRAW["draw the RGB test pattern<br/>through the direct map"]
-        DRAW --> LOOP([sleep, report jitter, repeat])
+        SCHED --> DEV["<b>arch/x86_64/ioapic.c, term/, dev/ps2kbd.c, ps2mouse.c, serial_input.c</b><br/>IO APIC, the terminal on the framebuffer,<br/>keyboard, mouse, COM1 as a second keyboard"]
+        DEV --> SHELL(["<b>shell/</b> - nysh<br/>main ends; the shell drives and measures"])
     end
 
     SER["<b>kernel/dev/serial.c</b><br/>COM1, polled"]
@@ -106,7 +106,7 @@ and carries `_Static_assert` on every field offset.
 **`Makefile`**
 
 - Compiles the tree twice, once per ABI, and links both binaries.
-- Builds the GPT disk image and the QEMU targets (`run`, `run-fat`, `debug`, `check`, `check-fat`, `jitter`).
+- Builds the GPT disk image and the QEMU targets (`run`, `run-fat`, `debug`, `check`, `check-hw`, `check-boot`, `check-fat`, `jitter`). `check` and `check-hw` run `tools/check.py`, which drives whole shell sessions.
 - Picks a toolchain with `TOOLCHAIN=gcc|clang|zig`. `zig` is the one that works on Windows, because mingw binutils cannot emit ELF and MSYS2's LLD is built COFF-only.
 - Source lists are globbed, so a new `.c` or `.asm` anywhere in the tree needs no edit here.
 
@@ -176,9 +176,8 @@ and carries `_Static_assert` on every field offset.
 
 - `kernel_main`. Brings up every layer in dependency order, each with a self-test.
 - Checks the magic in `boot_info_t` and refuses to draw on a mismatch, turning a wrong pointer into a clean stop.
-- Draws three vertical bars, one per colour channel, each a dark-to-bright ramp, plus a one pixel white frame.
-- The pattern is diagnostic, not decorative: a swapped RGB/BGR order shows up as red and blue trading places, and confusing `stride` with `width` makes the frame run diagonally instead of square.
-- Ends as the "main" task: it sleeps, and prints the tick statistics every ten seconds.
+- After the self-tests (timed and logged): the IO APIC, the terminal, the input devices with interrupts closed, the serial writer, and the shell. Then the "main" task ends.
+- POC 1's test pattern - three dark-to-bright bars, one per colour channel, and a one pixel white frame - is the shell's `pattern` now. It is diagnostic, not decorative: a swapped RGB/BGR order shows up as red and blue trading places, and confusing `stride` with `width` makes the frame run diagonally instead of square.
 
 **`kernel/arch/x86_64/gdt.c`, `tss.c`, `idt.c`, `isr.asm`**
 
@@ -196,7 +195,12 @@ and carries `_Static_assert` on every field offset.
 
 - HPET: found through ACPI, used only as a ruler, because it is the one clock that states its own frequency.
 - Calibrates the APIC timer and the TSC against it: five runs of 10 ms, the median wins.
-- Runs the tick at 1000 Hz and records when each one really arrived. Also counts ticks that never arrived, by asking the APIC when the current one was due.
+- Runs the tick at 1000 Hz and records when each one really arrived. Also counts ticks that never arrived, by asking the APIC when the current one was due - and moves the tick count on by them, so sleeps keep real time on a host that drops interrupts.
+- Without an HPET, calibrates against the PIT. Reads the RTC once, for the wall clock.
+
+**`kernel/time/stats.c`**
+
+- The measurements the shell shows: rt wake-up latency and period error, input latency, and the kernel's own delay bounds - the longest interrupts-off section (every `irq_save` is timed) and the longest handler (`interrupt_dispatch` times every one).
 
 **`kernel/lib/histogram.c`**
 
@@ -207,6 +211,21 @@ and carries `_Static_assert` on every field offset.
 - Fixed-priority preemptive scheduler, 32 levels, round robin within a level. Picking the next task is one `bsr` and one list operation, however many tasks exist.
 - A switch is `isr_common` returning through a different task's interrupt frame. Being preempted and yielding use the same path.
 - Sleeping, periodic tasks with deadlines, and `sched_preempt_disable()`, which the PMM, VMM and heap use to stay consistent.
+- Wait queues with timeouts, which an interrupt handler can wake; kill; and a snapshot of every task, with its stack's high-water mark, for `ps` and `top`.
+
+**`kernel/arch/x86_64/ioapic.c`, `kernel/dev/ps2kbd.c`, `ps2mouse.c`, `serial_input.c`, `kernel/input/input.c`**
+
+- The IO APIC routes the ISA lines, honouring the MADT's overrides. Keyboard and mouse share the 8042; COM1 is decoded from VT100 sequences into the same key codes. All of them feed one input queue.
+- The mouse is absolute under QEMU and VMware, through the VMware backdoor, so the host's pointer is the guest's; a PS/2 IntelliMouse elsewhere.
+
+**`kernel/dev/serial_tx.c`**
+
+- Serial output goes into a 64 KiB ring that a writer task drains, so nothing waits for the wire; a fatal error drains it directly.
+
+**`kernel/term/`, `kernel/shell/`**
+
+- A VT-style terminal emulator on the framebuffer: UTF-8, 256 and 24-bit colour, three fonts, anti-aliased drawn glyphs, scrollback, themes, a mouse pointer and selection, a live status bar.
+- nysh, the shell, with oh-my-zsh's comforts built in: prompt themes, syntax highlighting, autosuggestions, completion menus, pipes, `$( )` and `$(( ))`. Its commands drive and measure the kernel: `ps`, `top`, `bench`, `stats`, `clock`, `rt`, `spin`. See `project/README.md`.
 
 **`kernel/mm/pmm.c`, `vmm.c`, `heap.c`**
 
@@ -229,16 +248,19 @@ and carries `_Static_assert` on every field offset.
 5. ~~Local APIC timer and its calibration against the HPET~~ done
 6. ~~jitter measurement: histograms, min/median/p99/max, `make jitter`~~ done
 7. ~~deterministic scheduler~~ done
-8. graphics layer: back buffer, drawing primitives, on-screen text
-9. IO APIC and keyboard input, then the reference game as a scheduled task
+8. ~~IO APIC, keyboard, mouse and serial input; a terminal and shell to drive and measure the kernel~~ done (POC 2)
+9. graphics layer: back buffer, drawing primitives, taking the framebuffer over from the terminal
+10. the reference game as a scheduled task
 
 Steps 1 to 4 are features 2 and 3 of the research document, 5 and 7 are feature
-4, and 6 is most of feature 7 - its on-screen display waits for step 8.
+4, 6 is feature 7 - shown live in the terminal's status bar, `top` and
+`stats` - and 8 is feature 6, stage a.
 
-Timing consistency, the metric the project is judged on, is now measured on
-every boot. What the numbers mean depends on where they come from: `make check`
-shows mostly the host's jitter, `make jitter` shows only the kernel's, and
-neither is a real machine. That measurement is still to be made.
+Timing consistency, the metric the project is judged on, is measured on every
+boot and judged by `make check`, which runs scripted sessions under
+deterministic time, so the numbers are the kernel's alone. `make check-hw`
+shows the same on the real CPU through a hypervisor, mostly the host's jitter.
+A real machine is still to be measured.
 
 `poc1/` is frozen. It is the evidence for the research document and stays
 buildable on its own.
