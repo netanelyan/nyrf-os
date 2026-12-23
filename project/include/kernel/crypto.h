@@ -67,6 +67,17 @@ int  aes128gcm_open(const aes128gcm_t *g, const uint8_t nonce[12], const uint8_t
 
 /* Random bytes: the TSC's low bits across timer interrupts, and RDRAND
  * when the processor has it, through SHA-256. */
+/* AES-128 in counter mode, as SSH's aes128-ctr: the whole 16-byte IV is the
+ * counter, big-endian, and the stream runs on across calls. Encrypting and
+ * decrypting are the same XOR, in place. */
+typedef struct {
+    uint32_t rk[44];
+    uint8_t  ctr[16], ks[16];
+    int      used; /* of ks */
+} aes128ctr_t;
+void aes128ctr_init(aes128ctr_t *c, const uint8_t key[16], const uint8_t iv[16]);
+void aes128ctr_xor(aes128ctr_t *c, uint8_t *data, size_t n);
+
 void random_bytes(void *out, size_t n);
 
 #endif /* NYRF_CRYPTO_H */

@@ -723,6 +723,26 @@ static void ghash(const uint8_t h[16], uint8_t y[16], const uint8_t *p, size_t n
     }
 }
 
+void aes128ctr_init(aes128ctr_t *c, const uint8_t key[16], const uint8_t iv[16])
+{
+    aes_expand(c->rk, key);
+    memcpy(c->ctr, iv, 16);
+    c->used = 16;
+}
+
+void aes128ctr_xor(aes128ctr_t *c, uint8_t *data, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        if (c->used == 16) {
+            aes_encrypt(c->rk, c->ctr, c->ks);
+            for (int k = 15; k >= 0 && ++c->ctr[k] == 0; k--) {
+            }
+            c->used = 0;
+        }
+        data[i] ^= c->ks[c->used++];
+    }
+}
+
 void aes128gcm_init(aes128gcm_t *g, const uint8_t key[16])
 {
     static const uint8_t zero[16];

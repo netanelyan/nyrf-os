@@ -517,6 +517,25 @@ of the shell lock, so the other terminals carry on. `make run` gives the
 machine QEMU's user-mode network (`-nic user,model=e1000`); `make check`
 keeps `-net none`, so the network is never part of what the check measures.
 
+**A terminal on another computer.** `ssh [-p port] [user@]host` is an SSH 2
+client of our own ([`ssh.c`](kernel/net/ssh.c)). Keys are agreed with
+curve25519-sha256. The server proves who it is by signing the exchange
+with its host key, checked as ecdsa-sha2-nistp256 or rsa-sha2-256 on the
+public-key code the certificates use. From then on, packets are aes128-ctr
+with hmac-sha2-256 both ways. The host key is compared with
+`~/.ssh/known_hosts`, written in OpenSSH's own format. The first time, its
+SHA-256 fingerprint is shown and kept only if you say yes. After that, a
+different key ends the connection with a warning. Logging in is by
+password or keyboard-interactive, typed without being shown. The session is
+a pty the size of the terminal, told when that changes, with keys sent as
+an xterm sends them and the output drawn by the terminal emulator. Enter,
+`~`, `.` disconnects from this side, as in OpenSSH, and a server that wants
+fresh keys midway gets them. Tested against test.rebex.net, its ECDSA and
+RSA host keys both, logging in, running commands, `exit`, a second
+connection to the now-known host, and the escape. Public-key logins wait
+for a key of nyrf's own to sign with. ssh-ed25519 host keys are not
+checked, but servers offer the other two as well.
+
 **Sharing files with another computer.** `serve [folder] [port]` shares a
 folder (`~` by default) over HTTP on port 8080
 ([`httpd.c`](kernel/net/httpd.c)), and `make run` forwards that port from

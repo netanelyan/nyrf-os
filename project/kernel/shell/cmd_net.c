@@ -7,6 +7,7 @@
 #include <kernel/fmt.h>
 #include <kernel/http.h>
 #include <kernel/httpd.h>
+#include <kernel/ssh.h>
 #include <kernel/vfs.h>
 #include <kernel/net.h>
 #include <kernel/nysh.h>
@@ -428,6 +429,7 @@ const command_t cmds_net[] = {
     { "host",    "name...",          "look a name up in DNS",                  "network", cmd_host, NULL, 0 },
     { "ntp",     "[server] [set]",   "the time from an NTP server",            "network", cmd_ntp, NULL, 0 },
     { "netstat", "",                 "the TCP connections",                    "network", cmd_netstat, NULL, 0 },
+    { "ssh",     "[-p port] [user@]host", "a terminal on another computer",    "network", ssh_main, NULL, 0 },
     { "serve",   "[folder] [port] | stop", "share a folder over HTTP, to and from another computer", "network", cmd_serve, NULL, 0 },
 };
 const int cmds_net_count = (int)(sizeof(cmds_net) / sizeof(cmds_net[0]));

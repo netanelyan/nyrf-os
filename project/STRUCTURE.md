@@ -86,6 +86,7 @@ project/
     ├── net/net.c                 Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, SNTP
     ├── net/tcp.c                 TCP: connections out and in, retransmission, windows
     ├── net/httpd.c               serve: a folder shared over HTTP, uploads too
+    ├── net/ssh.c                 ssh: SSH 2, curve25519, aes128-ctr, known_hosts, a pty
     ├── net/http.c, tls.c         HTTP/1.1 and URLs; TLS 1.3, the client
     ├── net/x509.c                certificates: chains, names, signatures
     ├── gfx/gfx.c, raster.c       surfaces, fills, rounded rects, blur, shadows;
