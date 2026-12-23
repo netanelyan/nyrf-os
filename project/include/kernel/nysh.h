@@ -202,6 +202,8 @@ void nysh_input_release(void);
 
 extern const command_t cmds_fs[];
 extern const command_t cmds_edit[];
+extern const command_t cmds_gui[];
+extern const int       cmds_gui_count;
 extern const int       cmds_edit_count;
 extern const int       cmds_fs_count;
 
@@ -251,6 +253,8 @@ int nysh_run_line(const char *line);
 #define KEY_PASTE 0x1F0
 
 const char *nysh_clipboard(size_t *len);
+/* The same clipboard, for the desktop's apps to copy into. */
+void        nysh_set_clipboard(const char *s, size_t n);
 
 /* A note in the status bar for a couple of seconds: "copied 42 characters". */
 void nysh_toast(const char *text);

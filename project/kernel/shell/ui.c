@@ -408,7 +408,16 @@ void ui_pixels(const char *const *rows, int nrows, int scale, uint32_t top, uint
     const int height = nrows * scale;
     const int lines  = (height + 1) / 2;
 
-    for (int line = 0; line < lines || line < nside; line++) {
+    /* The text beside the picture, if the terminal is wide enough for it;
+     * otherwise under it. */
+    int widest = 0;
+    for (int i = 0; i < nside; i++) {
+        const int w = side[i] != NULL ? ui_width(side[i]) : 0;
+        widest      = w > widest ? w : widest;
+    }
+    const int beside = indent + width + 3 + widest < term_cols();
+
+    for (int line = 0; line < lines || (beside && line < nside); line++) {
         /* A colour change costs a truecolor sequence of twenty-odd bytes, so
          * one is written only when the colours actually change - which, with
          * a gradient running down the rows, is about once a line rather than
@@ -457,11 +466,21 @@ void ui_pixels(const char *const *rows, int nrows, int scale, uint32_t top, uint
             }
         }
         term_puts(out);
-        if (line < nside && side[line] != NULL) {
+        if (beside && line < nside && side[line] != NULL) {
             term_puts("   ");
             term_puts(side[line]);
         }
         term_puts("\n");
+    }
+    if (!beside) {
+        for (int i = 0; i < nside; i++) {
+            term_puts(i == 0 ? "\n" : "");
+            for (int k = 0; k < indent; k++) {
+                term_puts(" ");
+            }
+            term_puts(side[i] != NULL ? side[i] : "");
+            term_puts("\n");
+        }
     }
 }
 

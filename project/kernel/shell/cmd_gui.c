@@ -1,0 +1,143 @@
+/* The desktop, from the shell: desktop, open, wallpaper, notify.
+ *
+ * The desktop runs on its own task; these ask it (gui_request) rather than
+ * reach into it. `open .` shows the working directory in Files, as macOS's
+ * open does; `open notes/todo.txt` opens the file in Text; `open monitor`
+ * an app. */
+
+#include <kernel/nysh.h>
+#include <kernel/fmt.h>
+#include <kernel/gui.h>
+#include <kernel/string.h>
+#include <kernel/terminal.h>
+#include <kernel/vfs.h>
+
+static int cmd_desktop(int argc, char **argv)
+{
+    if (argc > 1 && strcmp(argv[1], "off") == 0) {
+        gui_set_active(0);
+        term_puts(C_GREY "the desktop is off: " C_RESET C_BOLD "desktop on" C_RESET C_GREY " brings it back" C_RESET "\n");
+        return 0;
+    }
+    if (argc > 1 && strcmp(argv[1], "on") != 0) {
+        term_puts(C_RED "usage: desktop [on|off]" C_RESET "\n");
+        return 2;
+    }
+    if (argc == 1 && gui_active()) {
+        term_puts("the desktop is on; " C_BOLD "desktop off" C_RESET " for the terminal alone\n");
+        return 0;
+    }
+    gui_set_active(1);
+    return 0;
+}
+
+static int need_desktop(const char *who)
+{
+    if (!gui_active()) {
+        term_printf(C_RED "%s: the desktop is off" C_RESET C_GREY " (desktop on)" C_RESET "\n", who);
+        return 0;
+    }
+    return 1;
+}
+
+static int cmd_open(int argc, char **argv)
+{
+    if (argc < 2) {
+        term_puts(C_RED "usage: open app|path" C_RESET C_GREY
+                        "   e.g. open ., open notes/todo.txt, open monitor" C_RESET "\n");
+        return 2;
+    }
+    if (!need_desktop("open")) {
+        return 1;
+    }
+    int status = 0;
+    for (int i = 1; i < argc; i++) {
+        if (gui_app_by_name(argv[i]) != NULL) {
+            gui_request(GUI_REQ_OPEN, 0, argv[i], NULL);
+            continue;
+        }
+        char        abs[VFS_PATH_MAX];
+        vfs_node_t *n;
+        if (vfs_absolute(argv[i], nysh_cwd(), abs, sizeof(abs)) != VFS_OK ||
+            vfs_lookup(abs, NULL, &n) != VFS_OK) {
+            term_printf(C_RED "open: %s: no such app or file" C_RESET "\n", argv[i]);
+            status = 1;
+            continue;
+        }
+        gui_request(GUI_REQ_OPEN, 0, abs, NULL);
+    }
+    return status;
+}
+
+static int cmd_wallpaper(int argc, char **argv)
+{
+    if (argc < 2) {
+        for (int i = 0; i < gui_wallpaper_count(); i++) {
+            const int on = i == gui_wallpaper_current();
+            term_printf("  %s%s%s" C_RESET "\n", on ? C_BOLD C_CYAN G_ARROW " " : "  ", on ? "" : C_GREY,
+                        gui_wallpaper_name(i));
+        }
+        return 0;
+    }
+    if (!need_desktop("wallpaper")) {
+        return 1;
+    }
+    for (int i = 0; i < gui_wallpaper_count(); i++) {
+        if (strcmp(argv[1], gui_wallpaper_name(i)) == 0) {
+            gui_request(GUI_REQ_WALLPAPER, i, NULL, NULL);
+            return 0;
+        }
+    }
+    term_printf(C_RED "wallpaper: no %s; " C_RESET C_GREY "wallpaper lists them" C_RESET "\n", argv[1]);
+    return 1;
+}
+
+static int cmd_notify(int argc, char **argv)
+{
+    if (argc < 2) {
+        term_puts(C_RED "usage: notify title [text...]" C_RESET "\n");
+        return 2;
+    }
+    if (!need_desktop("notify")) {
+        return 1;
+    }
+    char   body[96] = "";
+    size_t o        = 0;
+    for (int i = 2; i < argc && o + 1 < sizeof(body); i++) {
+        o += (size_t)ksnprintf(body + o, sizeof(body) - o, "%s%s", i > 2 ? " " : "", argv[i]);
+    }
+    gui_request(GUI_REQ_NOTIFY, 0, argv[1], body);
+    return 0;
+}
+
+static void complete_open(int argi, char **argv, completion_t *out)
+{
+    (void)argv;
+    (void)argi;
+    static const char *const apps[] = { "files", "monitor", "settings", "calculator", "about", "terminal", "text" };
+    const char              *word   = nysh_completing_word();
+    for (unsigned i = 0; i < sizeof(apps) / sizeof(apps[0]); i++) {
+        if (strncmp(apps[i], word, strlen(word)) == 0) {
+            completion_add(out, apps[i], "app");
+        }
+    }
+    nysh_complete_path(word, out);
+}
+
+static void complete_wallpaper(int argi, char **argv, completion_t *out)
+{
+    (void)argv;
+    if (argi == 1) {
+        for (int i = 0; i < gui_wallpaper_count(); i++) {
+            completion_add(out, gui_wallpaper_name(i), "wallpaper");
+        }
+    }
+}
+
+const command_t cmds_gui[] = {
+    { "desktop",   "[on|off]",       "the desktop, or the terminal alone",     "desktop", cmd_desktop, NULL, 0 },
+    { "open",      "app|path...",    "an app, a folder in Files, a file in Text", "desktop", cmd_open, complete_open, 0 },
+    { "wallpaper", "[name]",         "list the wallpapers, or change it",      "desktop", cmd_wallpaper, complete_wallpaper, 0 },
+    { "notify",    "title [text...]", "a notification, top right",             "desktop", cmd_notify, NULL, 0 },
+};
+const int cmds_gui_count = (int)(sizeof(cmds_gui) / sizeof(cmds_gui[0]));

@@ -27,7 +27,7 @@ static const struct {
     { cmds_shell, &cmds_shell_count },   { cmds_look, &cmds_look_count },
     { cmds_system, &cmds_system_count }, { cmds_sched, &cmds_sched_count },
     { cmds_fs, &cmds_fs_count },         { cmds_edit, &cmds_edit_count },
-    { cmds_text, &cmds_text_count },
+    { cmds_text, &cmds_text_count },     { cmds_gui, &cmds_gui_count },
     { cmds_fun, &cmds_fun_count },
 };
 
@@ -533,6 +533,13 @@ const char *nysh_clipboard(size_t *len)
     return clipboard;
 }
 
+void nysh_set_clipboard(const char *s, size_t n)
+{
+    n = n < sizeof(clipboard) ? n : sizeof(clipboard);
+    memcpy(clipboard, s, n);
+    clipboard_len = n;
+}
+
 static void copy_selection(void)
 {
     clipboard_len = term_select_text(clipboard, sizeof(clipboard));
@@ -627,6 +634,10 @@ static int take_event(const input_event_t *ev)
             ahead_push(k);
         }
         term_flush(); /* the pointer moves even while a command runs */
+        return 0;
+    }
+    if (ev->key == KEY_RESIZE || ev->key == KEY_WAKE) {
+        term_flush(); /* the window changed size: the flush lays it out again */
         return 0;
     }
     if (!ev->pressed) {
@@ -726,8 +737,8 @@ uint16_t nysh_getkey(int64_t timeout_ms)
             }
             continue;
         }
-        if (!ev.pressed) {
-            continue;
+        if (!ev.pressed || ev.key == KEY_RESIZE || ev.key == KEY_WAKE) {
+            continue; /* a resize is applied by the flush at the loop's top */
         }
         /* Typing hides the pointer, which would sit over the text being
          * typed; moving the mouse brings it back. */
@@ -1626,9 +1637,9 @@ static void banner(void)
     const timer_info_t *ci = timer_info();
     ksnprintf(lines[0], sizeof(lines[0]), C_BOLD "nyrf OS" C_RESET C_GREY "  POC 2 " G_MIDDOT " x86_64 " G_MIDDOT
               " nysh " NYSH_VERSION C_RESET);
-    ksnprintf(lines[1], sizeof(lines[1]), C_GREY "%s %lu MHz " G_RIGHTARROW " TSC %lu MHz " G_MIDDOT
-              " %d Hz tick " G_MIDDOT " %d priorities" C_RESET,
-              ci->source, ci->source_hz / 1000000, ci->tsc_hz / 1000000, TIMER_HZ, SCHED_PRIORITIES);
+    ksnprintf(lines[1], sizeof(lines[1]), C_GREY "%s " G_RIGHTARROW " TSC %lu MHz " G_MIDDOT
+              " %d Hz " G_MIDDOT " %d priorities" C_RESET,
+              ci->source, ci->tsc_hz / 1000000, TIMER_HZ, SCHED_PRIORITIES);
     ksnprintf(lines[2], sizeof(lines[2]), C_GREY "oh-my-nysh: theme " C_RESET C_CYAN "%s" C_RESET C_GREY
               ", prompt " C_RESET C_CYAN "%s" C_RESET, t->name, prompt_themes[nysh.prompt_theme].name);
     const char *side[3] = { lines[0], lines[1], lines[2] };

@@ -1,0 +1,111 @@
+/* What the desktop's parts share. Not for apps: they have <kernel/gui.h>. */
+#ifndef NYRF_GUI_PRIV_H
+#define NYRF_GUI_PRIV_H
+
+#include <kernel/gui.h>
+#include <kernel/input.h>
+
+/* -- gui.c: the screen, damage, the pointer ------------------------------------------ */
+
+extern surface_t *gui_screen;
+extern int        scr_w, scr_h;
+
+/* A rectangle of the screen to compose again. gui_damage() is for the
+ * scene - the wallpaper and the windows - which the dock's glass shows
+ * through; gui_damage_top() for what is drawn above it. */
+void gui_damage(rect_t r);
+void gui_damage_top(rect_t r);
+
+uint64_t gui_now_ms(void);
+
+#define CURSOR_ARROW  0
+#define CURSOR_TEXT   1
+#define CURSOR_EW     2 /* resizing: left-right */
+#define CURSOR_NS     3
+#define CURSOR_NWSE   4
+#define CURSOR_NESW   5
+#define CURSOR_COUNT  6
+
+void gui_set_cursor(int shape);
+void gui_mouse_pos(int *x, int *y);
+
+/* -- wm.c: the windows ------------------------------------------------------------------- */
+
+extern window_t *win_bottom, *win_focus;
+
+void wm_init(void);
+void wm_paint(canvas_t *c);
+/* The pointer: x, y, the buttons now, those that went down and up, the wheel,
+ * and for a press the click count. Returns 1 if it was the windows'. */
+int  wm_mouse(int x, int y, uint8_t buttons, uint8_t down, uint8_t up, int wheel, int clicks);
+int  wm_dragging(void);
+void wm_key(const input_event_t *ev);
+/* Animations, app timers, contents to draw again. Returns the milliseconds
+ * until it next has something to do. */
+uint64_t wm_tick(uint64_t now);
+/* The rectangle the opaque top window covers, for the compositor to skip
+ * what is under it; empty if none. */
+rect_t wm_opaque_top(window_t **w);
+void   wm_paint_from(canvas_t *c, window_t *from);
+void   wm_toggle_maximize(window_t *w);
+void   wm_minimize(window_t *w);
+void   wm_restore(window_t *w);
+void   wm_focus(window_t *w);
+window_t *wm_find(const app_t *app);
+/* The window's frame and shadow: what changes on screen when it does. */
+rect_t wm_bounds(const window_t *w);
+
+/* -- desktop.c: wallpaper, top bar, dock ------------------------------------------------- */
+
+void desktop_init(void);
+void desktop_paint_below(canvas_t *c); /* wallpaper and widgets */
+void desktop_paint_above(canvas_t *c); /* top bar, dock, popups, toasts */
+int  desktop_mouse(int x, int y, uint8_t buttons, uint8_t down, uint8_t up, int wheel);
+int  desktop_key(const input_event_t *ev);
+uint64_t desktop_tick(uint64_t now);
+void desktop_scene_changed(rect_t r);
+void desktop_prepare(void);            /* before a frame is composed */
+rect_t desktop_work_area(void);        /* below the top bar, above the dock */
+rect_t desktop_dock_icon(const app_t *app);
+void   desktop_launch_bounce(const app_t *app);
+
+/* -- launcher.c: search for apps and files ---------------------------------------------- */
+
+int  launcher_open(void);
+void launcher_show(int on);
+void launcher_paint(canvas_t *c);
+int  launcher_key(const input_event_t *ev);
+int  launcher_mouse(int x, int y, uint8_t down);
+
+/* -- icons.c --------------------------------------------------------------------------------- */
+
+#define ICON_TERMINAL 1
+#define ICON_FILES    2
+#define ICON_MONITOR  3
+#define ICON_SETTINGS 4
+#define ICON_CALC     5
+#define ICON_ABOUT    6
+#define ICON_FOLDER   7 /* a folder in a file list, not an app */
+#define ICON_DOCUMENT 8
+#define ICON_CODE     9
+#define ICON_TEXT     10
+#define ICON_EDITOR   11 /* the Text app's */
+#define ICON_COUNT    12
+
+/* An icon size x size, from a cache; NULL if memory is short. */
+const surface_t *icon_get(int id, int size);
+void icon_draw(canvas_t *c, int id, int x, int y, int size);
+/* The nyrf mark, a diamond, in the colour given, for the top bar. */
+void icon_logo(canvas_t *c, int x, int y, int size, uint32_t color);
+
+/* Settings' switches. */
+extern int ui_magnify, ui_animate;
+
+int gui_started(void);
+
+/* -- shared look ------------------------------------------------------------------------------- */
+
+/* Frosted glass: the blurred wallpaper under r, darkened. */
+void desktop_glass(canvas_t *c, rect_t r, int radius, uint32_t tint);
+
+#endif /* NYRF_GUI_PRIV_H */

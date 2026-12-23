@@ -41,7 +41,21 @@
 #define KEY_SHIFT_TAB   0x10D
 #define KEY_CTRL_DELETE 0x10E
 #define KEY_INSERT      0x10F
-#define KEY_MAX    0x110
+#define KEY_SUPER       0x110 /* the Windows key, which the desktop takes */
+#define KEY_F1          0x111 /* KEY_F1 + n - 1 is Fn, up to F12 */
+#define KEY_MAX    0x120
+
+/* Modifiers held when a key event was made: in `data` of keyboard events. */
+#define MOD_SHIFT 0x01
+#define MOD_CTRL  0x02
+#define MOD_ALT   0x04
+#define MOD_SUPER 0x08
+
+/* Not keys either, and not from a device: a task telling the desktop that
+ * something needs drawing (KEY_WAKE), and the desktop telling the shell that
+ * its window changed size (KEY_RESIZE). */
+#define KEY_WAKE   0x1FD
+#define KEY_RESIZE 0x1FE
 
 #define INPUT_SOURCE_KEYBOARD 0
 #define INPUT_SOURCE_SERIAL   1
@@ -89,6 +103,20 @@ uint64_t input_dropped(void);
  * it: a pointer moved fast would otherwise fill the queue with positions
  * nobody will look at, and push keystrokes out. */
 void input_push_mouse(int x, int y, uint8_t buttons, int wheel, uint64_t tsc);
+
+/* The desktop (kernel/gui). While it runs, the keyboard and the mouse go to
+ * a queue of its own, and it hands the shell what belongs to the terminal
+ * window; the serial line still goes straight to the shell, so a script on
+ * COM1 drives it whatever has the focus. */
+void input_set_routed(int on);
+int  input_routed(void);
+int  input_gui_read(input_event_t *ev, uint64_t timeout_ticks);
+void input_forward(const input_event_t *ev);    /* to the shell's queue, from a task */
+void input_gui_wake(void);                       /* KEY_WAKE to the desktop, from a task */
+
+/* The modifiers held now (MOD_*), kept by the keyboard driver. */
+uint8_t input_modifiers(void);
+void    input_set_modifier(uint8_t mod, int down);
 
 /* The producers. Each claims its vector and opens its IO APIC pin. */
 void ps2kbd_init(void);

@@ -1,0 +1,160 @@
+/* The desktop: a compositor, a window manager, and the apps that live in it.
+ *
+ * One task, "desktop", owns the screen. It keeps a back buffer and a list of
+ * damaged rectangles; to redraw one it paints the scene's layers in order,
+ * clipped to it - wallpaper, windows from the bottom up with their shadows,
+ * the top bar, the dock, popups, the pointer - and copies the result to the
+ * framebuffer. Nothing is drawn that did not change.
+ *
+ * A window is a frame drawn by the compositor (title bar, rounded corners,
+ * border, shadow) around a content surface its app draws. Apps are tables of
+ * callbacks run on the desktop's task: draw the content, take an event, tick
+ * on a timer. The terminal is the exception that proves the design: its
+ * content is drawn by the terminal emulator, on the shell's task, which
+ * reports what it changed (term_set_damage) - the desktop composes it like
+ * anything else.
+ *
+ * The keyboard and mouse come to the desktop (input_set_routed); it handles
+ * its own shortcuts and passes the rest to the focused window - for the
+ * terminal, back into the shell's input queue. */
+#ifndef NYRF_GUI_H
+#define NYRF_GUI_H
+
+#include <bootinfo.h>
+#include <kernel/gfx.h>
+#include <kernel/ttf.h>
+#include <stdint.h>
+
+typedef struct window window_t;
+
+/* -- events ------------------------------------------------------------------------------ */
+
+#define GUI_MOUSE_DOWN 1
+#define GUI_MOUSE_UP   2
+#define GUI_MOUSE_MOVE 3
+#define GUI_WHEEL      4
+#define GUI_KEY        5
+#define GUI_FOCUS      6
+#define GUI_BLUR       7
+#define GUI_LEAVE      8 /* the pointer left the content */
+
+typedef struct {
+    int      type;
+    int      x, y;    /* in the content, for the mouse */
+    uint8_t  buttons; /* held, after the event */
+    uint8_t  button;  /* the one that went down or up */
+    int      wheel;   /* negative is up */
+    int      clicks;  /* 2 on the second click of a double click */
+    uint16_t key;
+    uint8_t  mods;    /* MOD_* */
+} gui_event_t;
+
+/* -- apps ---------------------------------------------------------------------------------- */
+
+#define APP_SEAMLESS 0x01 /* no line under the title: the title bar is the content's colour */
+#define APP_FIXED    0x02 /* not resizable */
+#define APP_KEEP     0x04 /* closing hides the window instead of ending it */
+
+typedef struct app {
+    const char *name;
+    int         icon; /* ICON_* */
+    int         w, h; /* the content's size when it opens */
+    int         min_w, min_h;
+    int         flags;
+    void (*open)(window_t *w);
+    void (*draw)(window_t *w, canvas_t *c);
+    void (*event)(window_t *w, const gui_event_t *e);
+    void (*tick)(window_t *w); /* every tick_ms, while open */
+    int  tick_ms;
+    void (*close)(window_t *w);
+    void (*resized)(window_t *w);
+} app_t;
+
+#define WIN_VISIBLE   0x01
+#define WIN_MINIMIZED 0x02
+#define WIN_MAXIMIZED 0x04
+
+struct window {
+    const app_t *app;
+    char         title[64];
+    rect_t       frame;   /* on screen, the title bar included */
+    surface_t   *content; /* its pixels; as big as the screen, used to frame - title bar */
+    int          state;   /* WIN_* */
+    rect_t       saved;   /* the frame before maximizing or snapping */
+    void        *priv;    /* the app's */
+    int          dirty;   /* the content wants drawing again */
+    uint64_t     next_tick;
+    uint32_t     title_bg;
+    window_t    *next;    /* z order, bottom to top */
+
+    /* Animation: a snapshot of the frame, moved and faded between two
+     * rectangles. */
+    int        anim;
+    uint64_t   anim_t0;
+    int        anim_ms;
+    rect_t     anim_from, anim_to;
+    int        anim_a0, anim_a1;
+    surface_t *snap;
+    int        hover; /* the title button under the pointer, 0 for none */
+};
+
+/* -- the palette ------------------------------------------------------------------------- */
+
+#define UI_WINDOW   0x17181d /* content */
+#define UI_TITLE    0x202127 /* title bars */
+#define UI_CARD     0x23242b
+#define UI_RAISED   0x2b2c34
+#define UI_HOVER    0x33343d
+#define UI_LINE     0x2e2f37
+#define UI_TEXT     0xeceef4
+#define UI_TEXT2    0xa3a6b3
+#define UI_TEXT3    0x6d707d
+#define UI_RED      0xff5f57
+#define UI_YELLOW   0xfebc2e
+#define UI_GREEN    0x28c840
+
+extern uint32_t ui_accent; /* the highlight colour; Settings chooses it */
+
+#define TOPBAR_H   30
+#define TITLE_H    38
+#define WIN_RADIUS 12
+
+/* -- the desktop's API ------------------------------------------------------------------ */
+
+/* Before the shell starts: takes the framebuffer and the terminal into the
+ * desktop and starts its task. */
+void gui_init(const boot_info_t *bi);
+int  gui_active(void);
+/* On, or back to the plain full-screen terminal. From the shell's task. */
+void gui_set_active(int on);
+
+window_t *gui_open(const app_t *app); /* or bring back the one already open */
+void      gui_close(window_t *w);
+void      gui_redraw(window_t *w);    /* the content wants drawing */
+void      gui_set_title(window_t *w, const char *title);
+/* Content pixels changed, in content coordinates; from any task. */
+void      gui_damage_content(window_t *w, rect_t r);
+void      gui_notify(const char *title, const char *body);
+
+/* From another task - the shell - the desktop is asked rather than
+ * touched: the request is queued, and its task carries it out. OPEN takes
+ * an app's name or a path (a directory opens in Files, a file in Text). */
+#define GUI_REQ_OPEN      1
+#define GUI_REQ_WALLPAPER 2
+#define GUI_REQ_NOTIFY    3
+int gui_request(int kind, int arg, const char *a, const char *b);
+
+/* For apps that take keys: is this window the focused one? */
+int gui_focused(const window_t *w);
+
+extern const app_t app_terminal, app_files, app_monitor, app_settings, app_about, app_calc;
+const app_t       *gui_app_by_name(const char *name);
+
+/* Wallpapers, by name; Settings and the shell pick one. */
+int         gui_wallpaper_count(void);
+const char *gui_wallpaper_name(int i);
+int         gui_wallpaper_current(void);
+int         gui_set_wallpaper(int i);
+const surface_t *gui_wallpaper_thumb(int i);
+
+#endif /* NYRF_GUI_H */

@@ -44,6 +44,7 @@
 #include <kernel/shell.h>
 #include <kernel/terminal.h>
 #include <kernel/vfs.h>
+#include <kernel/gui.h>
 
 /* Deliberate fault, to prove the exception path actually runs.
  *
@@ -281,6 +282,10 @@ void kernel_main(boot_info_t *bi_phys)
     /* From here serial output is queued and written by a task of its own, so
      * nothing that prints - the shell above all - waits for the wire. */
     serial_tx_start();
+
+    /* The desktop: the terminal goes into a window on it, and the keyboard
+     * and mouse to the desktop, which passes the terminal what is its. */
+    gui_init(bi);
 
     if (sched_create("shell", shell_main, NULL, SCHED_PRIO_SHELL) < 0) {
         serial_puts("[kern]  FATAL: no memory for the shell\n");

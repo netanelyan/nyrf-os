@@ -8,7 +8,7 @@
 #include <kernel/string.h>
 #include <kernel/terminal.h>
 
-static const char *const groups[] = { "shell", "files", "text", "look", "system", "scheduler", "fun" };
+static const char *const groups[] = { "shell", "files", "text", "desktop", "look", "system", "scheduler", "fun" };
 
 static const char *group_color(const char *g)
 {
@@ -18,6 +18,7 @@ static const char *group_color(const char *g)
     if (strcmp(g, "scheduler") == 0) return C_YELLOW;
     if (strcmp(g, "text") == 0)      return C_RED;
     if (strcmp(g, "files") == 0)     return C_BOLD C_BLUE;
+    if (strcmp(g, "desktop") == 0)   return C_BOLD C_MAGENTA;
     return C_GREEN;
 }
 

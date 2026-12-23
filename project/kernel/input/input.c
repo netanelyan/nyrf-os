@@ -9,24 +9,78 @@
 #define QUEUE_SIZE 256
 #define QUEUE_MASK (QUEUE_SIZE - 1)
 
-static input_event_t queue[QUEUE_SIZE];
-
-/* head is written only by producers (interrupt context), tail only by the
- * consumer; each side reads the other's. Free-running counters - the
+/* A ring with its readers. head is written only by producers, tail only by
+ * the consumer; each side reads the other's. Free-running counters - the
  * difference is the fill level, and wrap at 2^32 is harmless because only
- * the difference is ever used. */
-static volatile uint32_t head;
-static volatile uint32_t tail;
-static uint64_t          dropped;
+ * the difference is ever used. Producers are interrupt handlers, or a task
+ * with interrupts closed (input_forward), so they never interleave. */
+typedef struct {
+    input_event_t     ev[QUEUE_SIZE];
+    volatile uint32_t head;
+    volatile uint32_t tail;
+    waitq_t           readers;
+} ring_t;
 
-static waitq_t readers;
+/* The shell's, and the desktop's while it routes the devices. */
+static ring_t        shell_q, gui_q;
+static volatile int  routed;
+static uint64_t      dropped;
+static volatile uint8_t mods;
 
 /* One bit per key code: the held-down state. Rounded up: KEY_MAX / 64 alone
- * covers only codes 0-255, and key_state[4] - what every key above 0xFF
- * indexes - was then the head and tail just below, so an arrow key moved
- * the queue's head and a key release could run it backwards. */
+ * would leave the codes above the last whole word uncovered. */
 static uint64_t key_state[(KEY_MAX + 63) / 64];
 _Static_assert(sizeof(key_state) * 8 >= KEY_MAX, "key_state must cover every key code");
+
+static void put(ring_t *q, const input_event_t *e)
+{
+    /* Motion with the same buttons as an event still waiting replaces it
+     * rather than queueing behind it: a pointer moved fast would otherwise
+     * fill the queue with positions nobody will look at, and push
+     * keystrokes out. A wake-up already waiting is enough of one. */
+    if (q->head != q->tail) {
+        input_event_t *last = &q->ev[(q->head - 1) & QUEUE_MASK];
+        if (e->key == KEY_MOUSE && MOUSE_WHEEL(e->data) == 0 && last->key == KEY_MOUSE &&
+            last->pressed == e->pressed && MOUSE_WHEEL(last->data) == 0) {
+            last->data = e->data;
+            last->tsc  = e->tsc;
+            return;
+        }
+        if (e->key == KEY_WAKE && last->key == KEY_WAKE) {
+            return;
+        }
+    }
+    if (q->head - q->tail >= QUEUE_SIZE) {
+        dropped++;
+        return;
+    }
+    q->ev[q->head & QUEUE_MASK] = *e;
+    q->head++;
+    sched_wake_all(&q->readers);
+}
+
+static int take(ring_t *q, input_event_t *ev, uint64_t timeout_ticks)
+{
+    const uint64_t flags = irq_save();
+
+    /* Check and block under one irq_save(): a producer that fires after the
+     * emptiness check but before the task is on the wait queue would
+     * otherwise wake nobody, and the event would sit unread until the next
+     * one. See sched_wait(). */
+    if (q->head == q->tail && timeout_ticks != 0) {
+        sched_wait(&q->readers, timeout_ticks);
+    }
+
+    int got = 0;
+    if (q->head != q->tail) {
+        *ev = q->ev[q->tail & QUEUE_MASK];
+        q->tail++;
+        got = 1;
+    }
+
+    irq_restore(flags);
+    return got;
+}
 
 void input_push(uint16_t key, int pressed, uint8_t source, uint64_t tsc)
 {
@@ -37,64 +91,65 @@ void input_push(uint16_t key, int pressed, uint8_t source, uint64_t tsc)
             key_state[key / 64] &= ~(1ULL << (key % 64));
         }
     }
-
-    if (head - tail >= QUEUE_SIZE) {
-        dropped++;
-        return;
-    }
-    queue[head & QUEUE_MASK] = (input_event_t){
-        .key = key, .pressed = (uint8_t)(pressed != 0), .source = source, .tsc = tsc,
+    const input_event_t e = {
+        .key = key, .pressed = (uint8_t)(pressed != 0), .source = source,
+        .data = source == INPUT_SOURCE_KEYBOARD ? mods : 0, .tsc = tsc,
     };
-    head++;
-
-    sched_wake_all(&readers);
+    put(routed && source != INPUT_SOURCE_SERIAL ? &gui_q : &shell_q, &e);
 }
 
 void input_push_mouse(int x, int y, uint8_t buttons, int wheel, uint64_t tsc)
 {
-    /* Called from interrupt context, so the consumer - which reads under
-     * irq_save() - cannot be halfway through the event being replaced. */
-    if (wheel == 0 && head != tail) {
-        input_event_t *last = &queue[(head - 1) & QUEUE_MASK];
-        if (last->key == KEY_MOUSE && last->pressed == buttons && MOUSE_WHEEL(last->data) == 0) {
-            last->data = MOUSE_PACK(x, y, 0);
-            last->tsc  = tsc;
-            return;
-        }
-    }
-    if (head - tail >= QUEUE_SIZE) {
-        dropped++;
-        return;
-    }
-    queue[head & QUEUE_MASK] = (input_event_t){
+    const input_event_t e = {
         .key = KEY_MOUSE, .pressed = buttons, .source = INPUT_SOURCE_MOUSE,
         .data = MOUSE_PACK(x, y, wheel), .tsc = tsc,
     };
-    head++;
-    sched_wake_all(&readers);
+    put(routed ? &gui_q : &shell_q, &e);
 }
 
 int input_read(input_event_t *ev, uint64_t timeout_ticks)
 {
+    return take(&shell_q, ev, timeout_ticks);
+}
+
+int input_gui_read(input_event_t *ev, uint64_t timeout_ticks)
+{
+    return take(&gui_q, ev, timeout_ticks);
+}
+
+void input_forward(const input_event_t *ev)
+{
     const uint64_t flags = irq_save();
-
-    /* Check and block under one irq_save(): a producer that fires after the
-     * emptiness check but before the task is on the wait queue would
-     * otherwise wake nobody, and the event would sit unread until the next
-     * one. See sched_wait(). */
-    if (head == tail && timeout_ticks != 0) {
-        sched_wait(&readers, timeout_ticks);
-    }
-
-    int got = 0;
-    if (head != tail) {
-        *ev = queue[tail & QUEUE_MASK];
-        tail++;
-        got = 1;
-    }
-
+    put(&shell_q, ev);
     irq_restore(flags);
-    return got;
+}
+
+void input_gui_wake(void)
+{
+    const input_event_t e = { .key = KEY_WAKE, .source = INPUT_SOURCE_KEYBOARD, .tsc = rdtsc() };
+    const uint64_t      flags = irq_save();
+    put(&gui_q, &e);
+    irq_restore(flags);
+}
+
+void input_set_routed(int on)
+{
+    routed = on;
+}
+
+int input_routed(void)
+{
+    return routed;
+}
+
+uint8_t input_modifiers(void)
+{
+    return mods;
+}
+
+void input_set_modifier(uint8_t mod, int down)
+{
+    mods = down ? (uint8_t)(mods | mod) : (uint8_t)(mods & ~mod);
 }
 
 int input_key_down(uint16_t key)

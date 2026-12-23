@@ -1,0 +1,252 @@
+/* Icons, drawn from paths at whatever size is asked: an app's is a rounded
+ * square of colour with a white symbol, as on a phone's home screen. Each is
+ * laid out on a 64-unit grid; U() turns units into 24.8 pixels at the size
+ * being drawn. Drawn icons are cached, by kind and size. */
+
+#include "priv.h"
+
+#include <kernel/heap.h>
+#include <kernel/string.h>
+
+#define U(v) ((int32_t)((int64_t)(v) * size * 4))      /* units of 1/64 of the icon */
+#define UH(v) ((int32_t)((int64_t)(v) * size * 2))     /* half units */
+
+static int32_t segs[4096][4];
+
+static void poly(path_t *p, const int16_t *pts, int n, int size, int ox, int oy)
+{
+    path_move(p, U(pts[0]) + FX(ox), U(pts[1]) + FX(oy));
+    for (int i = 1; i < n; i++) {
+        path_line(p, U(pts[2 * i]) + FX(ox), U(pts[2 * i + 1]) + FX(oy));
+    }
+    path_close(p);
+}
+
+/* A circle wound against path_circle(): inside both, the windings cancel,
+ * so it cuts a hole. */
+static void hole(path_t *p, int32_t cx, int32_t cy, int32_t r)
+{
+    const int32_t k = (int32_t)((int64_t)r * 1131 / 2048);
+    path_move(p, cx + r, cy);
+    path_cubic(p, cx + r, cy - k, cx + k, cy - r, cx, cy - r);
+    path_cubic(p, cx - k, cy - r, cx - r, cy - k, cx - r, cy);
+    path_cubic(p, cx - r, cy + k, cx - k, cy + r, cx, cy + r);
+    path_cubic(p, cx + k, cy + r, cx + r, cy + k, cx + r, cy);
+    path_close(p);
+}
+
+/* The rounded square under an app's symbol. */
+static void base(canvas_t *c, int x, int y, int size, uint32_t top, uint32_t bottom)
+{
+    const int r = size * 29 / 128;
+    gfx_rrect_gradient(c, x, y, size, size, r, GFX_RGB(top), GFX_RGB(bottom));
+    gfx_rrect_stroke(c, x, y, size, size, r, gfx_rgba(0xFFFFFF, 34));
+}
+
+static void diamond(path_t *p, int size, int ox, int oy, int cx, int cy, int r, int reverse)
+{
+    const int16_t pts[8] = { (int16_t)cx, (int16_t)(cy - r), (int16_t)(cx + r), (int16_t)cy,
+                             (int16_t)cx, (int16_t)(cy + r), (int16_t)(cx - r), (int16_t)cy };
+    if (!reverse) {
+        poly(p, pts, 4, size, ox, oy);
+    } else {
+        const int16_t rev[8] = { pts[0], pts[1], pts[6], pts[7], pts[4], pts[5], pts[2], pts[3] };
+        poly(p, rev, 4, size, ox, oy);
+    }
+}
+
+void icon_logo(canvas_t *c, int x, int y, int size, uint32_t color)
+{
+    path_t p;
+    path_init(&p, segs, 4096);
+    diamond(&p, size, x, y, 32, 32, 30, 0);
+    diamond(&p, size, x, y, 32, 32, 18, 1);
+    diamond(&p, size, x, y, 32, 32, 9, 0);
+    path_fill(c, &p, color);
+}
+
+static void page(canvas_t *c, int x, int y, int size, uint32_t ink)
+{
+    path_t        p;
+    const int16_t sheet[] = { 13, 5, 40, 5, 51, 16, 51, 59, 13, 59 };
+    path_init(&p, segs, 4096);
+    poly(&p, sheet, 5, size, x, y);
+    path_fill_gradient(c, &p, GFX_RGB(0xf4f6fa), GFX_RGB(0xdde2ea));
+    const int16_t fold[] = { 40, 5, 40, 16, 51, 16 };
+    path_init(&p, segs, 4096);
+    poly(&p, fold, 3, size, x, y);
+    path_fill(c, &p, GFX_RGB(0xb9c0cd));
+    /* Lines of text: plain grey, or for code, coloured and indented. */
+    static const uint8_t len[]  = { 24, 30, 18, 27, 21 };
+    static const uint8_t ind[]  = { 0, 4, 4, 8, 0 };
+    static const uint32_t code[] = { 0xb48cff, 0x5aa9ff, 0x4fd18b, 0xffb454, 0x5aa9ff };
+    for (int i = 0; i < 5; i++) {
+        const int ly = 25 + i * 6;
+        path_init(&p, segs, 4096);
+        const int x0 = 19 + (ink ? ind[i] : 0);
+        path_stroke(&p, U(x0) + FX(x), U(ly) + FX(y), U(x0 + len[i] - (ink ? ind[i] : 0)) + FX(x), U(ly) + FX(y),
+                    U(2) + 64);
+        path_fill(c, &p, ink ? GFX_RGB(code[i]) : GFX_RGB(0xa7aebb));
+    }
+}
+
+static void render(canvas_t *c, int id, int x, int y, int size)
+{
+    path_t p;
+    path_init(&p, segs, 4096);
+    switch (id) {
+    case ICON_TERMINAL:
+        base(c, x, y, size, 0x343846, 0x15171e);
+        path_stroke(&p, U(17) + FX(x), U(23) + FX(y), U(28) + FX(x), U(32) + FX(y), U(5));
+        path_stroke(&p, U(28) + FX(x), U(32) + FX(y), U(17) + FX(x), U(41) + FX(y), U(5));
+        path_fill(c, &p, GFX_RGB(0x7ee2a8));
+        path_init(&p, segs, 4096);
+        path_stroke(&p, U(33) + FX(x), U(41) + FX(y), U(46) + FX(x), U(41) + FX(y), U(5));
+        path_fill(c, &p, GFX_RGB(0xe8ebf2));
+        break;
+    case ICON_FILES: {
+        base(c, x, y, size, 0x6ab4ff, 0x2a6cf5);
+        path_rrect(&p, U(12) + FX(x), U(15) + FX(y), U(19), U(12), U(3));
+        path_rrect(&p, U(12) + FX(x), U(18) + FX(y), U(40), U(28), U(4));
+        path_fill(c, &p, gfx_rgba(0xFFFFFF, 140));
+        path_init(&p, segs, 4096);
+        path_rrect(&p, U(12) + FX(x), U(24) + FX(y), U(40), U(25), U(4));
+        path_fill(c, &p, gfx_rgba(0xFFFFFF, 245));
+        break;
+    }
+    case ICON_MONITOR: {
+        base(c, x, y, size, 0x3fe0a6, 0x0a8f63);
+        static const int16_t line[] = { 13, 42, 22, 33, 30, 38, 39, 23, 51, 30 };
+        const int16_t        area[] = { 13, 49, 13, 42, 22, 33, 30, 38, 39, 23, 51, 30, 51, 49 };
+        poly(&p, area, 7, size, x, y);
+        path_fill(c, &p, gfx_rgba(0xFFFFFF, 70));
+        path_init(&p, segs, 4096);
+        for (int i = 0; i + 1 < 5; i++) {
+            path_stroke(&p, U(line[2 * i]) + FX(x), U(line[2 * i + 1]) + FX(y), U(line[2 * i + 2]) + FX(x),
+                        U(line[2 * i + 3]) + FX(y), U(4));
+        }
+        path_fill(c, &p, gfx_rgba(0xFFFFFF, 250));
+        break;
+    }
+    case ICON_SETTINGS: {
+        base(c, x, y, size, 0xa9b1be, 0x59606e);
+        /* A gear: eight teeth, angles in 1/1024 of a turn. */
+        const int32_t cx = U(32) + FX(x), cy = U(32) + FX(y);
+        const int32_t ro = U(21), ri = U(16);
+        for (int t = 0; t < 8; t++) {
+            const int a = t * 128;
+            const int ang[4] = { a - 40, a - 20, a + 20, a + 40 };
+            const int32_t rad[4] = { ri, ro, ro, ri };
+            for (int k = 0; k < 4; k++) {
+                const int32_t px = cx + (int32_t)((int64_t)rad[k] * gfx_cos(ang[k]) / 16384);
+                const int32_t py = cy + (int32_t)((int64_t)rad[k] * gfx_sin(ang[k]) / 16384);
+                if (t == 0 && k == 0) {
+                    path_move(&p, px, py);
+                } else {
+                    path_line(&p, px, py);
+                }
+            }
+        }
+        path_close(&p);
+        hole(&p, cx, cy, U(8));
+        path_fill(c, &p, gfx_rgba(0xFFFFFF, 245));
+        break;
+    }
+    case ICON_CALC: {
+        base(c, x, y, size, 0xffb44d, 0xff6a14);
+        const int32_t w = U(4);
+#define L(a, b, c2, d) path_stroke(&p, U(a) + FX(x), U(b) + FX(y), U(c2) + FX(x), U(d) + FX(y), w)
+        L(15, 22, 29, 22);
+        L(22, 15, 22, 29);
+        L(35, 22, 49, 22);
+        L(17, 37, 27, 47);
+        L(27, 37, 17, 47);
+        L(35, 39, 49, 39);
+        L(35, 45, 49, 45);
+#undef L
+        path_fill(c, &p, gfx_rgba(0xFFFFFF, 250));
+        break;
+    }
+    case ICON_ABOUT:
+        base(c, x, y, size, 0xb592ff, 0x6a3cf0);
+        diamond(&p, size, x, y, 32, 32, 20, 0);
+        diamond(&p, size, x, y, 32, 32, 12, 1);
+        diamond(&p, size, x, y, 32, 32, 6, 0);
+        path_fill(c, &p, gfx_rgba(0xFFFFFF, 248));
+        break;
+    case ICON_EDITOR: {
+        base(c, x, y, size, 0xffd36b, 0xf29a0c);
+        static const uint8_t len[] = { 32, 26, 30, 17 };
+        for (int i = 0; i < 4; i++) {
+            const int ly = 20 + i * 8;
+            path_stroke(&p, U(16) + FX(x), U(ly) + FX(y), U(16 + len[i]) + FX(x), U(ly) + FX(y), U(4));
+        }
+        path_fill(c, &p, gfx_rgba(0xFFFFFF, 245));
+        path_init(&p, segs, 4096);
+        path_stroke(&p, U(38) + FX(x), U(40) + FX(y), U(38) + FX(x), U(52) + FX(y), U(3));
+        path_fill(c, &p, GFX_RGB(0x8a4b00));
+        break;
+    }
+    case ICON_FOLDER:
+        path_rrect(&p, U(5) + FX(x), U(10) + FX(y), U(24), U(12), U(4));
+        path_rrect(&p, U(5) + FX(x), U(14) + FX(y), U(54), U(40), U(5));
+        path_fill(c, &p, GFX_RGB(0x3b7de8));
+        path_init(&p, segs, 4096);
+        path_rrect(&p, U(5) + FX(x), U(21) + FX(y), U(54), U(33), U(5));
+        path_fill_gradient(c, &p, GFX_RGB(0x74b2ff), GFX_RGB(0x4b8df6));
+        break;
+    case ICON_CODE:
+        page(c, x, y, size, 1);
+        break;
+    case ICON_TEXT:
+    case ICON_DOCUMENT:
+    default:
+        page(c, x, y, size, 0);
+        break;
+    }
+}
+
+/* -- the cache --------------------------------------------------------------------------- */
+
+#define CACHE 48
+
+static struct {
+    int        id, size;
+    uint32_t   used;
+    surface_t *s;
+} cache[CACHE];
+static uint32_t use_clock;
+
+const surface_t *icon_get(int id, int size)
+{
+    int victim = 0;
+    for (int i = 0; i < CACHE; i++) {
+        if (cache[i].s != NULL && cache[i].id == id && cache[i].size == size) {
+            cache[i].used = ++use_clock;
+            return cache[i].s;
+        }
+        if (cache[i].used < cache[victim].used) {
+            victim = i;
+        }
+    }
+    surface_t *s = surface_new(size, size);
+    if (s == NULL) {
+        return NULL;
+    }
+    canvas_t c = canvas_of(s);
+    render(&c, id, 0, 0, size);
+    surface_free(cache[victim].s);
+    cache[victim].id   = id;
+    cache[victim].size = size;
+    cache[victim].used = ++use_clock;
+    cache[victim].s    = s;
+    return s;
+}
+
+void icon_draw(canvas_t *c, int id, int x, int y, int size)
+{
+    const surface_t *s = icon_get(id, size);
+    if (s != NULL) {
+        gfx_blit(c, x, y, s, rect_make(0, 0, size, size), 255);
+    }
+}

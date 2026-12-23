@@ -42,6 +42,31 @@
 /* Takes over the framebuffer and lays out the grid for the default font. */
 void term_init(const boot_info_t *bi);
 
+/* -- where it draws -------------------------------------------------------
+ *
+ * The framebuffer, at first; under the desktop, a window's content: a w x h
+ * block of 0x00RRGGBB pixels, `stride` apart. The grid is laid out again for
+ * the new size with what is on screen kept - lines that no longer fit above
+ * the cursor go to the scrollback - and damage(x, y, w, h) is told each
+ * rectangle a redraw changed, so the desktop knows what to compose.
+ *
+ * term_set_target() switches at once, for the terminal's owner (the shell's
+ * task, or kernel_main before there is one). From any other task,
+ * term_request_target(): the shell's task makes the switch at its next
+ * flush, which a KEY_RESIZE in its input queue brings about if it is idle.
+ * px NULL is the framebuffer again. */
+void term_set_target(uint32_t *px, int w, int h, int stride);
+void term_request_target(uint32_t *px, int w, int h, int stride);
+void term_set_damage(void (*damage)(int x, int y, int w, int h));
+/* A theme or font for the terminal, from another task: made at the shell's
+ * next flush, as term_request_target() is. */
+void term_request_theme(const char *name);
+void term_request_font(const char *name);
+int  term_on_framebuffer(void);
+
+/* The framebuffer's size, wherever the terminal is drawing. */
+void term_display_size(int *w, int *h);
+
 void term_write(const char *s, size_t n);
 void term_puts(const char *s);
 int  term_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));

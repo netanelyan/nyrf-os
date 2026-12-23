@@ -1,0 +1,316 @@
+/* Settings: how the desktop and the terminal look.
+ *
+ * Appearance - the wallpaper and the accent colour; Terminal - its theme,
+ * text size and prompt; System - the dock and the animations. Everything
+ * applies at once. The terminal's settings are carried out by the shell's
+ * own task, at its next flush (term_request_theme), since the terminal is
+ * the shell's. */
+
+#include "widgets.h"
+
+#include <kernel/cpu.h>
+#include <kernel/font.h>
+#include <kernel/fmt.h>
+#include <kernel/heap.h>
+#include <kernel/nysh.h>
+#include <kernel/string.h>
+#include <kernel/terminal.h>
+#include <kernel/theme.h>
+
+#define SIDEBAR_W 184
+
+int ui_magnify = 1, ui_animate = 1;
+
+static const uint32_t accents[] = { 0x7c9cff, 0xb58cff, 0xff7ab6, 0xff6b6b, 0xffa94d, 0x4fd18b, 0x3cc8d8 };
+#define ACCENTS ((int)(sizeof(accents) / sizeof(accents[0])))
+
+static const struct {
+    const char *label;
+    int         icon;
+} pages[] = { { "Appearance", ICON_ABOUT }, { "Terminal", ICON_TERMINAL }, { "System", ICON_MONITOR } };
+#define PAGES 3
+
+typedef struct {
+    int page;
+    int hover_page;
+} set_t;
+
+static set_t *S(window_t *w)
+{
+    return (set_t *)w->priv;
+}
+
+/* Wake the shell so it makes a terminal change now, even if idle. */
+static void kick(void)
+{
+    const input_event_t e = { .key = KEY_WAKE, .pressed = 1, .source = INPUT_SOURCE_KEYBOARD, .tsc = rdtsc() };
+    input_forward(&e);
+}
+
+/* -- layout -------------------------------------------------------------------------------------- */
+
+static rect_t page_rect(int i)
+{
+    return rect_make(10, 44 + i * 32, SIDEBAR_W - 20, 30);
+}
+
+static rect_t thumb_rect(int i)
+{
+    return rect_make(SIDEBAR_W + 32 + (i % 3) * 174, 96 + (i / 3) * 136, 160, 100);
+}
+
+static rect_t accent_rect(int i)
+{
+    const int y = 96 + ((gui_wallpaper_count() + 2) / 3) * 136 + 34;
+    return rect_make(SIDEBAR_W + 32 + i * 40, y, 28, 28);
+}
+
+static rect_t theme_rect(int i)
+{
+    return rect_make(SIDEBAR_W + 32 + (i % 3) * 174, 96 + (i / 3) * 60, 162, 50);
+}
+
+static int theme_rows(void)
+{
+    return (theme_count + 2) / 3;
+}
+
+static rect_t font_rect(int i)
+{
+    return rect_make(SIDEBAR_W + 32 + i * 136, 96 + theme_rows() * 60 + 40, 128, 34);
+}
+
+static rect_t prompt_rect(int i)
+{
+    return rect_make(SIDEBAR_W + 32 + (i % 4) * 104, 96 + theme_rows() * 60 + 120 + (i / 4) * 42, 96, 34);
+}
+
+static rect_t toggle_rect(int i)
+{
+    return rect_make(SIDEBAR_W + 32, 96 + i * 64, 480, 52);
+}
+
+/* -- drawing --------------------------------------------------------------------------------------- */
+
+static void heading(canvas_t *c, const char *title, const char *sub)
+{
+    text_draw(c, face_bold, 22, SIDEBAR_W + 32, 46, GFX_RGB(UI_TEXT), title);
+    text_draw(c, face_regular, 13, SIDEBAR_W + 32, 68, GFX_RGB(UI_TEXT3), sub);
+}
+
+static void draw_appearance(canvas_t *c)
+{
+    heading(c, "Appearance", "The desktop behind your windows, and the colour that marks what is chosen.");
+    for (int i = 0; i < gui_wallpaper_count(); i++) {
+        const rect_t     r = thumb_rect(i);
+        const surface_t *t = gui_wallpaper_thumb(i);
+        const int        on = i == gui_wallpaper_current();
+        if (t != NULL) {
+            gfx_blit_rounded(c, r.x, r.y, t, r.w, r.h, 10, CORNERS_ALL, 255);
+        }
+        if (on) {
+            gfx_rrect_stroke(c, r.x - 3, r.y - 3, r.w + 6, r.h + 6, 13, GFX_RGB(ui_accent));
+            gfx_rrect_stroke(c, r.x - 2, r.y - 2, r.w + 4, r.h + 4, 12, GFX_RGB(ui_accent));
+        } else {
+            gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 10, gfx_rgba(0xFFFFFF, 30));
+        }
+        char name[24];
+        ksnprintf(name, sizeof(name), "%s", gui_wallpaper_name(i));
+        name[0] = (char)(name[0] >= 'a' && name[0] <= 'z' ? name[0] - 32 : name[0]);
+        text_draw_centered(c, on ? face_bold : face_regular, 12, r.x + r.w / 2, r.y + r.h + 20,
+                           GFX_RGB(on ? UI_TEXT : UI_TEXT2), name);
+    }
+    ui_section(c, SIDEBAR_W + 32, accent_rect(0).y - 12, "ACCENT COLOUR");
+    for (int i = 0; i < ACCENTS; i++) {
+        const rect_t r = accent_rect(i);
+        if (accents[i] == ui_accent) {
+            gfx_circle(c, FX(r.x + 14), FX(r.y + 14), FX(16), 0xFFFFFFFFu);
+            gfx_circle(c, FX(r.x + 14), FX(r.y + 14), FX(14), GFX_RGB(UI_WINDOW));
+        }
+        gfx_circle(c, FX(r.x + 14), FX(r.y + 14), FX(11), GFX_RGB(accents[i]));
+    }
+}
+
+static void draw_terminal(canvas_t *c)
+{
+    heading(c, "Terminal", "Its colours, the size of its text, and the shape of the prompt.");
+    const theme_t *cur = term_theme();
+    for (int i = 0; i < theme_count; i++) {
+        const theme_t *t  = theme_list[i];
+        const rect_t   r  = theme_rect(i);
+        const int      on = t == cur;
+        gfx_rrect(c, r.x, r.y, r.w, r.h, 10, GFX_RGB(t->bg));
+        gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 10, on ? GFX_RGB(ui_accent) : gfx_rgba(0xFFFFFF, 26));
+        if (on) {
+            gfx_rrect_stroke(c, r.x + 1, r.y + 1, r.w - 2, r.h - 2, 9, GFX_RGB(ui_accent));
+        }
+        text_draw_ex(c, face_bold, 12, r.x + 12, r.y + 21, GFX_RGB(t->fg), t->name, 0, r.w - 24);
+        for (int k = 0; k < 6; k++) {
+            gfx_rrect(c, r.x + 12 + k * 16, r.y + 30, 12, 10, 3, GFX_RGB(t->ansi[1 + k]));
+        }
+    }
+    ui_section(c, SIDEBAR_W + 32, font_rect(0).y - 12, "TEXT SIZE");
+    static const char *const labels[] = { "Small", "Medium", "Large" };
+    for (int i = 0; i < font_count && i < 3; i++) {
+        const int on = strcmp(font_list[i]->name, term_font_name()) == 0;
+        char      label[32];
+        ksnprintf(label, sizeof(label), "%s  %s", labels[i], font_list[i]->name);
+        ui_button(c, font_rect(i), label, on, 0);
+    }
+    ui_section(c, SIDEBAR_W + 32, prompt_rect(0).y - 12, "PROMPT");
+    for (int i = 0; i < prompt_theme_count; i++) {
+        ui_button(c, prompt_rect(i), prompt_themes[i].name, i == nysh.prompt_theme, 0);
+    }
+}
+
+static void draw_system(canvas_t *c)
+{
+    heading(c, "System", "How the desktop moves.");
+    static const char *const title[] = { "Magnify the dock", "Animate windows" };
+    static const char *const sub[]   = { "Icons grow as the pointer passes over them.",
+                                         "Windows open, close and minimize with motion." };
+    for (int i = 0; i < 2; i++) {
+        const rect_t r = toggle_rect(i);
+        ui_card(c, r);
+        text_draw(c, face_bold, 13, r.x + 16, r.y + 22, GFX_RGB(UI_TEXT), title[i]);
+        text_draw(c, face_regular, 12, r.x + 16, r.y + 40, GFX_RGB(UI_TEXT3), sub[i]);
+        ui_toggle(c, r.x + r.w - 54, r.y + 15, i == 0 ? ui_magnify : ui_animate);
+    }
+    text_draw(c, face_regular, 12, SIDEBAR_W + 32, toggle_rect(2).y + 20, GFX_RGB(UI_TEXT3),
+              "Super+arrows snap and maximize windows; Alt+Tab switches; Alt+F4 closes.");
+}
+
+static void s_draw(window_t *w, canvas_t *c)
+{
+    set_t *s = S(w);
+    if (s == NULL) {
+        return;
+    }
+    gfx_fill(c, 0, 0, w->content->w, w->content->h, GFX_RGB(UI_WINDOW));
+    ui_sidebar(c, rect_make(0, 0, SIDEBAR_W, w->content->h));
+    ui_section(c, 20, 30, "SETTINGS");
+    for (int i = 0; i < PAGES; i++) {
+        ui_sidebar_item(c, page_rect(i), pages[i].icon, pages[i].label, i == s->page, i == s->hover_page);
+    }
+    if (s->page == 0) {
+        draw_appearance(c);
+    } else if (s->page == 1) {
+        draw_terminal(c);
+    } else {
+        draw_system(c);
+    }
+}
+
+/* -- input ------------------------------------------------------------------------------------------- */
+
+static void s_event(window_t *w, const gui_event_t *e)
+{
+    set_t *s = S(w);
+    if (s == NULL) {
+        return;
+    }
+    if (e->type == GUI_MOUSE_MOVE || e->type == GUI_LEAVE) {
+        int h = -1;
+        for (int i = 0; e->type == GUI_MOUSE_MOVE && i < PAGES; i++) {
+            h = rect_contains(page_rect(i), e->x, e->y) ? i : h;
+        }
+        if (h != s->hover_page) {
+            s->hover_page = h;
+            gui_redraw(w);
+        }
+        return;
+    }
+    if (e->type != GUI_MOUSE_DOWN || !(e->button & MOUSE_LEFT)) {
+        return;
+    }
+    for (int i = 0; i < PAGES; i++) {
+        if (rect_contains(page_rect(i), e->x, e->y)) {
+            s->page = i;
+            gui_redraw(w);
+            return;
+        }
+    }
+    if (s->page == 0) {
+        for (int i = 0; i < gui_wallpaper_count(); i++) {
+            if (rect_contains(thumb_rect(i), e->x, e->y) && i != gui_wallpaper_current()) {
+                gui_set_wallpaper(i);
+                gui_redraw(w);
+                return;
+            }
+        }
+        for (int i = 0; i < ACCENTS; i++) {
+            if (rect_contains(accent_rect(i), e->x, e->y)) {
+                ui_accent = accents[i];
+                gui_damage(rect_make(0, 0, 1 << 14, 1 << 14)); /* everything marks with it */
+                for (window_t *o = win_bottom; o != NULL; o = o->next) {
+                    gui_redraw(o);
+                }
+                return;
+            }
+        }
+    } else if (s->page == 1) {
+        for (int i = 0; i < theme_count; i++) {
+            if (rect_contains(theme_rect(i), e->x, e->y)) {
+                term_request_theme(theme_list[i]->name);
+                kick();
+                gui_redraw(w);
+                return;
+            }
+        }
+        for (int i = 0; i < font_count && i < 3; i++) {
+            if (rect_contains(font_rect(i), e->x, e->y)) {
+                term_request_font(font_list[i]->name);
+                kick();
+                /* A new size clears the screen: Ctrl+L brings the prompt back. */
+                const input_event_t l = { .key = 0x0C, .pressed = 1, .source = INPUT_SOURCE_KEYBOARD, .tsc = rdtsc() };
+                input_forward(&l);
+                gui_redraw(w);
+                return;
+            }
+        }
+        for (int i = 0; i < prompt_theme_count; i++) {
+            if (rect_contains(prompt_rect(i), e->x, e->y)) {
+                nysh.prompt_theme = i;
+                gui_redraw(w);
+                return;
+            }
+        }
+    } else {
+        for (int i = 0; i < 2; i++) {
+            if (rect_contains(toggle_rect(i), e->x, e->y)) {
+                if (i == 0) {
+                    ui_magnify = !ui_magnify;
+                } else {
+                    ui_animate = !ui_animate;
+                }
+                gui_redraw(w);
+                return;
+            }
+        }
+    }
+}
+
+static void s_tick(window_t *w)
+{
+    /* The terminal's theme may have changed from the shell. */
+    gui_redraw(w);
+}
+
+static void s_open(window_t *w)
+{
+    w->priv = kzalloc(sizeof(set_t));
+    if (w->priv != NULL) {
+        S(w)->hover_page = -1;
+    }
+}
+
+static void s_close(window_t *w)
+{
+    kfree(w->priv);
+    w->priv = NULL;
+}
+
+const app_t app_settings = {
+    .name = "Settings", .icon = ICON_SETTINGS, .w = 760, .h = 540, .min_w = 720, .min_h = 480,
+    .open = s_open, .draw = s_draw, .event = s_event, .tick = s_tick, .tick_ms = 2000, .close = s_close,
+};

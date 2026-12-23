@@ -190,7 +190,7 @@ static int cmd_fetch(int argc, char **argv)
     const uint64_t secs = timer_now_ns() / 1000000000ULL;
     const uint64_t total = pmm_tracked_count(), used = total - pmm_free_count();
     int sw, sh;
-    term_screen_size(&sw, &sh);
+    term_display_size(&sw, &sh);
 
     char l[14][192];
     int  n = 0;
@@ -226,9 +226,14 @@ static int cmd_fetch(int argc, char **argv)
         side[i] = l[i];
     }
     term_puts("\n");
-    /* The logo at twice size: 46 x 10 pixels in 5 rows, with the info lines
-     * beside and below it. */
-    ui_pixels(nysh_logo, nysh_logo_rows, 2, t->ansi[ANSI_CYAN], t->ansi[ANSI_MAGENTA], 2, side, n);
+    /* The logo at twice size, 46 x 14 pixels in 7 rows, with the info lines
+     * beside it - at its own size, if the terminal is too narrow for that. */
+    int widest = 0;
+    for (int i = 0; i < n; i++) {
+        widest = ui_width(side[i]) > widest ? ui_width(side[i]) : widest;
+    }
+    const int scale = 2 + 2 * 23 + 3 + widest < term_cols() ? 2 : 1;
+    ui_pixels(nysh_logo, nysh_logo_rows, scale, t->ansi[ANSI_CYAN], t->ansi[ANSI_MAGENTA], 2, side, n);
     term_puts("\n");
     return 0;
 }

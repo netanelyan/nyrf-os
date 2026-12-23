@@ -150,10 +150,16 @@ static void decode(uint8_t byte, uint64_t tsc)
     if (ext) {
         if (code == SC_LCTRL) {             /* right Ctrl */
             ctrl_down = pressed;
+            input_set_modifier(MOD_CTRL, pressed);
             return;
         }
         if (code == SC_LSHIFT || code == SC_LALT) {
             return;                         /* fake shift around Print Screen; AltGr */
+        }
+        if (code == 0x5B || code == 0x5C) { /* left and right Windows keys */
+            input_set_modifier(MOD_SUPER, pressed);
+            input_push(KEY_SUPER, pressed, INPUT_SOURCE_KEYBOARD, tsc);
+            return;
         }
         const uint16_t key = extended_key(code);
         if (key != 0) {
@@ -166,11 +172,18 @@ static void decode(uint8_t byte, uint64_t tsc)
     case SC_LSHIFT:
     case SC_RSHIFT:
         shift_down = pressed;
+        input_set_modifier(MOD_SHIFT, pressed);
         return;
     case SC_LCTRL:
         ctrl_down = pressed;
+        input_set_modifier(MOD_CTRL, pressed);
         return;
     case SC_LALT:
+        input_set_modifier(MOD_ALT, pressed);
+        return;
+    case 0x57:                              /* F11 */
+    case 0x58:                              /* F12 */
+        input_push((uint16_t)(KEY_F1 + 10 + (code - 0x57)), pressed, INPUT_SOURCE_KEYBOARD, tsc);
         return;
     case SC_CAPSLOCK:
         if (pressed) {
@@ -179,6 +192,11 @@ static void decode(uint8_t byte, uint64_t tsc)
         return;
     default:
         break;
+    }
+
+    if (code >= 0x3B && code <= 0x44) {     /* F1-F10 */
+        input_push((uint16_t)(KEY_F1 + (code - 0x3B)), pressed, INPUT_SOURCE_KEYBOARD, tsc);
+        return;
     }
 
     char ch = 0;

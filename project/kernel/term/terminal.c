@@ -10,6 +10,7 @@
 #include <kernel/serial.h>
 #include <kernel/string.h>
 #include <kernel/vmm.h>
+#include <kernel/sched.h>
 
 #include <stdarg.h>
 
@@ -53,6 +54,35 @@ _Static_assert(sizeof(cell_t) == 16, "a cell is 16 bytes, 256 to a page");
 
 static volatile uint32_t *fb;
 static uint32_t           fb_stride, fb_width, fb_height, fb_format;
+
+/* The framebuffer itself, while the terminal may be drawing elsewhere (see
+ * term_set_target()), and whether it is: only there does it draw its own
+ * mouse pointer - a desktop draws its own. */
+static volatile uint32_t *screen_fb;
+static uint32_t           screen_stride, screen_width, screen_height, screen_format;
+static int                own_pointer = 1;
+
+/* What a redraw changed, for the desktop: one rectangle, grown by every
+ * cell and fill, handed over at the end of a flush. */
+static void (*damage_fn)(int x, int y, int w, int h);
+static int damage_x0 = 1 << 30, damage_y0 = 1 << 30, damage_x1, damage_y1;
+
+static inline void note_damage(int x, int y, int w, int h)
+{
+    damage_x0 = x < damage_x0 ? x : damage_x0;
+    damage_y0 = y < damage_y0 ? y : damage_y0;
+    damage_x1 = x + w > damage_x1 ? x + w : damage_x1;
+    damage_y1 = y + h > damage_y1 ? y + h : damage_y1;
+}
+
+static void report_damage(void)
+{
+    if (damage_fn != NULL && damage_x1 > damage_x0 && damage_y1 > damage_y0) {
+        damage_fn(damage_x0, damage_y0, damage_x1 - damage_x0, damage_y1 - damage_y0);
+    }
+    damage_x0 = damage_y0 = 1 << 30;
+    damage_x1 = damage_y1 = 0;
+}
 
 static const font_t  *font;
 static const theme_t *theme;
@@ -228,6 +258,7 @@ static inline uint32_t pack(uint32_t rgb)
  * cells always can. Half the stores is half the trips to video memory. */
 static void fill_rect(int x, int y, int w, int h, uint32_t rgb)
 {
+    note_damage(x, y, w, h);
     const uint32_t px   = pack(rgb);
     const uint64_t pair = (uint64_t)px | ((uint64_t)px << 32);
     for (int j = 0; j < h; j++) {
@@ -248,6 +279,7 @@ static void fill_rect(int x, int y, int w, int h, uint32_t rgb)
 /* Draws one cell at pixel (x0, y0). */
 static void draw_cell(int x0, int y0, cell_t c)
 {
+    note_damage(x0, y0, fw, fh);
     uint32_t fg = theme_resolve(theme, c.fg);
     uint32_t bg = theme_resolve(theme, c.bg);
 
@@ -408,7 +440,7 @@ static inline int cell_eq(const cell_t *a, const cell_t *b)
 /* Puts back what the pointer covered. */
 static void ptr_remove(void)
 {
-    if (drawn_x < 0) {
+    if (drawn_x < 0 || !own_pointer) {
         return;
     }
     for (int y = 0; y < PTR_H && drawn_y + y < (int)fb_height; y++) {
@@ -426,7 +458,7 @@ static void ptr_remove(void)
  * edge, which reads on any theme. */
 static void ptr_draw(void)
 {
-    if (ptr_x < 0) {
+    if (ptr_x < 0 || !own_pointer) {
         return;
     }
     const uint32_t fill = pack(0xFFFFFF), edge = pack(0x101014);
@@ -449,12 +481,14 @@ static void ptr_draw(void)
  * still recorded, and term_redraw() shows them all at once. */
 static int suspended;
 
+static int apply_request(void);
+
 static void flush(void)
 {
     static cell_t row[TERM_MAX_COLS];
 
-    if (suspended) {
-        return;
+    if (apply_request() || suspended) {
+        return; /* a switch of target repaints everything itself */
     }
     ptr_remove();
 
@@ -498,6 +532,7 @@ static void flush(void)
     drawn_cursor_row = cy;
 
     ptr_draw();
+    report_damage();
 }
 
 /* -- scrolling ------------------------------------------------------------- */
@@ -1033,6 +1068,9 @@ static void maybe_flush(void)
 
 void term_flush(void)
 {
+    if (apply_request()) {
+        return;
+    }
     if (pending || ptr_moved) {
         flush();
         last_flush_ns = timer_now_ns();
@@ -1338,6 +1376,8 @@ void term_test_pattern(void)
             row[width - 1] = white;
         }
     }
+    note_damage(0, 0, (int)width, (int)height);
+    report_damage();
 }
 
 void term_redraw(void)
@@ -1348,6 +1388,9 @@ void term_redraw(void)
 
 static void repaint(void)
 {
+    if (suspended) {
+        return;
+    }
     drawn_x = drawn_y = -1; /* about to be painted over: nothing to put back */
     fill_rect(0, 0, (int)fb_width, status_y, theme->bg);
     fill_rect(0, status_y, (int)fb_width, fh, theme->bar_bg);
@@ -1392,6 +1435,139 @@ void term_screen_size(int *w, int *h)
 {
     *w = (int)fb_width;
     *h = (int)fb_height;
+}
+
+void term_display_size(int *w, int *h)
+{
+    *w = (int)screen_width;
+    *h = (int)screen_height;
+}
+
+/* -- where it draws ---------------------------------------------------------------- */
+
+void term_set_damage(void (*damage)(int x, int y, int w, int h))
+{
+    damage_fn = damage;
+}
+
+int term_on_framebuffer(void)
+{
+    return own_pointer;
+}
+
+void term_set_target(uint32_t *px, int w, int h, int stride)
+{
+    if (px == NULL) {
+        fb        = screen_fb;
+        fb_stride = screen_stride;
+        fb_width  = screen_width;
+        fb_height = screen_height;
+        fb_format = screen_format;
+    } else {
+        fb        = px;
+        fb_stride = (uint32_t)stride;
+        fb_width  = (uint32_t)w;
+        fb_height = (uint32_t)h;
+        fb_format = NYRF_PIXEL_BGRX; /* 0x00RRGGBB, as a desktop surface is */
+    }
+    own_pointer = px == NULL;
+    drawn_x = drawn_y = -1;
+
+    /* The new grid, keeping the screen: if the cursor would fall below the
+     * last row, the top lines scroll into the scrollback first. */
+    const int old_rows = rows;
+    int       new_rows = ((int)fb_height - fh - 2 * PAD_Y_MIN) / fh;
+    new_rows           = new_rows < 1 ? 1 : new_rows > TERM_MAX_ROWS ? TERM_MAX_ROWS : new_rows;
+    if (!on_alt) {
+        while (cy >= new_rows) {
+            scroll_up();
+            cy--;
+        }
+    }
+    layout();
+    rows = rows < 1 ? 1 : rows;
+    cols = cols < 1 ? 1 : cols;
+    for (int r = old_rows; r < rows; r++) {
+        clear_cells(main_rows[r], 0, TERM_MAX_COLS);
+        clear_cells(alt_rows[r], 0, TERM_MAX_COLS);
+    }
+    cy           = cy >= rows ? rows - 1 : cy;
+    cx           = cx >= cols ? cols - 1 : cx;
+    wrap_pending = 0;
+    sel_on       = 0;
+    view_offset  = view_offset > sb_count ? sb_count : view_offset;
+    repaint();
+}
+
+/* A switch asked for by another task, made here in the terminal's own. */
+static volatile int req_pending;
+static uint32_t    *req_px;
+static int          req_w, req_h, req_stride;
+
+void term_request_target(uint32_t *px, int w, int h, int stride)
+{
+    sched_preempt_disable();
+    req_px      = px;
+    req_w       = w;
+    req_h       = h;
+    req_stride  = stride;
+    req_pending = 1;
+    sched_preempt_enable();
+}
+
+/* A theme or a font, chosen by another task (Settings), likewise. */
+static const theme_t *volatile req_theme;
+static const char *volatile    req_font;
+
+void term_request_theme(const char *name)
+{
+    const theme_t *t = theme_by_name(name);
+    if (t != NULL) {
+        req_theme = t;
+    }
+}
+
+void term_request_font(const char *name)
+{
+    const font_t *f = font_by_name(name);
+    if (f != NULL) {
+        req_font = f->name;
+    }
+}
+
+static int apply_request(void)
+{
+    int done = 0;
+    if (req_theme != NULL) {
+        const theme_t *t = req_theme;
+        req_theme        = NULL;
+        if (t != theme) {
+            theme = t;
+            repaint();
+            done = 1;
+        }
+    }
+    if (req_font != NULL) {
+        const char *f = req_font;
+        req_font      = NULL;
+        if (strcmp(f, font->name) != 0) {
+            term_set_font(f);
+            done = 1;
+        }
+    }
+    if (!req_pending) {
+        return done;
+    }
+    sched_preempt_disable();
+    uint32_t *px = req_px;
+    const int w = req_w, h = req_h, stride = req_stride;
+    req_pending = 0;
+    sched_preempt_enable();
+    if (px == (uint32_t *)fb && (uint32_t)w == fb_width && (uint32_t)h == fb_height) {
+        return 0; /* already there */
+    }
+    term_set_target(px, w, h, stride);
+    return 1;
 }
 
 int term_set_theme(const char *name)
@@ -1595,6 +1771,11 @@ void term_init(const boot_info_t *bi)
     fb_width  = bi->width;
     fb_height = bi->height;
     fb_format = bi->pixel_format;
+    screen_fb     = fb;
+    screen_stride = fb_stride;
+    screen_width  = fb_width;
+    screen_height = fb_height;
+    screen_format = fb_format;
 
     theme      = theme_list[0];
     status_row = alloc_row();

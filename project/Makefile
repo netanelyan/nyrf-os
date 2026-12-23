@@ -273,12 +273,17 @@ $(BUILD)/OVMF_VARS.fd:
 
 # -- running ----------------------------------------------------------------
 
+# The desktop draws every frame on the CPU, so it wants a real one: the
+# host's hypervisor when there is one (KVM), the emulator if not. The tests
+# set their own; make run RUN_ACCEL= runs on the emulator alone.
+RUN_ACCEL ?= $(if $(wildcard /dev/kvm),-accel kvm -accel tcg,)
+
 run: $(IMAGE) $(BUILD)/OVMF_VARS.fd
-	$(QEMU) $(QEMU_FLAGS) -drive format=raw,file=$(IMAGE) -serial stdio
+	$(QEMU) $(QEMU_FLAGS) $(RUN_ACCEL) -drive format=raw,file=$(IMAGE) -serial stdio
 
 # Skips parted and mtools by letting QEMU present build/esp as a FAT volume.
 run-fat: esp $(BUILD)/OVMF_VARS.fd
-	$(QEMU_ENV) $(QEMU) $(QEMU_FLAGS) -drive 'format=raw,file=fat:rw:$(ESP_QEMU)' -serial stdio
+	$(QEMU_ENV) $(QEMU) $(QEMU_FLAGS) $(RUN_ACCEL) -drive 'format=raw,file=fat:rw:$(ESP_QEMU)' -serial stdio
 
 debug: $(IMAGE) $(BUILD)/OVMF_VARS.fd
 	@echo "connect with: gdb $(KERNEL) -ex 'target remote :1234'"
