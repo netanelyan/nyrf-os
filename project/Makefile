@@ -315,7 +315,9 @@ HOME_DISK ?= home.img
 # The machine a person runs has a network card: QEMU's user-mode network,
 # NAT to the host's, and DHCP and DNS on 10.0.2.x (kernel/net/). make check
 # keeps -net none, so the network is never part of what it measures.
-RUN_NET   ?= -nic user,model=e1000
+# Port 8080 forwarded from the host, for `serve` (kernel/net/httpd.c): the
+# folder it shares at http://localhost:8080.
+RUN_NET   ?= -nic user,model=e1000,hostfwd=tcp::8080-:8080
 # And a sound card: HD Audio, out through the host's own sound (DirectSound
 # on Windows, PulseAudio elsewhere); RUN_AUDIO= for none.
 AUDIO_DRV ?= $(if $(filter Windows_NT,$(OS)),dsound,pa)

@@ -1,4 +1,10 @@
-/* TCP: connections out. See include/kernel/net.h.
+/* TCP: connections out and in. See include/kernel/net.h.
+ *
+ * In: a SYN to a port something listens on gets a connection of its own,
+ * in SYN-RECEIVED, and a SYN-ACK, sent again on the same timer as anything
+ * else; the ACK that completes the handshake puts it in the listener's
+ * queue for tcp_accept(), eight deep. A SYN to a port nobody listens on, or
+ * past a full queue, is refused with a reset.
  *
  * Each connection has a 64 KiB buffer each way. What is sent stays in its
  * buffer, from the oldest unacknowledged byte on, until it is acknowledged;
@@ -27,10 +33,10 @@
 #define F_PSH 0x08
 #define F_ACK 0x10
 
-enum { CLOSED, SYN_SENT, ESTABLISHED, FIN_WAIT_1, FIN_WAIT_2, CLOSE_WAIT, CLOSING, LAST_ACK, TIME_WAIT };
+enum { CLOSED, SYN_SENT, ESTABLISHED, FIN_WAIT_1, FIN_WAIT_2, CLOSE_WAIT, CLOSING, LAST_ACK, TIME_WAIT, SYN_RCVD };
 
 static const char *const state_name[] = { "closed",     "syn-sent", "established", "fin-wait-1", "fin-wait-2",
-                                          "close-wait", "closing",  "last-ack",    "time-wait" };
+                                          "close-wait", "closing",  "last-ack",    "time-wait",  "syn-received" };
 
 typedef struct {
     int      state, error;
@@ -49,10 +55,19 @@ typedef struct {
     uint64_t rto, rtx_at;  /* ms; 0: no timer */
     int      retries;
     uint64_t until;        /* TIME_WAIT's end; or, once closed by the app, when to give up */
+    int      listener;     /* came in to listener - 1; 0: went out */
 } tcb_t;
 
 static tcb_t   *tcbs[TCP_N];
 static uint16_t next_port = 50000;
+
+#define LISTEN_N 4
+#define BACKLOG  8
+
+static struct {
+    uint16_t port; /* 0: free */
+    int      q[BACKLOG], nq;
+} listeners[LISTEN_N];
 
 static uint64_t now_ms(void)
 {
@@ -131,6 +146,29 @@ static void reset_for(ip4_t src, const uint8_t *seg, uint32_t plen)
         t.rx_len  = BUF; /* a window of 0 */
         segment(&t, 0, F_RST | F_ACK, NULL, 0);
     }
+}
+
+static tcb_t *alloc_tcb(int *index)
+{
+    int s = -1;
+    for (int i = 0; i < TCP_N && s < 0; i++) {
+        s = tcbs[i] == NULL ? i : -1;
+    }
+    tcb_t *t = s >= 0 ? kzalloc(sizeof(tcb_t)) : NULL;
+    if (t != NULL) {
+        t->tx = kmalloc(BUF);
+        t->rx = kmalloc(BUF);
+    }
+    if (t == NULL || t->tx == NULL || t->rx == NULL) {
+        if (t != NULL) {
+            kfree(t->tx);
+            kfree(t->rx);
+        }
+        kfree(t);
+        return NULL;
+    }
+    *index = s;
+    return t;
 }
 
 static void arm(tcb_t *t)
@@ -227,6 +265,32 @@ void tcp_input(ip4_t src, const uint8_t *seg, size_t len)
         tcb_t *c = tcbs[i];
         t        = c != NULL && c->state != CLOSED && c->rip == src && c->rport == sport && c->lport == dport ? c : NULL;
     }
+    if (t == NULL && (flags & (F_SYN | F_ACK | F_RST)) == F_SYN) {
+        /* A connection in, to a port something listens on, with room in its queue. */
+        for (int l = 0; l < LISTEN_N && t == NULL; l++) {
+            int s;
+            if (listeners[l].port != dport || listeners[l].nq >= BACKLOG || (t = alloc_tcb(&s)) == NULL) {
+                continue;
+            }
+            t->rip      = src;
+            t->rport    = sport;
+            t->lport    = dport;
+            t->listener = l + 1;
+            t->iss      = (uint32_t)rdtsc();
+            t->snd_una  = t->iss;
+            t->snd_nxt  = t->iss + 1;
+            t->rcv_nxt  = seq + 1;
+            t->snd_wnd  = wnd;
+            t->mss      = mss_of(seg, hl);
+            t->rto      = 1000;
+            t->state    = SYN_RCVD;
+            tcbs[s]     = t;
+            segment(t, t->iss, F_SYN | F_ACK, NULL, 0);
+            arm(t);
+            net_busy();
+            return;
+        }
+    }
     if (t == NULL) {
         if (!(flags & F_RST)) {
             reset_for(src, seg, plen);
@@ -236,6 +300,33 @@ void tcp_input(ip4_t src, const uint8_t *seg, size_t len)
     if (flags & F_RST) {
         finish(t, t->state == SYN_SENT ? NET_ECONNREFUSED : NET_ECONNRESET);
         return;
+    }
+    if (t->state == SYN_RCVD) {
+        if ((flags & F_SYN) && !(flags & F_ACK)) {
+            segment(t, t->iss, F_SYN | F_ACK, NULL, 0); /* our SYN-ACK was lost: again */
+            return;
+        }
+        if (!(flags & F_ACK) || ack != t->iss + 1) {
+            if (flags & F_ACK) {
+                reset_for(src, seg, plen);
+            }
+            return;
+        }
+        /* The handshake done: established, and waiting to be accepted. */
+        t->snd_una = ack;
+        t->snd_wnd = wnd;
+        t->state   = ESTABLISHED;
+        t->rtx_at  = 0;
+        t->retries = 0;
+        t->rto     = 1000;
+        const int l = t->listener - 1;
+        for (int i = 0; i < TCP_N; i++) {
+            if (tcbs[i] == t && listeners[l].port == dport && listeners[l].nq < BACKLOG) {
+                listeners[l].q[listeners[l].nq++] = i;
+            }
+        }
+        net_wake();
+        /* On, for whatever came with the ACK: data, even a FIN. */
     }
     if (t->state == SYN_SENT) {
         if ((flags & F_ACK) && ack != t->iss + 1) {
@@ -339,6 +430,8 @@ void tcp_timer(void)
                 t->rtx_at = now + t->rto;
                 if (t->state == SYN_SENT) {
                     segment(t, t->iss, F_SYN, NULL, 0);
+                } else if (t->state == SYN_RCVD) {
+                    segment(t, t->iss, F_SYN | F_ACK, NULL, 0);
                 } else {
                     t->snd_nxt  = t->snd_una; /* go back to the oldest unacknowledged byte */
                     t->fin_sent = 0;
@@ -375,21 +468,9 @@ int tcp_connect(ip4_t to, uint16_t port, uint64_t timeout_ms)
         return NET_ENETDOWN;
     }
     net_lock();
-    int s = -1;
-    for (int i = 0; i < TCP_N && s < 0; i++) {
-        s = tcbs[i] == NULL ? i : -1;
-    }
-    tcb_t *t = s >= 0 ? kzalloc(sizeof(tcb_t)) : NULL;
-    if (t != NULL) {
-        t->tx = kmalloc(BUF);
-        t->rx = kmalloc(BUF);
-    }
-    if (t == NULL || t->tx == NULL || t->rx == NULL) {
-        if (t != NULL) {
-            kfree(t->tx);
-            kfree(t->rx);
-        }
-        kfree(t);
+    int    s = -1;
+    tcb_t *t = alloc_tcb(&s);
+    if (t == NULL) {
         net_unlock();
         return NET_ENOMEM;
     }
@@ -514,6 +595,71 @@ void tcp_close(int s)
         }
         net_busy();
     }
+    net_unlock();
+}
+
+int tcp_listen(uint16_t port)
+{
+    if (port == 0) {
+        return NET_EINVAL;
+    }
+    net_lock();
+    int l = -1;
+    for (int i = 0; i < LISTEN_N; i++) {
+        if (listeners[i].port == port) {
+            net_unlock();
+            return NET_EINVAL; /* taken */
+        }
+        l = l < 0 && listeners[i].port == 0 ? i : l;
+    }
+    if (l >= 0) {
+        listeners[l].port = port;
+        listeners[l].nq   = 0;
+    }
+    net_unlock();
+    return l >= 0 ? l : NET_ENOMEM;
+}
+
+int tcp_accept(int l, uint64_t timeout_ms)
+{
+    if (l < 0 || l >= LISTEN_N) {
+        return NET_EINVAL;
+    }
+    net_lock();
+    const uint64_t until = now_ms() + timeout_ms;
+    while (listeners[l].port != 0 && listeners[l].nq == 0 && now_ms() < until) {
+        net_sleep(timer_ms_to_ticks(until - now_ms()) + 1);
+    }
+    int s = NET_ETIMEDOUT;
+    if (listeners[l].port == 0) {
+        s = NET_ECLOSED;
+    } else if (listeners[l].nq > 0) {
+        s = listeners[l].q[0];
+        memmove(listeners[l].q, listeners[l].q + 1, sizeof(int) * (size_t)--listeners[l].nq);
+    }
+    net_unlock();
+    return s;
+}
+
+void tcp_unlisten(int l)
+{
+    if (l < 0 || l >= LISTEN_N) {
+        return;
+    }
+    net_lock();
+    /* Made, never taken: closed, as if accepted and dropped. */
+    for (int i = 0; i < listeners[l].nq; i++) {
+        tcb_t *t = tcbs[listeners[l].q[i]];
+        if (t != NULL) {
+            t->app_closed = 1;
+            t->until      = now_ms() + 10000;
+            t->fin_queued = 1;
+            output(t);
+        }
+    }
+    listeners[l].port = 0;
+    listeners[l].nq   = 0;
+    net_wake();
     net_unlock();
 }
 

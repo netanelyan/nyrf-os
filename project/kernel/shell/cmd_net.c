@@ -6,6 +6,7 @@
 
 #include <kernel/fmt.h>
 #include <kernel/http.h>
+#include <kernel/httpd.h>
 #include <kernel/vfs.h>
 #include <kernel/net.h>
 #include <kernel/nysh.h>
@@ -241,6 +242,66 @@ static int cmd_ntp(int argc, char **argv)
     return 0;
 }
 
+/* serve [folder] [port] | serve stop | serve: a folder shared over HTTP. */
+static int cmd_serve(int argc, char **argv)
+{
+    char     folder[VFS_PATH_MAX];
+    uint16_t port;
+    uint64_t served;
+    if (argc > 1 && strcmp(argv[1], "stop") == 0) {
+        if (!httpd_status(folder, sizeof(folder), &port, &served)) {
+            term_puts(C_GREY "nothing is shared" C_RESET "\n");
+            return 1;
+        }
+        httpd_stop();
+        term_printf(C_GREEN "\xE2\x9C\x94" C_RESET " stopped sharing %s, after %lu requests\n", folder, served);
+        return 0;
+    }
+    if (argc == 1 && httpd_status(folder, sizeof(folder), &port, &served)) {
+        net_info_t n;
+        net_info(&n);
+        char ip[16];
+        net_format_ip(n.ip, ip, sizeof(ip));
+        term_printf("sharing " C_BOLD "%s" C_RESET " at http://%s:%u " C_GREY "\xC2\xB7 %lu requests" C_RESET "\n", folder,
+                    ip, (unsigned)port, served);
+        return 0;
+    }
+    if (!need_network("serve")) {
+        return 1;
+    }
+    const char *dir = argc > 1 ? argv[1] : NYSH_HOME;
+    port            = 8080;
+    if (argc > 2) {
+        unsigned p = 0;
+        for (const char *c = argv[2]; *c >= '0' && *c <= '9'; c++) {
+            p = p * 10 + (unsigned)(*c - '0');
+        }
+        if (p == 0 || p > 65535) {
+            term_puts(C_RED "serve: a port is 1 to 65535" C_RESET "\n");
+            return 2;
+        }
+        port = (uint16_t)p;
+    }
+    char abs[VFS_PATH_MAX], err[96];
+    if (vfs_absolute(dir, nysh_cwd(), abs, sizeof(abs)) != VFS_OK) {
+        term_printf(C_RED "serve: %s: no such folder" C_RESET "\n", dir);
+        return 1;
+    }
+    if (httpd_start(abs, port, err, sizeof(err)) != 0) {
+        term_printf(C_RED "serve: %s" C_RESET "\n", err);
+        return 1;
+    }
+    net_info_t n;
+    net_info(&n);
+    char ip[16];
+    net_format_ip(n.ip, ip, sizeof(ip));
+    term_printf(C_GREEN "\xE2\x9C\x94" C_RESET " sharing " C_BOLD "%s" C_RESET " at http://%s:%u\n", abs, ip, (unsigned)port);
+    term_printf(C_GREY "  from the computer QEMU runs on: http://localhost:%u (make run forwards it) \xC2\xB7 "
+                "anyone who can reach this address can read and add files \xC2\xB7 serve stop ends it" C_RESET "\n",
+                (unsigned)port);
+    return 0;
+}
+
 static int cmd_netstat(int argc, char **argv)
 {
     (void)argc;
@@ -367,5 +428,6 @@ const command_t cmds_net[] = {
     { "host",    "name...",          "look a name up in DNS",                  "network", cmd_host, NULL, 0 },
     { "ntp",     "[server] [set]",   "the time from an NTP server",            "network", cmd_ntp, NULL, 0 },
     { "netstat", "",                 "the TCP connections",                    "network", cmd_netstat, NULL, 0 },
+    { "serve",   "[folder] [port] | stop", "share a folder over HTTP, to and from another computer", "network", cmd_serve, NULL, 0 },
 };
 const int cmds_net_count = (int)(sizeof(cmds_net) / sizeof(cmds_net[0]));

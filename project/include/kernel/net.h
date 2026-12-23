@@ -4,7 +4,7 @@
  *   e1000.c   the card (Intel's e1000 family), polled
  *   net.c     Ethernet, ARP, IPv4, ICMP, UDP; DHCP, DNS and SNTP on UDP;
  *             the network task
- *   tcp.c     TCP: connections out, with retransmission and flow control
+ *   tcp.c     TCP: connections out and in, with retransmission and flow control
  *
  * The network task takes frames off the card and answers what needs an
  * answer - ARP, pings, TCP's acknowledgements - and keeps the timers: TCP's
@@ -20,7 +20,7 @@
  * What it does not do: IPv6; fragments (a fragmented datagram is dropped -
  * every path to the hosts it talks to carries 1500 bytes); TCP out of order
  * (a segment past a gap is dropped and the sender sends it again); window
- * scaling (64 KiB in flight at most); listening sockets. */
+ * scaling (64 KiB in flight at most). */
 #ifndef NYRF_NET_H
 #define NYRF_NET_H
 
@@ -100,6 +100,12 @@ int64_t tcp_send(int s, const void *data, size_t len);
  * 0 when the other side has closed and everything has been read; or an error. */
 int64_t tcp_recv(int s, void *buf, size_t cap, uint64_t timeout_ms);
 void    tcp_close(int s);
+/* Connections in: a listener on port, its number or an error; the next
+ * connection made to it, waiting up to timeout_ms (NET_ETIMEDOUT); and the
+ * listener closed - connections already made stay. */
+int     tcp_listen(uint16_t port);
+int     tcp_accept(int l, uint64_t timeout_ms);
+void    tcp_unlisten(int l);
 /* The connections, for netstat: into lines of text. */
 int     tcp_describe(char *out, size_t cap);
 

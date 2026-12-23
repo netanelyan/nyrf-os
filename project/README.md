@@ -481,10 +481,11 @@ frame up, with no code taken from anywhere.
 - **The stack** ([`net.c`](kernel/net/net.c)): Ethernet, ARP with a cache,
   IPv4, ICMP (it answers pings and sends them), UDP sockets, a DHCP client
   that renews its lease, a DNS resolver with a cache, and SNTP.
-- **TCP** ([`tcp.c`](kernel/net/tcp.c)): connections out, with a 64 KiB
-  buffer each way. Retransmission is go-back-N with a doubling timeout.
-  Flow control comes from the window, a closed window is probed, and the
-  peer's MSS is read from its SYN.
+- **TCP** ([`tcp.c`](kernel/net/tcp.c)): connections out and in, with a
+  64 KiB buffer each way. Retransmission is go-back-N with a doubling
+  timeout. Flow control comes from the window, a closed window is probed,
+  and the peer's MSS is read from its SYN. A listener queues eight finished
+  handshakes for `tcp_accept`; its SYN-ACK is retried on the same timer.
 - **HTTP/1.1** ([`http.c`](kernel/net/http.c)): GET and POST, chunked and
   gzip bodies (through `zlib.c`), up to eight redirects, and URL resolution
   for links.
@@ -515,6 +516,22 @@ url` fetches a page. While a network command waits for an answer it lets go
 of the shell lock, so the other terminals carry on. `make run` gives the
 machine QEMU's user-mode network (`-nic user,model=e1000`); `make check`
 keeps `-net none`, so the network is never part of what the check measures.
+
+**Sharing files with another computer.** `serve [folder] [port]` shares a
+folder (`~` by default) over HTTP on port 8080
+([`httpd.c`](kernel/net/httpd.c)), and `make run` forwards that port from
+the host. So http://localhost:8080 in the host's own browser shows the
+folder as a page, light or dark as the browser prefers, with folders
+first and each file's size and date. A click downloads a file. Dropping
+files anywhere on the page, or choosing them, uploads them into the
+folder shown. `curl -T file http://localhost:8080/name` puts one from the
+command line. Paths cannot leave the folder: a `..` anywhere is refused,
+even percent-encoded, and an uploaded file keeps only the last part of its
+name. There is no password. Under QEMU only the host can reach it, but on a
+real network anyone who can reach the address could read and add files,
+so it runs only until `serve stop`. Tested from the host: listings, a
+76.8 KB binary upload that comes back byte for byte, `PUT`, and both
+escapes refused with 403.
 
 ## The web
 
@@ -982,7 +999,7 @@ tick-jitter numbers would finally be the kernel's alone.
   is a tick every millisecond: the kernel is not tickless.
 - **IPv4 only, and TCP's simple half.** No IPv6, no IP fragments, no TCP
   window scaling (64 KiB in flight), no out-of-order queue (a segment past
-  a gap is dropped and sent again), and no listening sockets.
+  a gap is dropped and sent again).
 - **Shell commands are not processes.** Builtins are functions in the shell
   task and apps are callbacks on the desktop's. Only `/bin` programs run in
   ring 3, which is why a pipe is an output capture and not a channel between

@@ -84,7 +84,8 @@ project/
     ├── arch/x86_64/smp.c         the other CPUs started (ap_boot.asm: their trampoline)
     ├── net/e1000.c               the network card: Intel e1000 / e1000e, polled
     ├── net/net.c                 Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, SNTP
-    ├── net/tcp.c                 TCP: connections out, retransmission, windows
+    ├── net/tcp.c                 TCP: connections out and in, retransmission, windows
+    ├── net/httpd.c               serve: a folder shared over HTTP, uploads too
     ├── net/http.c, tls.c         HTTP/1.1 and URLs; TLS 1.3, the client
     ├── net/x509.c                certificates: chains, names, signatures
     ├── gfx/gfx.c, raster.c       surfaces, fills, rounded rects, blur, shadows;
