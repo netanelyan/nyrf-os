@@ -35,6 +35,7 @@ typedef struct {
     size_t   len;
     int      secure;          /* by TLS */
     int      verified;        /* the server's certificate checked (see tls.c) */
+    char     trust[96];       /* if not: why not (x509_why) */
     char     error[128];      /* why there is no answer */
     uint64_t ms;              /* how long it took */
 } http_response_t;

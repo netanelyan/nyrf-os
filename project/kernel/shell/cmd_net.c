@@ -328,8 +328,8 @@ static int cmd_curl(int argc, char **argv)
         term_printf("%s%u" C_RESET " %s  " C_GREY "%s, %s, %lu ms%s%s" C_RESET "\n",
                     r.status < 300 ? C_GREEN : r.status < 400 ? C_YELLOW : C_RED, (unsigned)r.status, r.url,
                     r.type[0] != '\0' ? r.type : "no type", size, r.ms,
-                    r.secure ? (r.verified ? ", TLS 1.3, verified" : ", TLS 1.3, certificate not verified") : "",
-                    "");
+                    r.secure ? (r.verified ? ", TLS 1.3, verified" : ", TLS 1.3, NOT VERIFIED: ") : "",
+                    r.secure && !r.verified ? r.trust : "");
     }
     int status = r.status >= 200 && r.status < 400 ? 0 : 1;
     if (out != NULL) {

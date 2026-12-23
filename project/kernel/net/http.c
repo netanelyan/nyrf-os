@@ -6,6 +6,7 @@
 #include <kernel/net.h>
 #include <kernel/string.h>
 #include <kernel/timer.h>
+#include <kernel/x509.h>
 #include <kernel/zlib.h>
 
 static char lower(char c)
@@ -331,6 +332,7 @@ static int once(int method, const url_t *u, const char *form, http_response_t *r
             return -1;
         }
         r->verified = tls_verified(c.tls);
+        ksnprintf(r->trust, sizeof(r->trust), "%s", r->verified ? "verified" : x509_why());
     }
 
     char         req[URL_MAX + 640];

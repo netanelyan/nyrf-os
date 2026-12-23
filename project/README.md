@@ -401,6 +401,19 @@ frame up, with no code taken from anywhere.
   It was checked against the test vectors in RFC 5869, RFC 7748 and
   RFC 8439 and in the GCM specification, and against Python's hashlib.
   Wikipedia, GitHub and DuckDuckGo all load over it.
+- **Certificates** ([`x509.c`](kernel/net/x509.c), on
+  [`kernel/lib/pubkey.c`](kernel/lib/pubkey.c)): the server's chain is
+  checked the way browsers check it. Each certificate must be signed by the
+  next, and the last by one of Mozilla's 146 roots
+  ([`rootfs/etc/ssl/certs.pem`](rootfs/etc/ssl/)). The first must name the
+  host in its subjectAltName (a wildcard covers one label), every one must
+  be within its dates, and the server's CertificateVerify must be signed
+  with the first one's key. The signature code covers RSA (PKCS#1 v1.5 and
+  PSS, up to 4096 bits) and ECDSA on P-256 and P-384, over a Montgomery
+  bignum. On the host it reads all 146 roots and checks 118 self-signatures
+  with none bad; the other 28 use SHA-1, which is never needed. Live, it
+  verifies both ECDSA servers (example.com, Let's Encrypt) and RSA-PSS
+  servers (kernel.org, debian.org, bbc.com).
 
 From the shell: `ip` shows the address, `ping`, `host` and `ntp [set]` work
 as you'd expect, `netstat` lists TCP connections, and `curl [-i] [-o file]
@@ -761,6 +774,10 @@ tick-jitter numbers would finally be the kernel's alone.
   its times are local time to everyone else; here they are UTC.
 
 ## Third-party data
+
+The root certificates in `rootfs/etc/ssl/certs.pem` are Mozilla's CA list,
+as the p11-kit/ca-certificates packages distribute it, under the Mozilla
+Public License 2.0.
 
 The terminal fonts are Spleen 8x16, 12x24 and 16x32 by Frederic Cambus, BSD
 2-Clause licensed (https://github.com/fcambus/spleen). The 1022 code points

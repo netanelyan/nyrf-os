@@ -1,0 +1,4 @@
+certs.pem: the root certificate authorities TLS servers are checked
+against (kernel/net/x509.c) - Mozilla's list, as distributed by the
+p11-kit/ca-certificates packages, under the Mozilla Public License 2.0.
+https://wiki.mozilla.org/CA

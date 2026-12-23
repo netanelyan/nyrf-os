@@ -6,16 +6,17 @@
  * certificates (asked for one, it sends none, as the protocol allows).
  *
  * The server's certificate chain and its CertificateVerify signature are
- * checked by x509.c when it can (RSA and ECDSA P-256 keys, chains to the
- * roots it carries); tls_verified() says whether they were. The handshake's
- * Finished messages are always checked: whoever answered knows the shared
- * secret - but without the certificate, not who that is. */
+ * checked by x509.c - RSA and ECDSA keys, chains to Mozilla's roots, the
+ * host's name, the dates - and tls_verified() says whether they passed;
+ * the connection is made either way, and the caller decides (the browser
+ * warns, and asks). The handshake's Finished messages are always checked. */
 
 #include <kernel/crypto.h>
 #include <kernel/fmt.h>
 #include <kernel/heap.h>
 #include <kernel/http.h>
 #include <kernel/net.h>
+#include <kernel/serial.h>
 #include <kernel/string.h>
 #include <kernel/timer.h>
 #include <kernel/x509.h>
@@ -472,6 +473,8 @@ tls_t *tls_connect(int sock, const char *host, char *err, size_t errcap, uint64_
     if (certs != NULL && have_verify && cv_sig != NULL) {
         t->verified = x509_check_server(certs + 4, certs_len - 4, host, cv_sig_alg, cv_sig, cv_len, verify_hash) == 0;
     }
+    serial_printf("[tls]   %s: %s, signed with %u, %s\n", host, tls_cipher(t),
+                  (unsigned)(cv_sig_alg[0] << 8 | cv_sig_alg[1]), t->verified ? "verified" : x509_why());
 
     /* The application's keys, from the transcript up to the server's Finished. */
     uint8_t master[32], c_ap[32], th_sf[32];
