@@ -207,7 +207,12 @@ $(BUILD)/%.asm.o: %.asm
 
 $(BUILD)/%.k.o: %.c
 	@mkdir -p $(dir $@)
-	$(KERNEL_CC) $(KERNEL_CFLAGS) -c $< -o $@
+	$(KERNEL_CC) $(KERNEL_CFLAGS) -MMD -MP -c $< -o $@
+
+# Every object also depends on the headers it included, as the compiler
+# wrote them down (-MMD): change a structure in a header, and everything that
+# uses it is rebuilt, instead of linking objects that disagree on its layout.
+-include $(KERNEL_OBJ:.o=.d)
 
 $(KERNEL): $(KERNEL_OBJ) kernel/link.ld
 	@mkdir -p $(dir $@)
@@ -242,7 +247,7 @@ USER_BINS    := $(USER_PROGS:%=$(BUILD)/userroot/bin/%)
 
 $(BUILD)/user/%.o: userland/%.c userland/include/nyrf.h
 	@mkdir -p $(dir $@)
-	$(KERNEL_CC) $(USER_CFLAGS) -c $< -o $@
+	$(KERNEL_CC) $(USER_CFLAGS) -MMD -MP -c $< -o $@
 
 $(BUILD)/userroot/bin/%: $(BUILD)/user/bin/%.o $(USER_LIB_OBJ) userland/user.ld
 	@mkdir -p $(dir $@)
@@ -320,7 +325,10 @@ RUN_AUDIO ?= -audiodev $(AUDIO_DRV),id=snd0 -device ich9-intel-hda -device hda-o
 # USB keyboard and tablet then carry all of it (kernel/dev/xhci.c).
 RUN_USB    ?=
 USB_DEVICES = -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -device usb-tablet,bus=xhci.0
-RUN_FLAGS   = $(filter-out -net none,$(QEMU_FLAGS)) $(RUN_NET) $(RUN_AUDIO) $(if $(RUN_USB),$(USB_DEVICES))
+# And four CPUs: the kernel on the first, programs on all (kernel/arch/x86_64/
+# smp.c). make check keeps one, so the timing it measures is CPU 0 alone.
+RUN_SMP    ?= -smp 4
+RUN_FLAGS   = $(filter-out -net none,$(QEMU_FLAGS)) $(RUN_NET) $(RUN_AUDIO) $(RUN_SMP) $(if $(RUN_USB),$(USB_DEVICES))
 HOME_DRIVE = -drive file=$(HOME_DISK),format=raw,if=none,id=home -device ide-hd,drive=home,bus=ide.1
 
 $(HOME_DISK):

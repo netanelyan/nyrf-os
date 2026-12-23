@@ -585,6 +585,11 @@ void vmm_space_free(uint64_t space)
     pmm_free_page(space);
 }
 
+uint64_t vmm_kernel_space(void)
+{
+    return pml4_phys;
+}
+
 void vmm_space_activate(uint64_t space)
 {
     write_cr3(space != 0 ? space : pml4_phys);

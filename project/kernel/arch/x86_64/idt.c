@@ -2,6 +2,7 @@
  * and the one C function every vector arrives at. See kernel/idt.h for why the kernel needs a table
  * of its own, and isr.asm for why the entry stubs cannot be written in C. */
 
+#include <kernel/smp.h>
 #include <kernel/idt.h>
 #include <kernel/gdt.h>
 #include <kernel/tss.h>
@@ -270,9 +271,37 @@ static void unhandled(interrupt_frame_t *frame)
 interrupt_handler_t idt_syscall_handler;
 void (*idt_user_fault)(interrupt_frame_t *frame);
 void (*idt_user_return)(interrupt_frame_t *frame);
+uint64_t idt_fault_address;
+
+/* The same table, on another CPU (smp.c). */
+void idt_load(void)
+{
+    __asm__ __volatile__("lidt %0" : : "m"(idtr));
+}
+
+/* Where a program's system call or fault, taken on a worker CPU, carries on
+ * on CPU 0 - sched.c makes the frame that calls this - as if the interrupt
+ * had come in here: interrupts closed, the ring 3 frame in hand. */
+void idt_home_entry(interrupt_frame_t *frame, uint64_t fault_address)
+{
+    if (frame->vector == 0x80 && idt_syscall_handler != NULL) {
+        idt_syscall_handler(frame);
+    } else if (frame->vector < 32 && idt_user_fault != NULL) {
+        idt_fault_address = fault_address;
+        idt_user_fault(frame); /* does not return */
+    }
+    if (idt_user_return != NULL) {
+        idt_user_return(frame);
+    }
+    sched_enter_user(frame);
+}
 
 interrupt_frame_t *interrupt_dispatch(interrupt_frame_t *frame)
 {
+    /* On a worker CPU (smp.h): a program, or idle, and nothing else. */
+    if (sched_workers != 0 && smp_this_cpu() != 0) {
+        return sched_worker_interrupt(frame);
+    }
     const interrupt_handler_t handler = handlers[frame->vector & 0xFF];
 
     /* A process's system call: not an interrupt handler, so not timed as one -
@@ -282,10 +311,18 @@ interrupt_frame_t *interrupt_dispatch(interrupt_frame_t *frame)
         if (idt_user_return != NULL) {
             idt_user_return(frame);
         }
-        return sched_switch(frame);
+        return sched_to_user(frame);
+    }
+    /* Back to ring 3 from the kernel's side of a program, its frame in rdi
+     * (sched_enter_user): perhaps on another CPU. */
+    if (frame->vector == SCHED_VECTOR_RETURN && (frame->cs & 3) == 0) {
+        return sched_to_user((interrupt_frame_t *)(uintptr_t)frame->rdi);
     }
     /* A process's fault ends the process, not the machine. */
     if (frame->vector < 32 && (frame->cs & 3) == 3 && idt_user_fault != NULL) {
+        uint64_t cr2 = 0;
+        __asm__ __volatile__("mov %%cr2, %0" : "=r"(cr2));
+        idt_fault_address = cr2;
         idt_user_fault(frame); /* does not return */
     }
 

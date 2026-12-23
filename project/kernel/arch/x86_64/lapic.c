@@ -244,3 +244,31 @@ void lapic_timer_start(uint8_t vector, uint32_t count)
     lapic_write(LAPIC_LVT_TIMER, LVT_PERIODIC | vector);
     lapic_write(LAPIC_TIMER_INITIAL, count);
 }
+
+void lapic_init_ap(void)
+{
+    lapic_write(LAPIC_TPR, 0);
+    lapic_write(LAPIC_LVT_TIMER, LVT_MASKED);
+    lapic_write(LAPIC_LVT_LINT0, LVT_MASKED);
+    lapic_write(LAPIC_LVT_ERROR, LAPIC_VECTOR_ERROR);
+    lapic_write(LAPIC_ESR, 0);
+    lapic_write(LAPIC_ESR, 0);
+    lapic_write(LAPIC_SVR, SVR_ENABLE | LAPIC_VECTOR_SPURIOUS);
+    lapic_eoi();
+}
+
+void lapic_send_ipi(uint32_t apic_id, uint32_t low)
+{
+    /* The two halves of the command register in one go: an interrupt between
+     * them that sent an IPI of its own would leave this one aimed wrong. */
+    const uint64_t flags = irq_save();
+    while (lapic_read(LAPIC_ICR_LOW) & ICR_PENDING) {
+        cpu_pause();
+    }
+    lapic_write(LAPIC_ICR_HIGH, apic_id << 24);
+    lapic_write(LAPIC_ICR_LOW, low);
+    while (lapic_read(LAPIC_ICR_LOW) & ICR_PENDING) {
+        cpu_pause();
+    }
+    irq_restore(flags);
+}

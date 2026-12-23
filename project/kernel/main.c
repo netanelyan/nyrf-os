@@ -37,6 +37,7 @@
 #include <kernel/hpet.h>
 #include <kernel/histogram.h>
 #include <kernel/usb.h>
+#include <kernel/smp.h>
 #include <kernel/timer.h>
 #include <kernel/sched.h>
 #include <kernel/cpu.h>
@@ -266,6 +267,9 @@ void kernel_main(boot_info_t *bi_phys)
     sound_init();
     usb_init();
     proc_init();
+
+    /* The other CPUs, as workers for programs (smp.h). */
+    smp_init(bi);
 
     /* Device interrupts go through the IO APIC, which the MADT located. */
     ioapic_init();

@@ -10,6 +10,7 @@
 #include <kernel/string.h>
 #include <kernel/terminal.h>
 #include <kernel/usb.h>
+#include <kernel/smp.h>
 
 /* -- CPUID ------------------------------------------------------------------- */
 
@@ -120,6 +121,50 @@ static int cmd_mem(int argc, char **argv)
     return 0;
 }
 
+/* Each CPU, and what it did over a quarter of a second: CPU 0 by the ticks
+ * idle was not charged, the workers by the time they spent in programs. */
+static int cmd_cpus(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    const int n = smp_cpus();
+    uint64_t  before[SMP_MAX_CPUS] = { 0 }, after[SMP_MAX_CPUS] = { 0 };
+    char      name[SMP_MAX_CPUS][16];
+    const uint64_t idle0 = sched_idle_ticks(), tick0 = timer_ticks(), tsc0 = rdtsc();
+    for (int c = 1; c < n; c++) {
+        sched_cpu_info(c, &before[c], name[c], sizeof(name[c]));
+    }
+    sched_sleep(timer_ms_to_ticks(250));
+    const uint64_t idle1 = sched_idle_ticks(), tick1 = timer_ticks(), tsc1 = rdtsc();
+    for (int c = 1; c < n; c++) {
+        sched_cpu_info(c, &after[c], name[c], sizeof(name[c]));
+    }
+    const uint64_t ticks = tick1 > tick0 ? tick1 - tick0 : 1, cycles = tsc1 > tsc0 ? tsc1 - tsc0 : 1;
+    for (int c = 0; c < n; c++) {
+        uint64_t permille = 0;
+        if (c == 0) {
+            const uint64_t idle = idle1 - idle0;
+            permille            = idle >= ticks ? 0 : (ticks - idle) * 1000 / ticks;
+        } else {
+            permille = (after[c] - before[c]) * 1000 / cycles;
+        }
+        permille = permille > 1000 ? 1000 : permille;
+        char   bar[512];
+        size_t bl = 0;
+        bar[0]    = '\0';
+        ui_bar(bar, sizeof(bar), &bl, (unsigned)permille, 20, c == 0 ? C_BLUE : C_GREEN);
+        term_printf("  " C_BOLD "cpu %d" C_RESET "  %s %3u%%  " C_GREY "%s" C_RESET "\n", c, bar,
+                    (unsigned)(permille / 10),
+                    c == 0              ? "the kernel: its tasks, interrupts and system calls"
+                    : name[c][0] != '\0' ? name[c]
+                                        : "idle, waiting for a program");
+    }
+    if (n == 1) {
+        term_puts(C_GREY "  one CPU: programs share it with the kernel" C_RESET "\n");
+    }
+    return 0;
+}
+
 static int cmd_usb(int argc, char **argv)
 {
     (void)argc;
@@ -227,7 +272,8 @@ static int cmd_fetch(int argc, char **argv)
     ksnprintf(l[n++], sizeof(l[0]), C_BOLD C_CYAN "Terminal" C_RESET " %s, Spleen %s, %d" G_TIMES "%d", t->name,
               term_font_name(), term_cols(), term_rows());
     ksnprintf(l[n++], sizeof(l[0]), C_BOLD C_CYAN "Display " C_RESET "%d" G_TIMES "%d framebuffer", sw, sh);
-    ksnprintf(l[n++], sizeof(l[0]), C_BOLD C_CYAN "CPU     " C_RESET "%.40s", brand[0] ? brand : vendor);
+    ksnprintf(l[n++], sizeof(l[0]), C_BOLD C_CYAN "CPU     " C_RESET "%.40s" C_GREY " x%d" C_RESET,
+              brand[0] ? brand : vendor, smp_cpus());
     ksnprintf(l[n++], sizeof(l[0]), C_BOLD C_CYAN "Clock   " C_RESET "%s " G_RIGHTARROW " TSC %lu MHz",
               ci->source, ci->tsc_hz / 1000000);
     ksnprintf(l[n++], sizeof(l[0]), C_BOLD C_CYAN "Memory  " C_RESET "%lu MiB / %lu MiB", used >> 8, total >> 8);
@@ -322,6 +368,7 @@ const command_t cmds_system[] = {
     { "cpu",    "",  "what CPUID says, and the measured clock",    "system", cmd_cpu, NULL, 0 },
     { "mem",    "",  "physical memory in use",                     "system", cmd_mem, NULL, 0 },
     { "usb",    "",  "the USB keyboards and mice plugged in",      "system", cmd_usb, NULL, 0 },
+    { "cpus",   "",  "every CPU, and what it is running",          "system", cmd_cpus, NULL, 0 },
     { "reboot", "",  "reset the machine",                          "system", cmd_reboot, NULL, 0 },
     { "shutdown", "", "switch the machine off",                    "system", cmd_shutdown, NULL, 0 },
 };

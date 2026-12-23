@@ -106,6 +106,7 @@ void vmm_self_test(void);
 uint64_t vmm_space_new(void);
 void     vmm_space_free(uint64_t space);   /* its pages and tables */
 void     vmm_space_activate(uint64_t space);
+uint64_t vmm_kernel_space(void); /* the kernel's PML4, physical */
 /* A user page, mapped in space; 0 on success. */
 int      vmm_space_map(uint64_t space, uint64_t virt, uint64_t phys, uint64_t flags);
 /* The physical address behind a user address: 0 if it is not mapped for the

@@ -56,5 +56,7 @@ void gdt_init(void);
  *
  * limit is the size of the TSS minus one, in bytes. */
 void gdt_set_tss(uint64_t base, uint32_t limit);
+void gdt_set_tss_at(int cpu, uint64_t base, uint32_t limit);
+void gdt_load(void); /* on another CPU */
 
 #endif /* NYRF_GDT_H */

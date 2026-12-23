@@ -53,15 +53,20 @@ static void put(ring_t *q, const input_event_t *e)
             return;
         }
     }
+    if (e->pressed && e->key == 0x03 && q->fg_kill != NULL) {
+        /* As a terminal's interrupt: the program ends, and the key is used
+         * up - left in the queue, the shell would read it next and print a
+         * second ^C. Reads in progress see the flag within 50 ms. */
+        *q->fg_kill = 1;
+        sched_wake_all(&q->readers);
+        return;
+    }
     if (q->head - q->tail >= QUEUE_SIZE) {
         dropped++;
         return;
     }
     q->ev[q->head & QUEUE_MASK] = *e;
     q->head++;
-    if (e->pressed && e->key == 0x03 && q->fg_kill != NULL) {
-        *q->fg_kill = 1; /* as a terminal's interrupt: the program ends */
-    }
     sched_wake_all(&q->readers);
 }
 

@@ -414,13 +414,58 @@ when a command is not a builtin: `hello`, or a path like `./a.out`.
 - **What is in /bin**: `hello`, `sysinfo`, `primes [n]` (a sieve: 148933
   primes below two million in 5 ms), `guess` (reads lines), `words file...`,
   `dirtree [dir]`, `snake` (keys as they come, drawn with escapes),
-  `sysbench` (a system call there and back: 143 ns under WHPX) and
-  `fault [null|kernel|div|code]`.
+  `sysbench` (what a system call costs) and `fault [null|kernel|div|code]`.
+
+### Every CPU
+
+With more than one CPU ([`kernel/arch/x86_64/smp.c`](kernel/arch/x86_64/smp.c)),
+the kernel stays on CPU 0 and programs run on all the others. The kernel is
+still the uniprocessor it was written as: every kernel task, every device
+interrupt and every system call runs on CPU 0, so an interrupts-off section
+still excludes everything that touches kernel data, and the timing `make
+check` measures is unchanged. What the other CPUs add is room for programs. A
+program busy on a worker takes nothing from the desktop, and two of them run
+side by side at full speed (`primes 100000000`: 773 ms alone, 784 and 780 ms
+together).
+
+- **Starting them.** The MADT lists the CPUs. Each is started with INIT and
+  two Startup IPIs at a page below 1 MiB, where a trampoline
+  ([`ap_boot.asm`](kernel/arch/x86_64/ap_boot.asm)) takes it from real mode
+  through protected mode into long mode on the kernel's page tables. There it
+  is given CPU 0's control registers and PAT, the kernel's GDT and IDT, a TSS
+  of its own, its Local APIC and a 10 ms tick. Each CPU's TSS is also how it
+  knows which CPU it is: `str` reads the task register, a ring-3 program
+  cannot change it, and it causes no exit to a hypervisor.
+- **Handing programs over.** A process's task is *away* while its ring-3 code
+  is on a worker or waiting for one. It moves through two queues under one
+  spinlock: from CPU 0 to the workers at each return to ring 3, and back for
+  each system call or fault. A system call taken on a worker resumes on
+  CPU 0 through a frame built on the task's own stack, as if the interrupt
+  had arrived there. A task changes hands only once the CPU giving it up has
+  left its stack: the interrupt stub passes it on after the switch. The few
+  calls that read only the program's own state or the clock (`getpid`,
+  `uptime`, `time`) a worker answers itself, in 155 ns. One that needs
+  CPU 0 makes the round trip in about 2 µs, because a CPU expecting work
+  looks for it rather than halting and waiting for an IPI.
+- **Time slices and Ctrl+C.** With more programs than workers, they take
+  turns each worker tick. Ctrl+C sets the program's flag, and the worker that
+  has it sends it to CPU 0 to end at its next tick. `kill` does the same for
+  a task that is away.
+- **`cpus`** shows each CPU and what it ran over a quarter of a second, and
+  `fetch` counts them. `make run` gives the machine four CPUs; `make check`
+  keeps one, so what it measures is CPU 0 alone.
 
 What it does not have yet: floating point in programs (the kernel does not
 save FPU state, so userland is built `-mgeneral-regs-only` like the
-kernel), `fork`/`exec` from a program, pipes between programs, and
-signals beyond Ctrl+C.
+kernel), `fork`/`exec` from a program, pipes between programs, signals
+beyond Ctrl+C, and kernel code on more than CPU 0.
+
+A trap worth knowing about in the trampoline: loading a segment
+descriptor makes the CPU set its accessed bit, a write to the GDT, and the
+trampoline's page is read-only once paging is on. So the far jump into long
+mode page-faulted with no IDT to take the fault, and the CPU triple-faulted.
+QEMU's own CPU does not enforce this, but hardware under WHPX does, which is
+why the descriptors are now written already marked accessed.
 
 ## The network
 
@@ -698,7 +743,8 @@ a calibration error that a 10 ms window cannot.
 | `kernel/gfx/gfx.c`, `raster.c`, `ttf.c` | surfaces and drawing; paths; TrueType and text |
 | `kernel/gfx/png.c`, `kernel/lib/zlib.c` | PNG both ways; inflate (raw, zlib, gzip) and deflate |
 | `kernel/gfx/jpeg.c` | JPEG, baseline and progressive |
-| `kernel/proc/proc.c`, `kernel/arch/x86_64/user.asm` | processes: ELF loading, ring 3, system calls |
+| `kernel/proc/proc.c` | processes: ELF loading, ring 3, system calls |
+| `kernel/arch/x86_64/smp.c`, `ap_boot.asm` | the other CPUs: started, and given programs |
 | `userland/` | the C library and the programs in `/bin` |
 | `kernel/web/html.c`, `css.c`, `layout.c` | the web engine: tree, styles, boxes |
 | `kernel/net/*.c`, `kernel/lib/crypto.c`, `pubkey.c` | the network stack, TLS 1.3, certificates |
@@ -894,16 +940,15 @@ tick-jitter numbers would finally be the kernel's alone.
 
 ## What it deliberately is not
 
-- **No user mode.** Tasks are kernel threads in the kernel's address space. A
-  faulting task halts the machine rather than being killed, because with no
-  isolation it may already have corrupted the scheduler. Switching CR3
-  belongs in the scheduler once feature 8 puts the game in ring 3.
-- **One core.** "Interrupts off" is only a lock on a single CPU. SMP is open
-  question ג of the research document, and would need real spinlocks.
-- **No deadline scheduling yet.** Priorities are fixed, and periods carry
-  deadlines only as far as reporting misses. The research document leaves the
-  exact policy open (section 1.6). This tree shows that the mechanism switches
-  in bounded time and loses no ticks, which any later policy will rest on.
+- **Kernel tasks are not isolated.** Programs in `/bin` run in ring 3, each
+  in its own address space. The kernel's own tasks, the shell and the
+  desktop, are threads in the kernel's address space, and a fault in one of
+  them halts the machine.
+- **One CPU for the kernel.** Programs use every core, but kernel code runs
+  only on CPU 0, so "interrupts off" can stay its lock. A program that makes
+  many system calls pays about 2 µs for each one CPU 0 answers. A kernel that
+  runs everywhere would need real locks throughout, which is open question ג
+  of the research document.
 - **Still a tick.** TSC-deadline arms each tick for an exact time, but there
   is a tick every millisecond: the kernel is not tickless.
 - **IPv4 only, and TCP's simple half.** No IPv6, no IP fragments, no TCP

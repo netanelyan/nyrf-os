@@ -45,6 +45,7 @@
 #define SCHED_STATE_SLEEPING 3 /* until a tick: sched_sleep(), a period */
 #define SCHED_STATE_BLOCKED  4 /* on a wait queue, maybe with a timeout */
 #define SCHED_STATE_DEAD     5 /* ended; idle frees it */
+#define SCHED_STATE_AWAY     6 /* its program on another CPU, or waiting for one (smp.h) */
 
 /* Tasks waiting for something an interrupt handler or another task will
  * signal. All zero is an empty queue. */
@@ -56,6 +57,8 @@ typedef struct {
 
 /* Raised by int, not by hardware, to enter the scheduler voluntarily. */
 #define SCHED_VECTOR_YIELD 0x81
+#define SCHED_VECTOR_RETURN 0x82 /* sched_enter_user(): back to ring 3, through the scheduler */
+#define SCHED_VECTOR_POLL   0x83 /* a CPU that found work by looking, not by an IPI: no EOI */
 
 typedef void (*task_entry_t)(void *arg);
 
@@ -108,6 +111,7 @@ typedef struct {
     uint64_t spawn_tick;
     uint32_t stack_used;    /* high-water mark, bytes */
     int      has_own_stack; /* 0 for main, on the boot stack */
+    uint8_t  cpu;           /* where it runs: 0, or a worker (smp.h) */
 } task_info_t;
 
 int sched_snapshot(task_info_t *out, int max);
@@ -149,6 +153,28 @@ void     sched_set_edf(uint64_t ticks);
 /* The running task's address space (vmm.h), loaded now and at each switch
  * back to it; 0 for the kernel's. */
 void     sched_set_space(uint64_t space);
+
+/* -- programs on the other CPUs (smp.h) ---------------------------------------- */
+
+/* Into ring 3 with this frame: on CPU 0, or handed to a worker if there are
+ * any. Every return to a program goes this way, its first one included. */
+void sched_enter_user(interrupt_frame_t *frame) __attribute__((noreturn));
+/* The flag that asks the calling task's program to stop (Ctrl+C): a worker
+ * looks at it on its every tick. */
+void sched_set_stop(volatile int *flag);
+/* The system calls a worker may answer itself, without CPU 0: 1 if it did. */
+extern int (*sched_worker_syscall)(void **tls, interrupt_frame_t *frame);
+/* For cpus: what a worker is running, and how long it has run programs, in
+ * TSC cycles. 0 if there is no such worker. */
+int sched_cpu_info(int cpu, uint64_t *busy_cycles, char *running, int cap);
+
+extern volatile int sched_workers;                     /* worker CPUs running */
+void               sched_workers_prepare(void);       /* on CPU 0, before they start */
+void               sched_worker_start(int cpu);       /* on the worker, at the end of its start */
+void               sched_worker_idle(int cpu) __attribute__((noreturn)); /* its idle loop */
+interrupt_frame_t *sched_worker_interrupt(interrupt_frame_t *frame);
+interrupt_frame_t *sched_to_user(interrupt_frame_t *frame);
+void               sched_after_switch(void);          /* isr_common, once on the next stack */
 uint64_t sched_wait_period(void);
 
 /* Between these two, the calling task is not switched away from. Interrupts

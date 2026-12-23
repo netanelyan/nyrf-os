@@ -3,6 +3,7 @@
 
 #include <kernel/gdt.h>
 #include <kernel/serial.h>
+#include <kernel/smp.h>
 
 /* One GDT entry, 8 bytes.
  *
@@ -108,7 +109,7 @@ _Static_assert(sizeof(tss_descriptor_t) == 2 * sizeof(gdt_entry_t),
  * descriptor. Raising this is what makes room for the TSS - the GDTR limit is
  * computed from sizeof(gdt), so entries 3 and 4 are inside the table the CPU
  * will read even though gdt_init() itself leaves them zero. */
-#define GDT_ENTRIES 7
+#define GDT_ENTRIES (GDT_INDEX_TSS + 2 * SMP_MAX_CPUS) /* a TSS for every CPU (smp.h) */
 
 /* Both must outlive gdt_init(): the CPU keeps reading the table, and GDTR
  * holds a pointer to it. A local would be on a stack frame that is gone. */
@@ -143,7 +144,14 @@ static void gdt_set(int index, uint8_t access, uint8_t flags)
  * which is what the struct exists to avoid. */
 void gdt_set_tss(uint64_t base, uint32_t limit)
 {
-    tss_descriptor_t *descriptor = (tss_descriptor_t *)&gdt[GDT_INDEX_TSS];
+    gdt_set_tss_at(0, base, limit);
+}
+
+/* Each CPU's TSS sits two rows after the one before: CPU n's selector is
+ * GDT_SEL_TSS + 16 n, which is how smp_this_cpu() reads n back. */
+void gdt_set_tss_at(int cpu, uint64_t base, uint32_t limit)
+{
+    tss_descriptor_t *descriptor = (tss_descriptor_t *)&gdt[GDT_INDEX_TSS + 2 * cpu];
 
     descriptor->limit_low = (uint16_t)(limit & 0xFFFF);
     descriptor->base_low  = (uint16_t)(base & 0xFFFF);
@@ -185,4 +193,10 @@ void gdt_init(void)
     serial_printf("[gdt]   table at %x, %u entries, limit=%u\n",
                   gdtr.base, (uint64_t)GDT_ENTRIES, (uint64_t)gdtr.limit);
     serial_printf("[gdt]   reloaded: CS=%x SS=%x\n", (uint64_t)cs, (uint64_t)ss);
+}
+
+/* The table as it is, loaded on another CPU (smp.c). */
+void gdt_load(void)
+{
+    gdt_flush(&gdtr, GDT_SEL_KERNEL_CODE, GDT_SEL_KERNEL_DATA);
 }

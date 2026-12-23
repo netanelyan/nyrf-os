@@ -1,6 +1,7 @@
 /* Processes: loading, running, ending; and the system calls. See
  * include/kernel/proc.h. */
 
+#include <kernel/gdt.h>
 #include <kernel/cpu.h>
 #include <kernel/fmt.h>
 #include <kernel/heap.h>
@@ -17,7 +18,6 @@
 #include <kernel/vfs.h>
 #include <kernel/vmm.h>
 
-void enter_user(uint64_t rip, uint64_t rsp) __attribute__((noreturn));
 
 #define USER_BASE   0x0000000000400000ULL
 #define USER_TOP    0x00007FFFFFFFF000ULL
@@ -263,7 +263,17 @@ static void proc_main(void *arg)
     proc_t *p                 = arg;
     sched_tls[SCHED_TLS_PROC] = p;
     sched_set_space(p->space);
-    enter_user(p->entry, p->sp);
+    sched_set_stop(&p->killed);
+    /* Into ring 3 as every return to it goes: a frame, which the scheduler
+     * may hand to another CPU (smp.h). */
+    interrupt_frame_t f __attribute__((aligned(16)));
+    memset(&f, 0, sizeof(f));
+    f.rip    = p->entry;
+    f.cs     = GDT_SEL_USER_CODE;
+    f.rflags = 0x202;
+    f.rsp    = p->sp;
+    f.ss     = GDT_SEL_USER_DATA;
+    sched_enter_user(&f);
 }
 
 static void proc_exit(proc_t *p, int status) __attribute__((noreturn));
@@ -371,9 +381,7 @@ static void user_fault(interrupt_frame_t *frame)
     }
     char msg[160];
     if (frame->vector == 14) {
-        uint64_t cr2;
-        __asm__ __volatile__("mov %%cr2, %0" : "=r"(cr2));
-        ksnprintf(msg, sizeof(msg), "\n%s: %s at %p (pid %d)\n", p->name, what, (void *)cr2, p->pid);
+        ksnprintf(msg, sizeof(msg), "\n%s: %s at %p (pid %d)\n", p->name, what, (void *)idt_fault_address, p->pid);
     } else {
         ksnprintf(msg, sizeof(msg), "\n%s: %s at %p (pid %d)\n", p->name, what, (void *)frame->rip, p->pid);
     }
@@ -654,6 +662,19 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
     }
 }
 
+/* What a worker CPU answers without CPU 0 (smp.h): calls that read only the
+ * process's own, or the clock. */
+static int worker_syscall(void **tls, interrupt_frame_t *frame)
+{
+    const proc_t *p = tls[SCHED_TLS_PROC];
+    switch (frame->rax) {
+    case SYS_GETPID: frame->rax = (uint64_t)p->pid; return 1;
+    case SYS_UPTIME: frame->rax = timer_now_ns(); return 1;
+    case SYS_TIME: frame->rax = timer_unix_time(); return 1;
+    default: return 0;
+    }
+}
+
 static void syscall_handler(interrupt_frame_t *frame)
 {
     proc_t *p = self();
@@ -664,7 +685,8 @@ static void syscall_handler(interrupt_frame_t *frame)
 
 void proc_init(void)
 {
-    idt_syscall_handler = syscall_handler;
+    idt_syscall_handler  = syscall_handler;
+    sched_worker_syscall = worker_syscall;
     idt_user_fault      = user_fault;
     idt_user_return     = user_return;
 }

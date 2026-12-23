@@ -27,6 +27,11 @@
 #define LAPIC_VECTOR_SELFTEST 0xF0
 #define LAPIC_VECTOR_TIMER    0xE0
 
+/* The low word of an IPI: what it is (fixed vector, INIT, Startup), asserted. */
+#define LAPIC_ICR_FIXED   0x4000u
+#define LAPIC_ICR_INIT    0x4500u
+#define LAPIC_ICR_STARTUP 0x4600u /* | the start page's number */
+
 /* Enables the Local APIC: globally through the MSR, then in software
  * through the spurious vector register, with the timer and LINT0 masked and
  * an error handler installed. madt_address is what ACPI reported, for a
@@ -68,5 +73,12 @@ void lapic_timer_deadline(uint8_t vector); /* then wrmsr(0x6E0, tsc) arms each t
  * that is the time since the latest tick was due, whether or not its
  * interrupt has been delivered yet. */
 uint32_t lapic_timer_count(void);
+
+/* Another CPU's own Local APIC, enabled the way lapic_init() enables CPU 0's
+ * (smp.c). The registers are at the same address on every CPU. */
+void lapic_init_ap(void);
+
+/* An IPI to the CPU with this APIC id; low is LAPIC_ICR_* | vector. */
+void lapic_send_ipi(uint32_t apic_id, uint32_t low);
 
 #endif /* NYRF_LAPIC_H */

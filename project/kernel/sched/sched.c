@@ -12,6 +12,9 @@
  * No floating point state is saved, because the kernel is compiled without it.
  */
 
+#include <kernel/idt.h>
+#include <kernel/lapic.h>
+#include <kernel/smp.h>
 #include <kernel/sched.h>
 #include <kernel/tss.h>
 #include <kernel/vmm.h>
@@ -36,6 +39,7 @@ typedef enum {
     TASK_SLEEPING = SCHED_STATE_SLEEPING,
     TASK_BLOCKED  = SCHED_STATE_BLOCKED, /* on a wait queue, maybe with a timeout */
     TASK_DEAD     = SCHED_STATE_DEAD,
+    TASK_AWAY     = SCHED_STATE_AWAY,    /* its program on a worker, or waiting for one */
 } task_state_t;
 
 /* What every stack is filled with when it is made, so that how deep it ever
@@ -53,6 +57,9 @@ typedef struct task {
     int                edf;        /* in the EDF band: queued by deadline    */
     uint64_t           space;      /* its address space; 0: the kernel's     */
     uint64_t           stack_top;  /* where ring 3's interrupts land         */
+    volatile int      *stop;       /* its program asked to end (Ctrl+C)      */
+    int                cpu;        /* the worker it is on; 0: none            */
+    uint64_t           away_cycles; /* TSC cycles its program ran on workers  */
     uint64_t           ticks_used;
     void              *stack;      /* NULL for main, which runs on the boot stack */
     const char        *name;
@@ -108,6 +115,10 @@ static volatile uint32_t preempt_off;  /* nesting depth of preempt_disable */
 
 static volatile uint32_t task_count;   /* created and not yet freed        */
 static volatile int      edf_tasks;    /* in the EDF band: idle polls, not halts */
+static int               tasks_away;   /* programs on the workers (smp.h): idle polls for them */
+static volatile int      bsp_polling;  /* idle is looking at the home queue: no IPI needed */
+static void              drain_home(void);
+static int               home_pending(void);
 
 static task_t  *all_head, *all_tail;   /* every task not yet freed         */
 static uint32_t next_id = 1;           /* main is 0                        */
@@ -318,6 +329,10 @@ void sched_tick(void)
     }
     wheel_done = now;
 
+    /* Programs back from the workers whose IPI was not sent, because idle
+     * was looking then, and then stopped: they wait a tick at most. */
+    drain_home();
+
     /* Always, even if nothing woke up: it is how tasks of equal priority take
      * turns. When there is nobody else, the same task is picked again. */
     resched = 1;
@@ -346,6 +361,9 @@ interrupt_frame_t *sched_switch(interrupt_frame_t *frame)
     }
 
     if (current != prev) {
+        if (prev == idle_task) {
+            bsp_polling = 0;
+        }
         current->switches_in++;
         switch_count++;
 
@@ -658,6 +676,18 @@ static void idle(void *arg)
                 kfree(t->stack);
                 kfree(t);
             }
+        } else if (tasks_away > 0) {
+            /* Programs are on the workers, and their system calls come back
+             * here: waking from hlt for each one would cost more than the
+             * call. Idle looks at the queue they come back on instead, and
+             * the workers need not send an IPI while it does. */
+            bsp_polling = 1;
+            __asm__ __volatile__("mfence" ::: "memory");
+            if (home_pending()) {
+                __asm__ __volatile__("int %0" : : "i"(SCHED_VECTOR_POLL) : "memory");
+            } else {
+                __asm__ __volatile__("pause");
+            }
         } else if (edf_tasks > 0) {
             /* A deadline task is about - a game: waking from hlt costs, on a
              * virtual machine most of all (the host's own scheduler is in the
@@ -721,6 +751,366 @@ const char *sched_current_name(void)
     return (current != NULL) ? current->name : "none";
 }
 
+/* -- the other CPUs (smp.h) ------------------------------------------------------- */
+
+/* A program's task is AWAY while its ring 3 code is on a worker, or waiting
+ * for one: in no queue of CPU 0's, its frame the ring 3 one it goes back to.
+ * Tasks change hands through two queues under one spinlock - the only state
+ * CPU 0 and the workers share - and only once the CPU giving a task up has
+ * left its stack: isr_common calls sched_after_switch() when it is on the
+ * next one. Any sooner, and two CPUs could be on the same stack.
+ *
+ * On a worker a task only ever runs ring 3 code. Its system calls and faults
+ * go back to CPU 0, which runs them as kernel code always ran: one CPU,
+ * interrupts-off sections that exclude everything. A few calls that read
+ * only what is the program's own, a worker answers itself. */
+
+typedef struct {
+    int                up;
+    volatile int       polling; /* idle and looking: no IPI needed            */
+    uint64_t           poll_until; /* TSC: look rather than halt until then   */
+    task_t            *task;    /* running here; NULL: idle                   */
+    interrupt_frame_t *idle;    /* where the idle loop stopped                */
+    task_t            *handoff; /* given up, passed on once off its stack     */
+    int                to_home; /* ...to CPU 0, rather than to another worker */
+    uint64_t           since;   /* TSC: when task started here                */
+    uint64_t           busy;    /* TSC cycles spent running programs          */
+} cpu_t;
+
+static cpu_t        cpu_of[SMP_MAX_CPUS];
+static queue_t      away_q, home_q; /* waiting for a worker; back for CPU 0 */
+static uint64_t     poll_cycles;    /* how long a worker looks before it halts */
+
+static int home_pending(void)
+{
+    return home_q.head != NULL;
+}
+static volatile int smp_lock_word;
+volatile int        sched_workers;
+static uint64_t     slice_cycles;   /* a worker's time slice: 10 ms */
+static int          deadline_timer;
+int (*sched_worker_syscall)(void **tls, interrupt_frame_t *frame);
+
+/* Always taken with interrupts closed, by CPU 0 and the workers alike. */
+static void smp_lock(void)
+{
+    while (__atomic_exchange_n(&smp_lock_word, 1, __ATOMIC_ACQUIRE)) {
+        while (smp_lock_word) {
+            cpu_pause();
+        }
+    }
+}
+
+static void smp_unlock(void)
+{
+    __atomic_store_n(&smp_lock_word, 0, __ATOMIC_RELEASE);
+}
+
+static task_t *take_away(void)
+{
+    if (away_q.head == NULL) {
+        return NULL; /* a look without the lock; the pop below is under it */
+    }
+    smp_lock();
+    task_t *t = queue_pop(&away_q);
+    smp_unlock();
+    return t;
+}
+
+static void wake_a_worker(void)
+{
+    /* A worker that is looking will see it: the fence orders the push
+     * before reading the flag, as the worker's orders clearing the flag
+     * before its last look - one of the two sees the other. */
+    __asm__ __volatile__("mfence" ::: "memory");
+    for (int c = 1; c < SMP_MAX_CPUS; c++) {
+        if (cpu_of[c].up && cpu_of[c].task == NULL && cpu_of[c].polling) {
+            return;
+        }
+    }
+    for (int c = 1; c < SMP_MAX_CPUS; c++) {
+        if (cpu_of[c].up && cpu_of[c].task == NULL) {
+            smp_send_ipi(c, SMP_VECTOR_WAKE);
+            return;
+        }
+    }
+    /* All busy: the next worker tick takes turns. */
+}
+
+void sched_after_switch(void)
+{
+    if (sched_workers == 0) {
+        return;
+    }
+    cpu_t  *c = &cpu_of[smp_this_cpu()];
+    task_t *t = c->handoff;
+    if (t == NULL) {
+        return;
+    }
+    c->handoff = NULL;
+    smp_lock();
+    queue_push(c->to_home ? &home_q : &away_q, t);
+    smp_unlock();
+    if (c->to_home) {
+        __asm__ __volatile__("mfence" ::: "memory");
+        if (!bsp_polling) {
+            smp_send_ipi(0, SMP_VECTOR_HOME);
+        }
+    } else {
+        wake_a_worker();
+    }
+}
+
+/* CPU 0, at a return to ring 3: the program goes to a worker, and CPU 0 to
+ * whatever is next. Without workers, an ordinary switch. */
+interrupt_frame_t *sched_to_user(interrupt_frame_t *frame)
+{
+    if (sched_workers == 0 || current->space == 0 || preempt_off != 0) {
+        return sched_switch(frame);
+    }
+    task_t *t = current;
+    t->state  = TASK_AWAY;
+    t->cpu    = 0;
+    resched   = 1;
+    tasks_away++;
+    interrupt_frame_t *next = sched_switch(frame); /* saves frame as t's; t is in no queue */
+    cpu_of[0].handoff       = t;
+    cpu_of[0].to_home       = 0;
+    return next;
+}
+
+void sched_enter_user(interrupt_frame_t *frame)
+{
+    __asm__ __volatile__("int %1" : : "D"(frame), "i"(SCHED_VECTOR_RETURN) : "memory");
+    for (;;) {
+    }
+}
+
+void sched_set_stop(volatile int *flag)
+{
+    current->stop = flag;
+}
+
+/* CPU 0: programs back from the workers, ready to run their kernel side. */
+static void drain_home(void)
+{
+    if (home_q.head == NULL) {
+        return;
+    }
+    smp_lock();
+    task_t *t;
+    while ((t = queue_pop(&home_q)) != NULL) {
+        make_ready(t);
+        tasks_away--;
+    }
+    smp_unlock();
+    resched = 1;
+}
+
+static void home_handler(interrupt_frame_t *frame)
+{
+    if (frame->vector == SMP_VECTOR_HOME) {
+        lapic_eoi(); /* an IPI; SCHED_VECTOR_POLL is idle's own int */
+    }
+    drain_home();
+}
+
+void sched_workers_prepare(void)
+{
+    idt_register_handler(SMP_VECTOR_HOME, home_handler);
+    idt_register_handler(SCHED_VECTOR_POLL, home_handler);
+}
+
+void sched_worker_start(int cpu)
+{
+    const timer_info_t *ti = timer_info();
+    slice_cycles           = ti->tsc_hz / 100;
+    poll_cycles            = ti->tsc_hz / 5000; /* 200 us: a system call's round trip, several times */
+    deadline_timer         = ti->tsc_deadline;
+    if (deadline_timer) {
+        lapic_timer_deadline(SMP_VECTOR_TIMER);
+        wrmsr(0x6E0, rdtsc() + slice_cycles);
+    } else {
+        lapic_timer_start(SMP_VECTOR_TIMER, (uint32_t)(ti->lapic_hz / 100));
+    }
+    cpu_of[cpu].up = 1;
+    __atomic_add_fetch(&sched_workers, 1, __ATOMIC_SEQ_CST);
+}
+
+static interrupt_frame_t *run_here(int cpu, cpu_t *c, task_t *t)
+{
+    c->task  = t;
+    c->since = rdtsc();
+    t->cpu   = cpu;
+    tss_set_rsp0_on(cpu, t->stack_top);
+    write_cr3(t->space);
+    /* The kernel's half too: its pages are global, and CPU 0 may have
+     * unmapped some and used the addresses again since this CPU last
+     * looked. Toggling PGE drops every entry. */
+    const uint64_t cr4 = read_cr4();
+    if (cr4 & CR4_PGE) {
+        write_cr4(cr4 & ~CR4_PGE);
+        write_cr4(cr4);
+    }
+    return t->frame;
+}
+
+static void leave_here(cpu_t *c, task_t *t, interrupt_frame_t *frame, int to_home)
+{
+    const uint64_t ran = rdtsc() - c->since;
+    c->busy += ran;
+    t->away_cycles += ran;
+    t->frame   = frame;
+    t->cpu     = 0;
+    c->task    = NULL;
+    c->handoff = t;
+    c->to_home = to_home;
+    if (to_home) {
+        c->poll_until = rdtsc() + poll_cycles; /* it is likely back soon */
+    }
+}
+
+void sched_worker_idle(int cpu)
+{
+    cpu_t *c = &cpu_of[cpu];
+    for (;;) {
+        if (rdtsc() < c->poll_until) {
+            c->polling = 1;
+            if (away_q.head != NULL) {
+                c->polling = 0;
+                __asm__ __volatile__("int %0" : : "i"(SCHED_VECTOR_POLL) : "memory");
+            } else {
+                cpu_pause();
+            }
+            continue;
+        }
+        c->polling = 0;
+        __asm__ __volatile__("mfence" ::: "memory");
+        if (away_q.head != NULL) {
+            __asm__ __volatile__("int %0" : : "i"(SCHED_VECTOR_POLL) : "memory");
+            continue;
+        }
+        __asm__ __volatile__("sti; hlt" ::: "memory");
+    }
+}
+
+static interrupt_frame_t *next_here(int cpu, cpu_t *c)
+{
+    task_t *n = take_away();
+    if (n != NULL) {
+        return run_here(cpu, c, n);
+    }
+    write_cr3(vmm_kernel_space()); /* not a space CPU 0 may free meanwhile */
+    return c->idle;
+}
+
+/* A frame below the ring 3 one, on the task's own stack, that resumes it on
+ * CPU 0 in idt_home_entry(uf, fault_address) as if called there. Well below:
+ * the worker making it is still running on this stack, its own calls just
+ * under uf, and must not write over them. Once CPU 0 resumes the task,
+ * everything below uf is free again. */
+static interrupt_frame_t *home_frame(interrupt_frame_t *uf, uint64_t fault_address)
+{
+    interrupt_frame_t *kf = (interrupt_frame_t *)(((uintptr_t)uf - 2048) & ~(uintptr_t)15) - 1;
+    memset(kf, 0, sizeof(*kf));
+    kf->rip    = (uint64_t)(uintptr_t)idt_home_entry;
+    kf->rdi    = (uint64_t)(uintptr_t)uf;
+    kf->rsi    = fault_address;
+    kf->cs     = GDT_SEL_KERNEL_CODE;
+    kf->ss     = GDT_SEL_KERNEL_DATA;
+    kf->rflags = 2;                            /* closed, as interrupt_dispatch has them */
+    kf->rsp    = (uint64_t)(uintptr_t)uf - 8;  /* where a call would have left it */
+    return kf;
+}
+
+static void worker_fatal(int cpu, const interrupt_frame_t *f) __attribute__((noreturn));
+static void worker_fatal(int cpu, const interrupt_frame_t *f)
+{
+    uint64_t cr2 = 0;
+    __asm__ __volatile__("mov %%cr2, %0" : "=r"(cr2));
+    serial_printf("[smp]   CPU %u: exception %u in the kernel at %x; this CPU stops\n", (uint64_t)cpu, f->vector,
+                  f->rip);
+    serial_printf("[smp]   cs %x rsp %x error %x cr2 %x; running %s, idle frame %p\n", f->cs, f->rsp,
+                  f->error_code, cr2, cpu_of[cpu].task != NULL ? cpu_of[cpu].task->name : "nothing",
+                  (void *)cpu_of[cpu].idle);
+    for (;;) {
+        __asm__ __volatile__("cli; hlt");
+    }
+}
+
+/* Every interrupt a worker takes: its tick, a wake-up, or its program's
+ * system call or fault. */
+interrupt_frame_t *sched_worker_interrupt(interrupt_frame_t *frame)
+{
+    const int      cpu  = smp_this_cpu();
+    cpu_t         *c    = &cpu_of[cpu];
+    task_t        *t    = c->task;
+    const int      user = (frame->cs & 3) == 3;
+    const uint64_t v    = frame->vector;
+
+    if (v < 32 && !user) {
+        worker_fatal(cpu, frame);
+    }
+    if (v == LAPIC_VECTOR_SPURIOUS) {
+        return frame;
+    }
+    if (v >= 32 && v != 0x80 && v != SCHED_VECTOR_POLL) {
+        if (v == SMP_VECTOR_TIMER && deadline_timer) {
+            wrmsr(0x6E0, rdtsc() + slice_cycles);
+        }
+        lapic_eoi();
+    }
+    if (t == NULL || !user) {
+        if (t == NULL) {
+            task_t *n = take_away();
+            if (n != NULL) {
+                c->idle = frame;
+                return run_here(cpu, c, n);
+            }
+        }
+        return frame;
+    }
+    if (v == 0x80 && sched_worker_syscall != NULL && sched_worker_syscall(t->tls, frame)) {
+        return frame;
+    }
+    if (v == 0x80 || v < 32 || (t->stop != NULL && *t->stop)) {
+        uint64_t cr2 = 0;
+        if (v == 14) {
+            __asm__ __volatile__("mov %%cr2, %0" : "=r"(cr2));
+        }
+        leave_here(c, t, home_frame(frame, cr2), 1);
+        return next_here(cpu, c);
+    }
+    if (v == SMP_VECTOR_TIMER && away_q.head != NULL) {
+        task_t *n = take_away();
+        if (n != NULL) {
+            leave_here(c, t, frame, 0); /* to the back of the line */
+            return run_here(cpu, c, n);
+        }
+    }
+    return frame;
+}
+
+int sched_cpu_info(int cpu, uint64_t *busy_cycles, char *running, int cap)
+{
+    if (cpu <= 0 || cpu >= SMP_MAX_CPUS || !cpu_of[cpu].up) {
+        return 0;
+    }
+    /* With interrupts closed here a task on a worker cannot come home and
+     * end, so its name stays readable. */
+    const uint64_t flags = irq_save();
+    const cpu_t   *c     = &cpu_of[cpu];
+    task_t        *t     = c->task;
+    *busy_cycles         = c->busy + (t != NULL ? rdtsc() - c->since : 0);
+    int n                = 0;
+    for (; t != NULL && t->name[n] != '\0' && n + 1 < cap; n++) {
+        running[n] = t->name[n];
+    }
+    running[n] = '\0';
+    irq_restore(flags);
+    return 1;
+}
+
 /* -- what the shell sees ------------------------------------------------------ */
 
 static task_t *find_task(uint32_t id)
@@ -740,6 +1130,16 @@ int sched_kill(uint32_t id)
     if (t == NULL || t == idle_task || t == &main_task || t->state == TASK_DEAD) {
         irq_restore(flags);
         return -1;
+    }
+    if (t->state == TASK_AWAY) {
+        /* Its program is on another CPU: asked to stop, it comes back here
+         * and ends at its next tick. */
+        const int ok = t->stop != NULL;
+        if (ok) {
+            *t->stop = 1;
+        }
+        irq_restore(flags);
+        return ok ? 0 : -1;
     }
     if (t == current) {
         irq_restore(flags);
@@ -804,13 +1204,16 @@ int sched_snapshot(task_info_t *out, int max)
         task_info_t *o = &out[n++];
         o->id          = t->id;
         o->prio        = (uint8_t)t->priority;
-        o->state       = (uint8_t)t->state;
+        o->state       = (uint8_t)(t->state != TASK_AWAY ? t->state
+                                       : t->cpu != 0     ? TASK_RUNNING
+                                                         : TASK_READY);
+        o->cpu         = (uint8_t)t->cpu;
         size_t k       = 0;
         for (; t->name[k] != '\0' && k + 1 < sizeof(o->name); k++) {
             o->name[k] = t->name[k];
         }
         o->name[k]       = '\0';
-        o->ticks_run     = t->ticks_used;
+        o->ticks_run     = t->ticks_used + timer_ms_to_ticks(timer_cycles_to_ns(t->away_cycles) / 1000000);
         o->switches_in   = t->switches_in;
         o->spawn_tick    = t->created_tick;
         o->stack_used    = stack_used(t);
@@ -857,6 +1260,7 @@ const char *sched_state_name(uint8_t state)
     case SCHED_STATE_SLEEPING: return "sleeping";
     case SCHED_STATE_BLOCKED:  return "blocked";
     case SCHED_STATE_DEAD:     return "dead";
+    case SCHED_STATE_AWAY:     return "away";
     default:                   return "?";
     }
 }

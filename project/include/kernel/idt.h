@@ -141,5 +141,9 @@ interrupt_frame_t *interrupt_dispatch(interrupt_frame_t *frame);
 extern interrupt_handler_t idt_syscall_handler;
 extern void (*idt_user_fault)(interrupt_frame_t *frame);
 extern void (*idt_user_return)(interrupt_frame_t *frame);
+extern uint64_t idt_fault_address; /* CR2 of the fault idt_user_fault is told of */
+
+void idt_load(void);                                                    /* on another CPU */
+void idt_home_entry(interrupt_frame_t *frame, uint64_t fault_address); /* sched.c */
 
 #endif /* NYRF_IDT_H */

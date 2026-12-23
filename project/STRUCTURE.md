@@ -81,6 +81,7 @@ project/
     ├── fs/persist.c              the home directory: a FAT32 disk on /home/root
     ├── dev/ahci.c                PCI configuration space; SATA disks (polled)
     ├── proc/proc.c               processes: ELF, address spaces, ring 3, system calls
+    ├── arch/x86_64/smp.c         the other CPUs started (ap_boot.asm: their trampoline)
     ├── net/e1000.c               the network card: Intel e1000 / e1000e, polled
     ├── net/net.c                 Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, SNTP
     ├── net/tcp.c                 TCP: connections out, retransmission, windows

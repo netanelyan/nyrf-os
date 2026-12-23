@@ -37,6 +37,7 @@ section .text
 
 ; kernel/arch/x86_64/idt.c
 extern interrupt_dispatch
+extern sched_after_switch
 
 ; -- the two stub shapes ----------------------------------------------------
 ;
@@ -123,6 +124,11 @@ isr_common:
     ; the frame on *that* task's stack, and this one instruction is the whole
     ; context switch: everything below restores from wherever RSP points.
     mov rsp, rax
+
+    ; Now off the old task's stack, so another CPU may have it (smp.h): a
+    ; task this CPU gave up is passed on here, and not a moment sooner. The
+    ; registers it clobbers are all about to be restored from the frame.
+    call sched_after_switch
 
     ; interrupt_dispatch returned, so a registered handler dealt with this
     ; vector. Undo the pushes in exact reverse, drop the vector and error

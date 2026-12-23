@@ -42,5 +42,7 @@
  * that currently depends on it is the IST reference in gate 8. */
 void tss_init(void);
 void tss_set_rsp0(uint64_t rsp0);
+void tss_set_rsp0_on(int cpu, uint64_t rsp0);
+void tss_init_cpu(int cpu); /* another CPU's own TSS, loaded on it */
 
 #endif /* NYRF_TSS_H */
