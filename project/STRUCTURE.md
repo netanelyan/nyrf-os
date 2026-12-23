@@ -71,6 +71,7 @@ project/
     ├── mm/heap.c                 kmalloc/kfree: size classes + mapped pages
     ├── input/input.c             the queue the keyboards and the mouse feed
     ├── dev/ps2kbd.c, ps2mouse.c  the 8042's two ports
+    ├── dev/xhci.c                USB: xHCI, HID keyboards, mice and tablets (polled)
     ├── dev/serial.c              16550 UART driver (compiled into BOTH halves)
     ├── dev/serial_tx.c, serial_input.c   COM1 output ring; COM1 as a keyboard
     ├── term/                     the terminal emulator, glyphs, themes, fonts

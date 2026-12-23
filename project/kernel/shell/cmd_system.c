@@ -9,6 +9,7 @@
 #include <kernel/sched.h>
 #include <kernel/string.h>
 #include <kernel/terminal.h>
+#include <kernel/usb.h>
 
 /* -- CPUID ------------------------------------------------------------------- */
 
@@ -116,6 +117,28 @@ static int cmd_mem(int argc, char **argv)
     ui_bar(bar, sizeof(bar), &bl, (unsigned)(used * 1000 / (total ? total : 1)), 40, C_BLUE);
     term_printf("  %s  " C_BOLD "%lu MiB" C_RESET C_GREY " used of %lu MiB " G_MIDDOT " %lu pages free" C_RESET "\n",
                 bar, used >> 8, total >> 8, free_pages);
+    return 0;
+}
+
+static int cmd_usb(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    usb_info_t d[8];
+    const int  n = usb_list(d, 8);
+    if (n < 0) {
+        term_puts(C_GREY "no USB controller (xHCI) on this machine" C_RESET "\n");
+        return 1;
+    }
+    term_printf(C_BOLD "xHCI" C_RESET C_GREY " %d ports" C_RESET "\n", usb_ports());
+    if (n == 0) {
+        term_puts(C_GREY "  no keyboard, mouse or tablet plugged in" C_RESET "\n");
+    }
+    for (int i = 0; i < n; i++) {
+        const char *speed = d[i].speed == 1 ? "12 Mb/s" : d[i].speed == 2 ? "1.5 Mb/s" : d[i].speed == 3 ? "480 Mb/s" : "5 Gb/s";
+        term_printf("  port %-3d %-9s %-26s " C_GREY "%04x:%04x %s" C_RESET "\n", d[i].port, d[i].kind,
+                    d[i].name[0] ? d[i].name : "-", d[i].vendor, d[i].product, speed);
+    }
     return 0;
 }
 
@@ -298,6 +321,7 @@ const command_t cmds_system[] = {
     { "clock",  "",  "time sources and calibration",               "system", cmd_clock, NULL, 0 },
     { "cpu",    "",  "what CPUID says, and the measured clock",    "system", cmd_cpu, NULL, 0 },
     { "mem",    "",  "physical memory in use",                     "system", cmd_mem, NULL, 0 },
+    { "usb",    "",  "the USB keyboards and mice plugged in",      "system", cmd_usb, NULL, 0 },
     { "reboot", "",  "reset the machine",                          "system", cmd_reboot, NULL, 0 },
     { "shutdown", "", "switch the machine off",                    "system", cmd_shutdown, NULL, 0 },
 };

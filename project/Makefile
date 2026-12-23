@@ -315,7 +315,12 @@ RUN_NET   ?= -nic user,model=e1000
 # on Windows, PulseAudio elsewhere); RUN_AUDIO= for none.
 AUDIO_DRV ?= $(if $(filter Windows_NT,$(OS)),dsound,pa)
 RUN_AUDIO ?= -audiodev $(AUDIO_DRV),id=snd0 -device ich9-intel-hda -device hda-output,audiodev=snd0
-RUN_FLAGS  = $(filter-out -net none,$(QEMU_FLAGS)) $(RUN_NET) $(RUN_AUDIO)
+# USB in place of PS/2, as a machine without an 8042 has it: make run
+# RUN_USB=1. QEMU hands the input to the newest keyboard and pointer, so the
+# USB keyboard and tablet then carry all of it (kernel/dev/xhci.c).
+RUN_USB    ?=
+USB_DEVICES = -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -device usb-tablet,bus=xhci.0
+RUN_FLAGS   = $(filter-out -net none,$(QEMU_FLAGS)) $(RUN_NET) $(RUN_AUDIO) $(if $(RUN_USB),$(USB_DEVICES))
 HOME_DRIVE = -drive file=$(HOME_DISK),format=raw,if=none,id=home -device ide-hd,drive=home,bus=ide.1
 
 $(HOME_DISK):

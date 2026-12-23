@@ -247,6 +247,17 @@ status bar](terminal.png)
   with no grab. Elsewhere it is a PS/2 IntelliMouse, wheel included
   ([`kernel/dev/ps2mouse.c`](kernel/dev/ps2mouse.c)). Motion is merged in the
   input queue, so a fast-moving pointer cannot crowd out keystrokes.
+- **USB keyboards and mice** work as well, for machines with no PS/2 at all
+  ([`kernel/dev/xhci.c`](kernel/dev/xhci.c)). The xHCI controller is taken
+  from the firmware, its ports reset, and each HID device given a slot, an
+  address and an interrupt endpoint. A keyboard's boot reports become the
+  PS/2 scancodes those keys would have sent, fed to the same decoder, so
+  there is one keymap and one Caps Lock for both. A held key repeats after
+  half a second, thirty times a second. Mice report movement; QEMU's tablet
+  reports an absolute position. Devices can be plugged in and pulled out
+  while it runs, and `usb` lists them. It is polled every 2 ms, like the disk
+  and the network card. Hubs are not followed yet, so a keyboard behind one
+  is not seen.
 - **The status bar** is the live measurement display of feature 7, as
   Powerline segments. It shows uptime, the title, the number of tasks, the CPU
   load with a history whose bars are coloured by their own load, the worst tick
@@ -683,6 +694,7 @@ a calibration error that a 10 ms window cannot.
 | `kernel/fs/vfs.c`, `ramfs.c`, `tar.c` | the VFS, the RAM filesystem at `/`, the initrd's unpacker |
 | `kernel/fs/fat32.c`, `persist.c` | FAT32 with long names; the home directory on a disk |
 | `kernel/dev/ahci.c` | PCI configuration, and SATA disks through AHCI |
+| `kernel/dev/xhci.c` | USB: the xHCI controller, keyboards, mice, tablets |
 | `kernel/gfx/gfx.c`, `raster.c`, `ttf.c` | surfaces and drawing; paths; TrueType and text |
 | `kernel/gfx/png.c`, `kernel/lib/zlib.c` | PNG both ways; inflate (raw, zlib, gzip) and deflate |
 | `kernel/gfx/jpeg.c` | JPEG, baseline and progressive |
