@@ -25,40 +25,40 @@
 
 #include <stdarg.h>
 
-static char  *buf;
-static size_t cap;
-static int    len, pos;
+static NYSH_STATE char  *buf;
+static NYSH_STATE size_t cap;
+static NYSH_STATE int    len, pos;
 
-static prompt_t prompt;
-static int      cursor_row;   /* the cursor's row, relative to the editing line's first */
-static int      top_lines;    /* rows the prompt's top part took */
+static NYSH_STATE prompt_t prompt;
+static NYSH_STATE int      cursor_row;   /* the cursor's row, relative to the editing line's first */
+static NYSH_STATE int      top_lines;    /* rows the prompt's top part took */
 
 /* Autosuggestion: the rest of the line it would complete to. */
-static char suggestion[NYSH_LINE_MAX];
-static int  sugg_len;
+static NYSH_STATE char suggestion[NYSH_LINE_MAX];
+static NYSH_STATE int  sugg_len;
 
 /* History navigation. */
-static int  hist_back;
-static char saved_line[NYSH_LINE_MAX];
-static char hist_prefix[NYSH_LINE_MAX];
+static NYSH_STATE int  hist_back;
+static NYSH_STATE char saved_line[NYSH_LINE_MAX];
+static NYSH_STATE char hist_prefix[NYSH_LINE_MAX];
 
 /* The completion menu. */
-static completion_t comp;
-static int          menu_active;
-static int          menu_sel;
-static int          menu_word_start;
+static NYSH_STATE completion_t comp;
+static NYSH_STATE int          menu_active;
+static NYSH_STATE int          menu_sel;
+static NYSH_STATE int          menu_word_start;
 
 /* Reverse incremental search. */
-static int  searching;
-static char query[64];
-static int  query_len;
-static int  search_back;
+static NYSH_STATE int  searching;
+static NYSH_STATE char query[64];
+static NYSH_STATE int  query_len;
+static NYSH_STATE int  search_back;
 
 /* Appended to the line by a final redraw: "^C" for a cancelled one. */
-static const char *final_suffix;
+static NYSH_STATE const char *final_suffix;
 
 /* The kill buffer, for Ctrl+K / Ctrl+U / Ctrl+W and Ctrl+Y. */
-static char yank_buf[NYSH_LINE_MAX];
+static NYSH_STATE char yank_buf[NYSH_LINE_MAX];
 
 /* -- output, built up and written once per redraw --------------------------------- */
 
@@ -104,8 +104,8 @@ static void emit_flush(void)
  * for anything more involved (history, completion, edits mid-line), one
  * plain redraw of the line. */
 
-static char ser_line[NYSH_LINE_MAX];
-static int  ser_len;
+static NYSH_STATE char ser_line[NYSH_LINE_MAX];
+static NYSH_STATE int  ser_len;
 
 static void serial_sync(void)
 {

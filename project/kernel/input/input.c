@@ -2,6 +2,7 @@
 
 #include <kernel/input.h>
 #include <kernel/cpu.h>
+#include <kernel/heap.h>
 #include <kernel/sched.h>
 
 /* A power of two, so the index wrap is a mask. 256 events is several seconds
@@ -14,12 +15,13 @@
  * difference is the fill level, and wrap at 2^32 is harmless because only
  * the difference is ever used. Producers are interrupt handlers, or a task
  * with interrupts closed (input_forward), so they never interleave. */
-typedef struct {
+struct input_queue {
     input_event_t     ev[QUEUE_SIZE];
     volatile uint32_t head;
     volatile uint32_t tail;
     waitq_t           readers;
-} ring_t;
+};
+typedef struct input_queue ring_t;
 
 /* The shell's, and the desktop's while it routes the devices. */
 static ring_t        shell_q, gui_q;
@@ -107,9 +109,46 @@ void input_push_mouse(int x, int y, uint8_t buttons, int wheel, uint64_t tsc)
     put(routed ? &gui_q : &shell_q, &e);
 }
 
+/* The calling task's queue: its shell's (task-local, sched.h), or the
+ * primary shell's. */
+static ring_t *own_queue(void)
+{
+    ring_t *q = sched_tls[SCHED_TLS_INPUT];
+    return q != NULL ? q : &shell_q;
+}
+
 int input_read(input_event_t *ev, uint64_t timeout_ticks)
 {
-    return take(&shell_q, ev, timeout_ticks);
+    return take(own_queue(), ev, timeout_ticks);
+}
+
+input_queue_t *input_queue_new(void)
+{
+    return kzalloc(sizeof(ring_t));
+}
+
+void input_queue_free(input_queue_t *q)
+{
+    if (q != NULL && q != &shell_q) {
+        kfree(q);
+    }
+}
+
+input_queue_t *input_primary_queue(void)
+{
+    return &shell_q;
+}
+
+void input_bind_queue(input_queue_t *q)
+{
+    sched_tls[SCHED_TLS_INPUT] = q;
+}
+
+void input_forward_to(input_queue_t *q, const input_event_t *ev)
+{
+    const uint64_t flags = irq_save();
+    put(q != NULL ? q : &shell_q, ev);
+    irq_restore(flags);
 }
 
 int input_gui_read(input_event_t *ev, uint64_t timeout_ticks)

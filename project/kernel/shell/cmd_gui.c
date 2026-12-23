@@ -135,7 +135,20 @@ static void complete_wallpaper(int argi, char **argv, completion_t *out)
     }
 }
 
+static int cmd_exit(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    if (!gui_active() || term_current() == term_primary()) {
+        term_puts(C_GREY "this is the first terminal, which stays; close its window to hide it" C_RESET "\n");
+        return 1;
+    }
+    gui_request_ptr(GUI_REQ_CLOSE_TERMINAL, term_current());
+    return 0;
+}
+
 const command_t cmds_gui[] = {
+    { "exit",      "",               "close this terminal window",             "desktop", cmd_exit, NULL, 0 },
     { "desktop",   "[on|off]",       "the desktop, or the terminal alone",     "desktop", cmd_desktop, NULL, 0 },
     { "open",      "app|path...",    "an app, a folder in Files, a file in Text", "desktop", cmd_open, complete_open, 0 },
     { "wallpaper", "[name]",         "list the wallpapers, or change it",      "desktop", cmd_wallpaper, complete_wallpaper, 0 },

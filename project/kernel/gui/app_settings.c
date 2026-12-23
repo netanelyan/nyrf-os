@@ -41,13 +41,6 @@ static set_t *S(window_t *w)
     return (set_t *)w->priv;
 }
 
-/* Wake the shell so it makes a terminal change now, even if idle. */
-static void kick(void)
-{
-    const input_event_t e = { .key = KEY_WAKE, .pressed = 1, .source = INPUT_SOURCE_KEYBOARD, .tsc = rdtsc() };
-    input_forward(&e);
-}
-
 /* -- layout -------------------------------------------------------------------------------------- */
 
 static rect_t page_rect(int i)
@@ -160,7 +153,7 @@ static void draw_terminal(canvas_t *c)
     }
     ui_section(c, SIDEBAR_W + 32, prompt_rect(0).y - 12, "PROMPT");
     for (int i = 0; i < prompt_theme_count; i++) {
-        ui_button(c, prompt_rect(i), prompt_themes[i].name, i == nysh.prompt_theme, 0);
+        ui_button(c, prompt_rect(i), prompt_themes[i].name, i == nysh_prompt_theme, 0);
     }
 }
 
@@ -269,7 +262,7 @@ void settings_load(void)
                 term_set_font(v);
             } else if (strcmp(k, "prompt") == 0) {
                 for (int i = 0; i < prompt_theme_count; i++) {
-                    nysh.prompt_theme = strcmp(v, prompt_themes[i].name) == 0 ? i : nysh.prompt_theme;
+                    nysh_prompt_theme = strcmp(v, prompt_themes[i].name) == 0 ? i : nysh_prompt_theme;
                 }
             }
         }
@@ -288,7 +281,7 @@ static void settings_save(void)
     ksnprintf(text, sizeof(text), "wallpaper=%s\naccent=%06x\nmagnify=%d\nanimate=%d\ntheme=%s\nfont=%s\nprompt=%s\n",
               gui_wallpaper_name(gui_wallpaper_current()), (unsigned)ui_accent, ui_magnify, ui_animate,
               want_theme != NULL ? want_theme : term_theme()->name, want_font != NULL ? want_font : term_font_name(),
-              prompt_themes[nysh.prompt_theme].name);
+              prompt_themes[nysh_prompt_theme].name);
     vfs_mkdir_p(NYSH_HOME "/.config", NULL);
     vfs_write_file(SETTINGS_FILE, NULL, text, strlen(text), 0);
 }
@@ -353,28 +346,23 @@ static void s_event_inner(window_t *w, const gui_event_t *e)
     } else if (s->page == 1) {
         for (int i = 0; i < theme_count; i++) {
             if (rect_contains(theme_rect(i), e->x, e->y)) {
-                term_request_theme(theme_list[i]->name);
+                terminals_request_theme(theme_list[i]->name);
                 want_theme = theme_list[i]->name;
-                kick();
                 gui_redraw(w);
                 return;
             }
         }
         for (int i = 0; i < font_count && i < 3; i++) {
             if (rect_contains(font_rect(i), e->x, e->y)) {
-                term_request_font(font_list[i]->name);
+                terminals_request_font(font_list[i]->name);
                 want_font = font_list[i]->name;
-                kick();
-                /* A new size clears the screen: Ctrl+L brings the prompt back. */
-                const input_event_t l = { .key = 0x0C, .pressed = 1, .source = INPUT_SOURCE_KEYBOARD, .tsc = rdtsc() };
-                input_forward(&l);
                 gui_redraw(w);
                 return;
             }
         }
         for (int i = 0; i < prompt_theme_count; i++) {
             if (rect_contains(prompt_rect(i), e->x, e->y)) {
-                nysh.prompt_theme = i;
+                nysh_prompt_theme = i;
                 gui_redraw(w);
                 return;
             }

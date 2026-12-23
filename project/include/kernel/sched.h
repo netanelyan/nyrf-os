@@ -114,6 +114,14 @@ int sched_snapshot(task_info_t *out, int max);
 int         sched_task_alive(uint32_t id);
 int         sched_running(void);    /* sched_init() has run */
 uint32_t    sched_current_id(void);
+
+/* Task-local slots: a few pointers each task has its own of, swapped on
+ * every switch. A task starts with its creator's. */
+#define SCHED_TLS_SLOTS 4
+#define SCHED_TLS_TERM  0 /* the terminal it writes to (terminal.c) */
+#define SCHED_TLS_SHELL 1 /* the shell it belongs to (shell.c) */
+#define SCHED_TLS_INPUT 2 /* the input queue it reads keys from (input.c) */
+extern void **sched_tls;
 uint64_t    sched_switch_count(void);
 uint64_t    sched_idle_ticks(void); /* ticks idle was charged: what was not load */
 const char *sched_state_name(uint8_t state);

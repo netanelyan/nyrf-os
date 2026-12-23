@@ -60,6 +60,10 @@ typedef struct task {
     int          timed;            /* also in the wheel, until wake_tick      */
     int          woken;            /* sched_wait()'s answer: woken, not timed out */
 
+    /* Task-local slots (sched.h): which terminal, shell and input queue
+     * this task's code means when it says "the terminal". */
+    void *tls[SCHED_TLS_SLOTS];
+
     /* For ps, top and kill. */
     struct task *all_next;         /* every task, in creation order          */
     uint32_t     id;
@@ -87,6 +91,11 @@ static queue_t dead;                   /* waiting for idle to free them    */
 
 static task_t  main_task;
 static task_t *current;                /* NULL until sched_init()          */
+
+/* The running task's slots. Before sched_init() there is no task, and
+ * these are the boot code's. */
+static void *boot_tls[SCHED_TLS_SLOTS];
+void       **sched_tls = boot_tls;
 static task_t *idle_task;
 
 static volatile int      resched;      /* a switch is wanted               */
@@ -304,6 +313,7 @@ interrupt_frame_t *sched_switch(interrupt_frame_t *frame)
     }
     current        = pick_next();
     current->state = TASK_RUNNING;
+    sched_tls      = current->tls;
 
     if (current != prev) {
         current->switches_in++;
@@ -527,6 +537,11 @@ int sched_create(const char *name, task_entry_t entry, void *arg, uint32_t prior
     f->rflags = RFLAGS_IF | 2; /* bit 1 is always set */
     f->rsp    = top - 8;
 
+    /* A new task starts with its creator's slots: what a command starts
+     * still writes to the terminal the command was typed in. */
+    for (int i = 0; i < SCHED_TLS_SLOTS; i++) {
+        t->tls[i] = sched_tls[i];
+    }
     t->frame        = f;
     t->priority     = priority;
     t->stack        = stack;
@@ -609,8 +624,12 @@ void sched_init(void)
     wheel_done          = timer_ticks();
 
     /* One store, after everything it makes visible to the tick handler. */
+    for (int i = 0; i < SCHED_TLS_SLOTS; i++) {
+        main_task.tls[i] = boot_tls[i];
+    }
     __asm__ __volatile__("" : : : "memory");
     current    = &main_task;
+    sched_tls  = main_task.tls;
     task_count = 1;
 
     if (sched_create("idle", idle, NULL, 0) < 0) {

@@ -531,8 +531,8 @@ static int cmd_sort(int argc, char **argv)
 
 #define PAGE_LINES_MAX 4096
 
-static uint32_t page_start[PAGE_LINES_MAX];
-static uint32_t page_len[PAGE_LINES_MAX];
+static NYSH_STATE uint32_t page_start[PAGE_LINES_MAX];
+static NYSH_STATE uint32_t page_len[PAGE_LINES_MAX];
 
 /* Reads a line of text in the bottom row, for / in the pager. */
 static int read_query(const char *lead, char *q, size_t cap)
@@ -688,7 +688,7 @@ static int cmd_less(int argc, char **argv)
 
 /* -- watch ---------------------------------------------------------------------------- */
 
-static char watch_buf[64 * 1024];
+static NYSH_STATE char watch_buf[64 * 1024];
 
 static int cmd_watch(int argc, char **argv)
 {

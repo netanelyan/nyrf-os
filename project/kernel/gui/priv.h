@@ -109,6 +109,10 @@ void       settings_load(void);
 
 int gui_started(void);
 void terminal_attach(void);
+window_t *terminal_primary_window(void);
+void      terminal_close_of(void *term);
+void terminals_request_theme(const char *name);
+void terminals_request_font(const char *name);
 
 /* -- shared look ------------------------------------------------------------------------------- */
 

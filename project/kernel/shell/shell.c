@@ -16,7 +16,82 @@
 #include <kernel/heap.h>
 #include <kernel/vfs.h>
 
-nysh_state_t nysh;
+NYSH_STATE nysh_state_t nysh;
+int nysh_prompt_theme;
+
+/* -- several shells (nysh.h) -------------------------------------------------- */
+
+struct nysh_instance {
+    uint8_t       *image; /* the state region, while another shell has it */
+    term_t        *term;
+    input_queue_t *queue;
+    volatile int   closing;
+    void (*on_exit)(void *ctx);
+    void          *exit_ctx;
+};
+
+extern char __nysh_state_start[], __nysh_state_end[];
+
+static nysh_instance_t   primary_shell;
+static nysh_instance_t  *loaded;      /* whose state the region holds */
+static volatile uint32_t lock_holder; /* a task id + 1; 0 when free */
+static waitq_t           lock_waiters;
+
+static nysh_instance_t *self(void)
+{
+    nysh_instance_t *i = sched_tls[SCHED_TLS_SHELL];
+    return i != NULL ? i : &primary_shell;
+}
+
+void nysh_lock(void)
+{
+    const uint32_t me    = sched_current_id() + 1;
+    const uint64_t flags = irq_save();
+    while (lock_holder != 0 && lock_holder != me) {
+        sched_wait(&lock_waiters, 0);
+    }
+    lock_holder = me;
+    irq_restore(flags);
+
+    /* The region to this shell: the last one's saved, this one's loaded -
+     * or, for a shell new to it, zeroed, as .bss starts. */
+    nysh_instance_t *s    = self();
+    const size_t     size = (size_t)(__nysh_state_end - __nysh_state_start);
+    if (loaded != s) {
+        if (loaded != NULL) {
+            if (loaded->image == NULL) {
+                loaded->image = kmalloc(size);
+            }
+            if (loaded->image != NULL) {
+                memcpy(loaded->image, __nysh_state_start, size);
+            }
+        }
+        if (s->image != NULL) {
+            memcpy(__nysh_state_start, s->image, size);
+        } else if (loaded != NULL) {
+            memset(__nysh_state_start, 0, size);
+        }
+        loaded = s;
+    }
+}
+
+void nysh_unlock(void)
+{
+    const uint64_t flags = irq_save();
+    lock_holder          = 0;
+    sched_wake_all(&lock_waiters);
+    irq_restore(flags);
+}
+
+/* A wait for input, with the lock let go meanwhile: the one place another
+ * shell gets to run. */
+static int read_unlocked(input_event_t *ev, uint64_t ticks)
+{
+    nysh_unlock();
+    const int got = input_read(ev, ticks);
+    nysh_lock();
+    return got;
+}
 
 /* -- the command table ---------------------------------------------------------- */
 
@@ -113,12 +188,12 @@ int plugin_by_name(const char *name)
 #define HISTORY_MAX  128
 #define HISTORY_LINE 256
 
-static struct {
+static NYSH_STATE struct {
     char     line[HISTORY_LINE];
     int      status;
     uint64_t number;
 } history[HISTORY_MAX];
-static uint64_t history_total; /* entries ever added; the newest is number history_total */
+static NYSH_STATE uint64_t history_total; /* entries ever added; the newest is number history_total */
 
 int history_count(void)
 {
@@ -227,10 +302,10 @@ typedef struct {
     char value[VALUE_MAX];
 } pair_t;
 
-static pair_t aliases[ALIAS_MAX];
-static int    aliases_n;
-static pair_t vars[ALIAS_MAX];
-static int    vars_n;
+static NYSH_STATE pair_t aliases[ALIAS_MAX];
+static NYSH_STATE int    aliases_n;
+static NYSH_STATE pair_t vars[ALIAS_MAX];
+static NYSH_STATE int    vars_n;
 
 static int pair_set(pair_t *set, int *n, const char *name, const char *value)
 {
@@ -306,7 +381,7 @@ int var_get(const char *name, char *out, size_t cap)
     } else if (strcmp(name, "FONT") == 0) {
         ksnprintf(out, cap, "%s", term_font_name());
     } else if (strcmp(name, "PROMPT") == 0) {
-        ksnprintf(out, cap, "%s", prompt_themes[nysh.prompt_theme].name);
+        ksnprintf(out, cap, "%s", prompt_themes[nysh_prompt_theme].name);
     } else if (strcmp(name, "COLUMNS") == 0) {
         ksnprintf(out, cap, "%d", term_cols());
     } else if (strcmp(name, "LINES") == 0) {
@@ -331,7 +406,7 @@ int var_get(const char *name, char *out, size_t cap)
 
 /* -- the working directory --------------------------------------------------------- */
 
-static char cwd_path[VFS_PATH_MAX] = NYSH_HOME;
+static NYSH_STATE char cwd_path[VFS_PATH_MAX];
 
 const char *nysh_cwd(void)
 {
@@ -424,8 +499,8 @@ int nysh_source(const char *path)
 
 /* -- files as input -------------------------------------------------------------------- */
 
-static char        *input_files_data;
-static nysh_input_t input_saved;
+static NYSH_STATE char        *input_files_data;
+static NYSH_STATE nysh_input_t input_saved;
 
 int nysh_input_files(int argc, char **argv, int from, const char *who)
 {
@@ -483,17 +558,17 @@ void nysh_input_release(void)
 #define BLINK_MS  530
 #define STATUS_MS 1000
 
-static uint64_t next_blink_tick;
-static uint64_t next_status_tick;
-static uint64_t last_irq_tsc;
+static NYSH_STATE uint64_t next_blink_tick;
+static NYSH_STATE uint64_t next_status_tick;
+static NYSH_STATE uint64_t last_irq_tsc;
 
 /* Type-ahead: keys that arrived while a command was checking for Ctrl+C,
  * kept for whoever reads keys next. */
 #define AHEAD_MAX 64
 
-static uint16_t ahead[AHEAD_MAX];
-static int      ahead_first, ahead_count;
-static int      interrupt_seen;
+static NYSH_STATE uint16_t ahead[AHEAD_MAX];
+static NYSH_STATE int      ahead_first, ahead_count;
+static NYSH_STATE int      interrupt_seen;
 
 static void ahead_push(uint16_t k)
 {
@@ -512,13 +587,13 @@ static void ahead_push(uint16_t k)
 
 static char     clipboard[4096];
 static size_t   clipboard_len;
-static uint8_t  mouse_held;
-static int      drag_row, drag_col, dragging;
-static uint64_t click_tick;
-static int      click_row, click_col, clicks;
+static NYSH_STATE uint8_t  mouse_held;
+static NYSH_STATE int      drag_row, drag_col, dragging;
+static NYSH_STATE uint64_t click_tick;
+static NYSH_STATE int      click_row, click_col, clicks;
 
-static char     toast_text[80];
-static uint64_t toast_until;
+static NYSH_STATE char     toast_text[80];
+static NYSH_STATE uint64_t toast_until;
 
 void nysh_toast(const char *text)
 {
@@ -640,6 +715,12 @@ static int take_event(const input_event_t *ev)
         term_flush(); /* the window changed size: the flush lays it out again */
         return 0;
     }
+    if (ev->key == KEY_CLOSE) {
+        self()->closing = 1;
+        ahead_count     = 0;
+        interrupt_seen  = 1;
+        return 1;
+    }
     if (!ev->pressed) {
         return 0;
     }
@@ -680,7 +761,7 @@ int nysh_sleep_until(uint64_t deadline)
     term_flush();
     for (uint64_t now; (now = timer_ticks()) < deadline;) {
         input_event_t ev;
-        if (input_read(&ev, deadline - now) && take_event(&ev)) {
+        if (read_unlocked(&ev, deadline - now) && take_event(&ev)) {
             return 1;
         }
         if (interrupt_seen) {
@@ -727,7 +808,7 @@ uint16_t nysh_getkey(int64_t timeout_ms)
         const uint64_t t = timer_ticks();
 
         input_event_t ev;
-        if (!input_read(&ev, until > t ? until - t : 1)) {
+        if (!read_unlocked(&ev, until > t ? until - t : 1)) {
             continue;
         }
         if (ev.key == KEY_MOUSE) {
@@ -736,6 +817,11 @@ uint16_t nysh_getkey(int64_t timeout_ms)
                 return k;
             }
             continue;
+        }
+        if (ev.key == KEY_CLOSE) {
+            self()->closing = 1;
+            interrupt_seen  = 1;
+            return 0x03; /* as Ctrl+C: whatever is running stops, and the line ends */
         }
         if (!ev.pressed || ev.key == KEY_RESIZE || ev.key == KEY_WAKE) {
             continue; /* a resize is applied by the flush at the loop's top */
@@ -761,9 +847,9 @@ uint16_t nysh_getkey(int64_t timeout_ms)
 
 #define LOAD_HISTORY 10
 
-static uint64_t load_history[LOAD_HISTORY];
-static uint64_t status_last_ticks, status_last_idle;
-static uint64_t status_worst_ns;
+static NYSH_STATE uint64_t load_history[LOAD_HISTORY];
+static NYSH_STATE uint64_t status_last_ticks, status_last_idle;
+static NYSH_STATE uint64_t status_worst_ns;
 
 static void status_right(pl_t *r, char *right, size_t cap, int level, int ntasks, uint64_t load);
 
@@ -896,9 +982,9 @@ int nysh_subst_len(const char *p, int n)
 #define SUBST_DEPTH 2
 #define SUBST_SIZE  4096
 
-static char subst_buf[SUBST_DEPTH][SUBST_SIZE];
-static int  subst_depth;
-static int  expand_failed; /* set by tokenize(): the command must not run */
+static NYSH_STATE char subst_buf[SUBST_DEPTH][SUBST_SIZE];
+static NYSH_STATE int  subst_depth;
+static NYSH_STATE int  expand_failed; /* set by tokenize(): the command must not run */
 
 static int tokenize(const char *cmd, char **argv, char *scratch, size_t cap);
 
@@ -1151,11 +1237,11 @@ static int run_simple(const char *cmd, int depth)
 #define PIPE_SIZE   (64 * 1024)
 #define PIPE_STAGES 8
 
-nysh_input_t nysh_stdin;
+NYSH_STATE nysh_input_t nysh_stdin;
 
 /* Two buffers, used in turn: a stage reads one while writing the other. */
-static char pipe_buf[2][PIPE_SIZE];
-static int  pipe_running;
+static NYSH_STATE char pipe_buf[2][PIPE_SIZE];
+static NYSH_STATE int  pipe_running;
 
 /* The first word of a stage, for checking it before anything runs. */
 static void first_word(const char *s, char *out, size_t cap)
@@ -1641,7 +1727,7 @@ static void banner(void)
               " %d Hz " G_MIDDOT " %d priorities" C_RESET,
               ci->source, ci->tsc_hz / 1000000, TIMER_HZ, SCHED_PRIORITIES);
     ksnprintf(lines[2], sizeof(lines[2]), C_GREY "oh-my-nysh: theme " C_RESET C_CYAN "%s" C_RESET C_GREY
-              ", prompt " C_RESET C_CYAN "%s" C_RESET, t->name, prompt_themes[nysh.prompt_theme].name);
+              ", prompt " C_RESET C_CYAN "%s" C_RESET, t->name, prompt_themes[nysh_prompt_theme].name);
     const char *side[3] = { lines[0], lines[1], lines[2] };
 
     term_puts("\n");
@@ -1654,10 +1740,17 @@ static void banner(void)
 
 void shell_main(void *arg)
 {
-    (void)arg;
+    nysh_instance_t *me = arg != NULL ? arg : &primary_shell;
+    sched_tls[SCHED_TLS_SHELL] = me;
+    if (me->term != NULL) {
+        term_bind(me->term);
+    }
+    if (me->queue != NULL) {
+        input_bind_queue(me->queue);
+    }
+    nysh_lock();
 
     default_aliases();
-    nysh.prompt_theme = 0;
     status_last_ticks = timer_ticks();
     status_last_idle  = sched_idle_ticks();
 
@@ -1675,12 +1768,23 @@ void shell_main(void *arg)
     next_status_tick = timer_ticks() + timer_ms_to_ticks(STATUS_MS);
     next_blink_tick  = timer_ticks() + timer_ms_to_ticks(BLINK_MS);
 
-    serial_printf("[shell] ready %u ms after power-on (by the TSC)\n",
-                  timer_cycles_to_ns(rdtsc()) / 1000000);
+    if (me == &primary_shell) {
+        serial_printf("[shell] ready %u ms after power-on (by the TSC)\n",
+                      timer_cycles_to_ns(rdtsc()) / 1000000);
+    }
 
     char line[NYSH_LINE_MAX];
-    for (;;) {
+    while (!me->closing) {
+        /* The window's title: where this shell is. */
+        char where[VFS_PATH_MAX], title[VFS_PATH_MAX + 24];
+        nysh_display_path(nysh_cwd(), where, sizeof(where));
+        const int tl = ksnprintf(title, sizeof(title), "\x1b]0;root@nyrf: %s\x07", where);
+        term_write_local(title, (size_t)tl);
+
         const int n = editor_read(line, sizeof(line));
+        if (me->closing) {
+            break;
+        }
         if (n < 0) {
             nysh.last_status = 130; /* Ctrl+C, as a shell reports it */
             continue;
@@ -1692,4 +1796,37 @@ void shell_main(void *arg)
         history_add(line, status);
         history_save(line);
     }
+
+    /* The window is gone: nothing more is drawn, the region is no one's,
+     * and what was made for this shell is given back. */
+    term_set_damage(NULL, NULL);
+    if (loaded == me) {
+        loaded = NULL;
+    }
+    nysh_unlock();
+    if (me->on_exit != NULL) {
+        me->on_exit(me->exit_ctx);
+    }
+    kfree(me->image);
+    if (me != &primary_shell) {
+        kfree(me);
+    }
+    sched_exit();
+}
+
+int nysh_spawn(term_t *t, input_queue_t *q, void (*on_exit)(void *ctx), void *ctx)
+{
+    nysh_instance_t *i = kzalloc(sizeof(*i));
+    if (i == NULL) {
+        return -1;
+    }
+    i->term     = t;
+    i->queue    = q;
+    i->on_exit  = on_exit;
+    i->exit_ctx = ctx;
+    const int id = sched_create("shell", shell_main, i, SCHED_PRIO_SHELL);
+    if (id < 0) {
+        kfree(i);
+    }
+    return id;
 }

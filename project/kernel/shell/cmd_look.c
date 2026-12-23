@@ -133,12 +133,12 @@ static int cmd_prompt(int argc, char **argv)
 {
     if (argc == 1) {
         /* Every theme, drawn for real: build each one and print it. */
-        const int saved = nysh.prompt_theme;
+        const int saved = nysh_prompt_theme;
         term_puts("\n");
         prompt_width = term_cols() - 6;
         for (int i = 0; i < prompt_theme_count; i++) {
             prompt_t p;
-            nysh.prompt_theme = i;
+            nysh_prompt_theme = i;
             prompt_build(&p);
             term_printf("  %s " C_RESET C_BOLD "%-10s" C_RESET C_GREY "%s" C_RESET "\n",
                         i == saved ? C_BOLD C_GREEN G_TRIANGLE : " ", prompt_themes[i].name, prompt_themes[i].help);
@@ -147,7 +147,7 @@ static int cmd_prompt(int argc, char **argv)
             }
             term_printf("      %s" C_GREY "command" C_RESET "\n\n", p.left);
         }
-        nysh.prompt_theme = saved;
+        nysh_prompt_theme = saved;
         prompt_width      = 0;
         term_puts("  " C_GREY "prompt <name> switches" C_RESET "\n\n");
         return 0;
@@ -157,7 +157,7 @@ static int cmd_prompt(int argc, char **argv)
         term_printf(C_RED "prompt: no theme called %s" C_RESET "\n", argv[1]);
         return 1;
     }
-    nysh.prompt_theme = t;
+    nysh_prompt_theme = t;
     return 0;
 }
 

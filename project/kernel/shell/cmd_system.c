@@ -200,7 +200,7 @@ static int cmd_fetch(int argc, char **argv)
               SCHED_PRIORITIES, TIMER_HZ);
     ksnprintf(l[n++], sizeof(l[0]), C_BOLD C_CYAN "Uptime  " C_RESET "%lu min %lu s", secs / 60, secs % 60);
     ksnprintf(l[n++], sizeof(l[0]), C_BOLD C_CYAN "Shell   " C_RESET "nysh " NYSH_VERSION " + oh-my-nysh (%s)",
-              prompt_themes[nysh.prompt_theme].name);
+              prompt_themes[nysh_prompt_theme].name);
     ksnprintf(l[n++], sizeof(l[0]), C_BOLD C_CYAN "Terminal" C_RESET " %s, Spleen %s, %d" G_TIMES "%d", t->name,
               term_font_name(), term_cols(), term_rows());
     ksnprintf(l[n++], sizeof(l[0]), C_BOLD C_CYAN "Display " C_RESET "%d" G_TIMES "%d framebuffer", sw, sh);

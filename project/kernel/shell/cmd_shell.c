@@ -418,14 +418,6 @@ static int cmd_false(int argc, char **argv)
     return 1;
 }
 
-static int cmd_exit(int argc, char **argv)
-{
-    (void)argc;
-    (void)argv;
-    term_puts(C_GREY "There is nowhere to exit to: this shell is the whole of userspace. "
-              "Try " C_RESET C_BOLD "reboot" C_RESET C_GREY "." C_RESET "\n");
-    return 1;
-}
 
 const command_t cmds_shell[] = {
     { "help",    "[command]",      "this list, or one command in detail", "shell", cmd_help, complete_commands, 0 },
@@ -442,6 +434,5 @@ const command_t cmds_shell[] = {
     { "reset",   "",               "reset the terminal",                  "shell", cmd_reset, NULL, 0 },
     { "true",    "",               "succeed",                             "shell", cmd_true, NULL, 0 },
     { "false",   "",               "fail",                                "shell", cmd_false, NULL, 0 },
-    { "exit",    "",               "explain why there is no exit",        "shell", cmd_exit, NULL, 0 },
 };
 const int cmds_shell_count = (int)(sizeof(cmds_shell) / sizeof(cmds_shell[0]));

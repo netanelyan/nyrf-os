@@ -42,6 +42,31 @@
 /* Takes over the framebuffer and lays out the grid for the default font. */
 void term_init(const boot_info_t *bi);
 
+/* -- several terminals -----------------------------------------------------
+ *
+ * Every function here acts on the calling task's terminal: the one in its
+ * task-local slot (sched.h), which a task inherits from whoever created it.
+ * term_init() makes the first, the primary; the desktop makes one for each
+ * further terminal window, and the shell started for it binds to it. The
+ * _of functions are for the desktop, about a terminal not its own. */
+typedef struct term term_t;
+
+term_t *term_primary(void);
+term_t *term_current(void);
+/* A new terminal with the primary's look, drawing nowhere yet. */
+term_t *term_create(void);
+void    term_destroy(term_t *t);
+/* From now on this task writes to t. */
+void    term_bind(term_t *t);
+
+void           term_set_target_of(term_t *t, uint32_t *px, int w, int h, int stride);
+void           term_request_target_of(term_t *t, uint32_t *px, int w, int h, int stride);
+void           term_request_theme_of(term_t *t, const char *name);
+void           term_request_font_of(term_t *t, const char *name);
+void           term_set_damage_of(term_t *t, void (*damage)(void *ctx, int x, int y, int w, int h), void *ctx);
+const theme_t *term_theme_of(const term_t *t);
+const char    *term_title_of(const term_t *t);
+
 /* -- where it draws -------------------------------------------------------
  *
  * The framebuffer, at first; under the desktop, a window's content: a w x h
@@ -57,7 +82,7 @@ void term_init(const boot_info_t *bi);
  * px NULL is the framebuffer again. */
 void term_set_target(uint32_t *px, int w, int h, int stride);
 void term_request_target(uint32_t *px, int w, int h, int stride);
-void term_set_damage(void (*damage)(int x, int y, int w, int h));
+void term_set_damage(void (*damage)(void *ctx, int x, int y, int w, int h), void *ctx);
 /* A theme or font for the terminal, from another task: made at the shell's
  * next flush, as term_request_target() is. */
 void term_request_theme(const char *name);

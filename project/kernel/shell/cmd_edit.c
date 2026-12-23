@@ -24,20 +24,20 @@ typedef struct {
     int   len, cap;
 } line_t;
 
-static line_t *lines;
-static int     nlines;
-static int     cy, cx;       /* the cursor: line, byte in it */
-static int     want_col;     /* the column up/down try to keep */
-static int     top, left;    /* the first line and column on screen */
-static int     modified;
-static char    path[VFS_PATH_MAX];
-static char    shown_name[VFS_PATH_MAX];
-static char    message[128];
-static int     message_bad;
-static char    clip[4096];   /* cut lines, \n-joined */
-static int     clip_len;
-static char    query[64];
-static int     lang;         /* LANG_* */
+static NYSH_STATE line_t *lines;
+static NYSH_STATE int     nlines;
+static NYSH_STATE int     cy, cx;       /* the cursor: line, byte in it */
+static NYSH_STATE int     want_col;     /* the column up/down try to keep */
+static NYSH_STATE int     top, left;    /* the first line and column on screen */
+static NYSH_STATE int     modified;
+static NYSH_STATE char    path[VFS_PATH_MAX];
+static NYSH_STATE char    shown_name[VFS_PATH_MAX];
+static NYSH_STATE char    message[128];
+static NYSH_STATE int     message_bad;
+static NYSH_STATE char    clip[4096];   /* cut lines, \n-joined */
+static NYSH_STATE int     clip_len;
+static NYSH_STATE char    query[64];
+static NYSH_STATE int     lang;         /* LANG_* */
 
 #define LANG_TEXT  0
 #define LANG_C     1

@@ -22,6 +22,7 @@
 
 #include <bootinfo.h>
 #include <kernel/gfx.h>
+#include <kernel/input.h>
 #include <kernel/ttf.h>
 #include <stdint.h>
 
@@ -54,6 +55,7 @@ typedef struct {
 #define APP_SEAMLESS 0x01 /* no line under the title: the title bar is the content's colour */
 #define APP_FIXED    0x02 /* not resizable */
 #define APP_KEEP     0x04 /* closing hides the window instead of ending it */
+#define APP_MULTI    0x08 /* more than one window: gui_open_new() */
 
 typedef struct app {
     const char *name;
@@ -68,6 +70,8 @@ typedef struct app {
     int  tick_ms;
     void (*close)(window_t *w);
     void (*resized)(window_t *w);
+    /* Keys as they come, pressed and released, instead of GUI_KEY. */
+    void (*key_raw)(window_t *w, const input_event_t *ev);
 } app_t;
 
 #define WIN_VISIBLE   0x01
@@ -85,6 +89,7 @@ struct window {
     int          dirty;   /* the content wants drawing again */
     uint64_t     next_tick;
     uint32_t     title_bg;
+    int          keep;    /* closing hides it (APP_KEEP, or as the app's open says) */
     window_t    *next;    /* z order, bottom to top */
 
     /* Animation: a snapshot of the frame, moved and faded between two
@@ -129,6 +134,7 @@ int  gui_active(void);
 void gui_set_active(int on);
 
 window_t *gui_open(const app_t *app); /* or bring back the one already open */
+window_t *gui_open_new(const app_t *app); /* another window, for an APP_MULTI app */
 void      gui_close(window_t *w);
 void      gui_redraw(window_t *w);    /* the content wants drawing */
 void      gui_set_title(window_t *w, const char *title);
@@ -142,7 +148,9 @@ void      gui_notify(const char *title, const char *body);
 #define GUI_REQ_OPEN      1
 #define GUI_REQ_WALLPAPER 2
 #define GUI_REQ_NOTIFY    3
+#define GUI_REQ_CLOSE_TERMINAL 4 /* the window of the terminal ptr: its shell said exit */
 int gui_request(int kind, int arg, const char *a, const char *b);
+int gui_request_ptr(int kind, void *ptr);
 
 /* For apps that take keys: is this window the focused one? */
 int gui_focused(const window_t *w);

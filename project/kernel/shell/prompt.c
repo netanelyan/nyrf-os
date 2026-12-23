@@ -225,7 +225,7 @@ void prompt_build(prompt_t *p)
     p->right[0]     = '\0';
     p->transient[0] = '\0';
 
-    switch (nysh.prompt_theme) {
+    switch (nysh_prompt_theme) {
     case 1:  theme_segments(p, &in, PL_ROUND); break;
     case 2:  theme_lean(p, &in); break;
     case 3:  theme_arrow(p, &in); break;

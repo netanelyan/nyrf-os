@@ -56,6 +56,7 @@
  * its window changed size (KEY_RESIZE). */
 #define KEY_WAKE   0x1FD
 #define KEY_RESIZE 0x1FE
+#define KEY_CLOSE  0x1FC /* the desktop to a shell: your window is gone, end */
 
 #define INPUT_SOURCE_KEYBOARD 0
 #define INPUT_SOURCE_SERIAL   1
@@ -111,7 +112,17 @@ void input_push_mouse(int x, int y, uint8_t buttons, int wheel, uint64_t tsc);
 void input_set_routed(int on);
 int  input_routed(void);
 int  input_gui_read(input_event_t *ev, uint64_t timeout_ticks);
-void input_forward(const input_event_t *ev);    /* to the shell's queue, from a task */
+void input_forward(const input_event_t *ev);    /* to the primary shell's queue, from a task */
+
+/* Each shell reads its own queue: input_read() takes from the calling
+ * task's (task-local, sched.h), the primary shell's by default. The serial
+ * line always feeds the primary's. */
+typedef struct input_queue input_queue_t;
+input_queue_t *input_queue_new(void);
+void           input_queue_free(input_queue_t *q);
+input_queue_t *input_primary_queue(void);
+void           input_bind_queue(input_queue_t *q);
+void           input_forward_to(input_queue_t *q, const input_event_t *ev);
 void input_gui_wake(void);                       /* KEY_WAKE to the desktop, from a task */
 
 /* The modifiers held now (MOD_*), kept by the keyboard driver. */

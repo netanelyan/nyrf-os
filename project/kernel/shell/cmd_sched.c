@@ -552,8 +552,8 @@ static int cmd_sleep(int argc, char **argv)
 
 #define TOP_HISTORY 160
 
-static uint64_t top_load[TOP_HISTORY];
-static uint64_t top_jitter[TOP_HISTORY];
+static NYSH_STATE uint64_t top_load[TOP_HISTORY];
+static NYSH_STATE uint64_t top_jitter[TOP_HISTORY];
 
 static void push(uint64_t *ring, uint64_t v)
 {

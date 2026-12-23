@@ -145,7 +145,7 @@ static int cmd_pwd(int argc, char **argv)
     return 0;
 }
 
-static char previous_dir[VFS_PATH_MAX] = NYSH_HOME;
+static NYSH_STATE char previous_dir[VFS_PATH_MAX];
 
 static int cmd_cd(int argc, char **argv)
 {
@@ -153,7 +153,7 @@ static int cmd_cd(int argc, char **argv)
     ksnprintf(here, sizeof(here), "%s", nysh_cwd());
     const char *to = argc > 1 ? argv[1] : NYSH_HOME;
     if (strcmp(to, "-") == 0) {
-        to = previous_dir; /* cd -: back to where we were */
+        to = previous_dir[0] != '\0' ? previous_dir : NYSH_HOME; /* cd -: back to where we were */
     }
     const int r = nysh_chdir(to);
     if (r != VFS_OK) {

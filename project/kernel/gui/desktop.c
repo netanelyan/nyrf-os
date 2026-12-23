@@ -797,7 +797,7 @@ static void desktop_pick(void *ctx, int id)
 {
     (void)ctx;
     switch (id) {
-    case 1: gui_open(&app_terminal); break;
+    case 1: gui_open_new(&app_terminal); break;
     case 2: gui_open(&app_files); break;
     case 3: gui_set_wallpaper((gui_wallpaper_current() + 1) % gui_wallpaper_count()); break;
     case 4: gui_open(&app_settings); break;
@@ -831,7 +831,7 @@ static void power_menu(void)
 void desktop_context_menu(int x, int y)
 {
     static const menu_item_t items[] = {
-        { "Open Terminal", 1, 0 },   { "Open Files", 2, 0 },     { NULL, 0, MENU_SEPARATOR },
+        { "New Terminal", 1, 0 },   { "Open Files", 2, 0 },     { NULL, 0, MENU_SEPARATOR },
         { "Next Wallpaper", 3, 0 },  { "Settings", 4, 0 },        { NULL, 0, MENU_SEPARATOR },
         { "About nyrf", 5, 0 },
     };

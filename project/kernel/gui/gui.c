@@ -313,8 +313,9 @@ static void compose_all(void)
 #define REQ_MAX 8
 
 typedef struct {
-    int  kind, arg;
-    char text[2][96];
+    int   kind, arg;
+    char  text[2][96];
+    void *ptr;
 } request_t;
 
 static request_t requests[REQ_MAX];
@@ -332,6 +333,22 @@ int gui_request(int kind, int arg, const char *a, const char *b)
     r->arg       = arg;
     ksnprintf(r->text[0], sizeof(r->text[0]), "%s", a != NULL ? a : "");
     ksnprintf(r->text[1], sizeof(r->text[1]), "%s", b != NULL ? b : "");
+    r->ptr = NULL;
+    sched_preempt_enable();
+    input_gui_wake();
+    return 1;
+}
+
+int gui_request_ptr(int kind, void *ptr)
+{
+    sched_preempt_disable();
+    if (nrequests >= REQ_MAX) {
+        sched_preempt_enable();
+        return 0;
+    }
+    request_t *r = &requests[nrequests++];
+    r->kind      = kind;
+    r->ptr       = ptr;
     sched_preempt_enable();
     input_gui_wake();
     return 1;
@@ -367,6 +384,9 @@ static void run_requests(void)
             break;
         case GUI_REQ_NOTIFY:
             gui_notify(r->text[0], r->text[1]);
+            break;
+        case GUI_REQ_CLOSE_TERMINAL:
+            terminal_close_of(r->ptr);
             break;
         default:
             break;
@@ -482,7 +502,7 @@ void gui_set_active(int on)
         gui_damage(rect_make(0, 0, scr_w, scr_h));
         input_gui_wake();
     } else {
-        term_set_damage(NULL);
+        term_set_damage(NULL, NULL);
         term_set_target(NULL, 0, 0, 0);
     }
 }
@@ -491,7 +511,7 @@ void gui_set_active(int on)
  * terminal's owner (kernel_main, or the shell's task), so switch now. */
 static void terminal_into_window(int sync)
 {
-    window_t *w = wm_find(&app_terminal);
+    window_t *w = terminal_primary_window();
     if (w == NULL) {
         return;
     }

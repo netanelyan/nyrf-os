@@ -63,8 +63,8 @@ static int cmd_banner(int argc, char **argv)
 #define LIFE_W 320
 #define LIFE_H 192
 
-static uint8_t world[LIFE_H][LIFE_W];
-static uint8_t next_world[LIFE_H][LIFE_W];
+static NYSH_STATE uint8_t world[LIFE_H][LIFE_W];
+static NYSH_STATE uint8_t next_world[LIFE_H][LIFE_W];
 
 static uint64_t rng_state;
 

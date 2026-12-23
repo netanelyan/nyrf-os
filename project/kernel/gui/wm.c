@@ -75,14 +75,14 @@ static window_t *top_visible(const window_t *except)
     return top;
 }
 
+/* The app's window nearest the top. */
 window_t *wm_find(const app_t *app)
 {
+    window_t *found = NULL;
     for (window_t *w = win_bottom; w != NULL; w = w->next) {
-        if (w->app == app) {
-            return w;
-        }
+        found = w->app == app ? w : found;
     }
-    return NULL;
+    return found;
 }
 
 int gui_focused(const window_t *w)
@@ -426,7 +426,7 @@ static void anim_done(window_t *w)
     gui_damage(rect_union(wm_bounds(w), rect_inset(w->anim_from, -REACH)));
     switch (kind) {
     case ANIM_CLOSE:
-        if (w->app->flags & APP_KEEP) {
+        if (w->keep) {
             w->state &= ~WIN_VISIBLE;
         } else {
             destroy(w);
@@ -458,7 +458,12 @@ window_t *gui_open(const app_t *app)
         wm_focus(w);
         return w;
     }
-    w = kzalloc(sizeof(*w));
+    return gui_open_new(app);
+}
+
+window_t *gui_open_new(const app_t *app)
+{
+    window_t *w = kzalloc(sizeof(*w));
     if (w == NULL) {
         return NULL;
     }
@@ -490,6 +495,7 @@ window_t *gui_open(const app_t *app)
     w->content->h = fh - TITLE_H;
     w->state    = WIN_VISIBLE;
     w->dirty    = 1;
+    w->keep     = (app->flags & APP_KEEP) != 0;
     w->next_tick = gui_now_ms();
     canvas_t c   = canvas_of(w->content);
     gfx_fill(&c, 0, 0, w->content->w, w->content->h, GFX_RGB(UI_WINDOW));
@@ -948,7 +954,7 @@ void wm_key(const input_event_t *ev)
         if (mods & MOD_SUPER) {
             /* Super and a letter: the system's own shortcuts. */
             if (ev->key == '\n') {
-                gui_open(&app_terminal);
+                gui_open_new(&app_terminal);
                 return;
             }
             if (ev->key == 'e' || ev->key == 'E') {
@@ -988,8 +994,8 @@ void wm_key(const input_event_t *ev)
     if (w == NULL || ev->key == KEY_SUPER) {
         return;
     }
-    if (w->app == &app_terminal) {
-        input_forward(ev); /* the shell reads its own keys, pressed and released */
+    if (w->app->key_raw != NULL) {
+        w->app->key_raw(w, ev);
         return;
     }
     if (ev->pressed && w->app->event != NULL) {

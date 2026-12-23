@@ -108,6 +108,13 @@ SECTIONS
      * keeps stray globals inside .bss rather than trailing off the end. */
     .bss ALIGN(4K) : AT(ADDR(.bss) - KERNEL_VMA_OFFSET) {
         __bss_start = .;
+        /* The shell's state, together: handed from one shell to another by
+         * swapping this range (kernel/shell/shell.c). */
+        . = ALIGN(16);
+        __nysh_state_start = .;
+        *(.bss.nyshstate)
+        . = ALIGN(16);
+        __nysh_state_end = .;
         *(COMMON)
         *(.bss .bss.*)
         __bss_end = .;

@@ -19,6 +19,8 @@
 #define NYRF_NYSH_H
 
 #include <stddef.h>
+#include <kernel/input.h>
+#include <kernel/terminal.h>
 #include <stdint.h>
 
 #define NYSH_VERSION "1.0"
@@ -232,10 +234,35 @@ typedef struct {
     int      last_status;
     uint64_t last_duration_ns;
     uint64_t commands_run;
-    int      prompt_theme;
 } nysh_state_t;
 
 extern nysh_state_t nysh;
+
+/* The prompt's look: one for every shell, so Settings can set it. */
+extern int nysh_prompt_theme;
+
+/* -- several shells -------------------------------------------------------------
+ *
+ * A terminal window each, a task each. The shell's code was written for one
+ * and keeps its state in globals; rather than thread an instance through all
+ * of it, every global that a shell keeps across a wait - its line, history,
+ * directory, aliases, a full-screen command's buffers - is marked NYSH_STATE,
+ * which gathers them into one region of .bss (kernel/link.ld). One lock
+ * lets one shell run at a time; a shell lets it go only while it waits for a
+ * key or sleeps, and the region is handed over with it: saved into the shell
+ * going, loaded from the one coming. A command's scratch buffers, used
+ * between two waits, need nothing. */
+#define NYSH_STATE __attribute__((section(".bss.nyshstate")))
+
+typedef struct nysh_instance nysh_instance_t;
+
+void nysh_lock(void);
+void nysh_unlock(void);
+
+/* A new shell on terminal t, reading keys from q; its task id, or -1.
+ * When its window closes (KEY_CLOSE) it ends, and calls on_exit(ctx) on its
+ * way out - after the last thing it draws - to free what was made for it. */
+int nysh_spawn(term_t *t, input_queue_t *q, void (*on_exit)(void *ctx), void *ctx);
 
 /* Runs a line as if typed: expansion, sequencing, commands. Returns the last
  * command's status. */
