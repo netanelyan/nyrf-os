@@ -177,8 +177,21 @@ static void draw_system(canvas_t *c)
         text_draw(c, face_regular, 12, r.x + 16, r.y + 40, GFX_RGB(UI_TEXT3), sub[i]);
         ui_toggle(c, r.x + r.w - 54, r.y + 15, i == 0 ? ui_magnify : ui_animate);
     }
-    text_draw(c, face_regular, 12, SIDEBAR_W + 32, toggle_rect(2).y + 20, GFX_RGB(UI_TEXT3),
-              "Super+arrows snap and maximize windows; Alt+Tab switches; Alt+F4 closes.");
+    ui_section(c, SIDEBAR_W + 32, toggle_rect(2).y + 14, "SHORTCUTS");
+    static const char *const keys[][2] = {
+        { "Super, or Ctrl+Space", "search for apps and files" },
+        { "Super+Enter", "the terminal" },
+        { "Super+E", "Files" },
+        { "Super+arrows", "snap to a half, maximize, minimize" },
+        { "Super+D", "show the desktop" },
+        { "Super+Q, Alt+F4", "close the window" },
+        { "Alt+Tab", "the next window" },
+    };
+    for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        const int y = toggle_rect(2).y + 40 + (int)i * 22;
+        text_draw(c, face_bold, 12, SIDEBAR_W + 32, y, GFX_RGB(UI_TEXT), keys[i][0]);
+        text_draw(c, face_regular, 12, SIDEBAR_W + 200, y, GFX_RGB(UI_TEXT2), keys[i][1]);
+    }
 }
 
 static void s_draw(window_t *w, canvas_t *c)
