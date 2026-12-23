@@ -8,6 +8,7 @@
 #include <kernel/nysh.h>
 #include <kernel/fmt.h>
 #include <kernel/gui.h>
+#include <kernel/sound.h>
 #include <kernel/string.h>
 #include <kernel/terminal.h>
 #include <kernel/vfs.h>
@@ -179,7 +180,46 @@ static int cmd_screenshot(int argc, char **argv)
     return 0;
 }
 
+static int cmd_beep(int argc, char **argv)
+{
+    int hz = 880, ms = 200;
+    if (argc > 1) {
+        hz = 0;
+        for (const char *c = argv[1]; *c >= '0' && *c <= '9'; c++) {
+            hz = hz * 10 + (*c - '0');
+        }
+    }
+    if (argc > 2) {
+        ms = 0;
+        for (const char *c = argv[2]; *c >= '0' && *c <= '9'; c++) {
+            ms = ms * 10 + (*c - '0');
+        }
+    }
+    if (!sound_available()) {
+        term_puts(C_GREY "no sound card" C_RESET C_GREY " (QEMU: -device ich9-intel-hda -device hda-output)" C_RESET "\n");
+        return 1;
+    }
+    sound_tone(hz, ms);
+    return 0;
+}
+
+static int cmd_volume(int argc, char **argv)
+{
+    if (argc > 1) {
+        int v = 0;
+        for (const char *c = argv[1]; *c >= '0' && *c <= '9'; c++) {
+            v = v * 10 + (*c - '0');
+        }
+        sound_set_volume(v);
+        sound_play(SFX_CLICK);
+    }
+    term_printf("volume %d%%  " C_GREY "%s" C_RESET "\n", sound_volume(), sound_describe());
+    return 0;
+}
+
 const command_t cmds_gui[] = {
+    { "beep",      "[hz] [ms]",       "a tone, on the sound card",              "desktop", cmd_beep, NULL, 0 },
+    { "volume",    "[percent]",       "how loud sounds are",                    "desktop", cmd_volume, NULL, 0 },
     { "screenshot", "[file.png]",    "the screen, as a PNG in ~/Pictures",     "desktop", cmd_screenshot, NULL, 0 },
     { "exit",      "",               "close this terminal window",             "desktop", cmd_exit, NULL, 0 },
     { "desktop",   "[on|off]",       "the desktop, or the terminal alone",     "desktop", cmd_desktop, NULL, 0 },

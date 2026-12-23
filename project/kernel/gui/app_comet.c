@@ -16,6 +16,7 @@
 #include "widgets.h"
 
 #include <kernel/fmt.h>
+#include <kernel/sound.h>
 #include <kernel/heap.h>
 #include <kernel/nysh.h>
 #include <kernel/sched.h>
@@ -232,6 +233,7 @@ static void update(int left, int right)
             G.start = 0;
             reset();
             G.state = S_PLAY;
+            sound_play(SFX_START);
         }
         return;
     }
@@ -296,6 +298,7 @@ static void update(int left, int right)
             burst(G.px, py, 60, 0x7cc8ff, 800);
             G.shake = G.frame + 18;
             G.state = S_OVER;
+            sound_play(SFX_CRASH);
             if (G.score > G.best) {
                 G.best = G.score;
                 save_best();
@@ -317,6 +320,7 @@ static void update(int left, int right)
         if (dx * dx + dy * dy < (int64_t)(22 * 16) * (22 * 16)) {
             b->size = 0;
             G.score += 50;
+            sound_play(SFX_COLLECT);
             burst(b->x, b->y, 26, 0xffd36b, 700);
         }
     }

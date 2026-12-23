@@ -21,6 +21,7 @@
 #include <kernel/string.h>
 #include <kernel/timer.h>
 #include <kernel/vfs.h>
+#include <kernel/sound.h>
 
 /* -- wallpapers ------------------------------------------------------------------------- */
 
@@ -693,6 +694,7 @@ static struct {
 
 void gui_notify(const char *title, const char *body)
 {
+    sound_play(SFX_CHIME);
     ksnprintf(toast.title, sizeof(toast.title), "%s", title);
     ksnprintf(toast.body, sizeof(toast.body), "%s", body);
     toast.t0 = gui_now_ms();

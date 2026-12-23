@@ -16,6 +16,7 @@
 #include <kernel/vmm.h>
 #include <kernel/png.h>
 #include <kernel/rtc.h>
+#include <kernel/sound.h>
 
 surface_t *gui_screen;
 int        scr_w, scr_h;
@@ -370,6 +371,7 @@ void gui_screenshot(const char *path)
     } else {
         gui_screenshot_name(j->path, sizeof(j->path));
     }
+    sound_play(SFX_SHUTTER);
     /* Low: encoding takes a while, and everything else should go on meanwhile. */
     if (sched_create("screenshot", shot_main, j, SCHED_PRIO_LOW) < 0) {
         surface_free(j->s);

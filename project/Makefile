@@ -289,7 +289,11 @@ HOME_DISK ?= home.img
 # NAT to the host's, and DHCP and DNS on 10.0.2.x (kernel/net/). make check
 # keeps -net none, so the network is never part of what it measures.
 RUN_NET   ?= -nic user,model=e1000
-RUN_FLAGS  = $(filter-out -net none,$(QEMU_FLAGS)) $(RUN_NET)
+# And a sound card: HD Audio, out through the host's own sound (DirectSound
+# on Windows, PulseAudio elsewhere); RUN_AUDIO= for none.
+AUDIO_DRV ?= $(if $(filter Windows_NT,$(OS)),dsound,pa)
+RUN_AUDIO ?= -audiodev $(AUDIO_DRV),id=snd0 -device ich9-intel-hda -device hda-output,audiodev=snd0
+RUN_FLAGS  = $(filter-out -net none,$(QEMU_FLAGS)) $(RUN_NET) $(RUN_AUDIO)
 HOME_DRIVE = -drive file=$(HOME_DISK),format=raw,if=none,id=home -device ide-hd,drive=home,bus=ide.1
 
 $(HOME_DISK):
