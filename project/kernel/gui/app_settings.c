@@ -216,7 +216,8 @@ static void s_draw(window_t *w, canvas_t *c)
 
 #define SETTINGS_FILE NYSH_HOME "/.config/desktop"
 
-int ui_wallpaper_start;
+int  ui_wallpaper_start;
+char ui_wallpaper_file[VFS_PATH_MAX]; /* a picture, if the wallpaper is one */
 
 static uint32_t hex(const char *s)
 {
@@ -246,7 +247,9 @@ void settings_load(void)
         if (eq != NULL) {
             *eq               = '\0';
             const char *k = line, *v = eq + 1;
-            if (strcmp(k, "wallpaper") == 0) {
+            if (strcmp(k, "wallpaper") == 0 && strncmp(v, "file:", 5) == 0) {
+                ksnprintf(ui_wallpaper_file, VFS_PATH_MAX, "%s", v + 5);
+            } else if (strcmp(k, "wallpaper") == 0) {
                 for (int i = 0; i < gui_wallpaper_count(); i++) {
                     ui_wallpaper_start = strcmp(v, gui_wallpaper_name(i)) == 0 ? i : ui_wallpaper_start;
                 }
@@ -275,11 +278,17 @@ void settings_load(void)
  * the shell's to carry out, so its own state may not show it yet. */
 static const char *want_theme, *want_font;
 
-static void settings_save(void)
+void settings_save(void)
 {
-    char text[256];
+    char        text[512], wallpaper[VFS_PATH_MAX + 8];
+    const char *picture = gui_wallpaper_picture();
+    if (picture != NULL) {
+        ksnprintf(wallpaper, sizeof(wallpaper), "file:%s", picture);
+    } else {
+        ksnprintf(wallpaper, sizeof(wallpaper), "%s", gui_wallpaper_name(gui_wallpaper_current()));
+    }
     ksnprintf(text, sizeof(text), "wallpaper=%s\naccent=%06x\nmagnify=%d\nanimate=%d\ntheme=%s\nfont=%s\nprompt=%s\n",
-              gui_wallpaper_name(gui_wallpaper_current()), (unsigned)ui_accent, ui_magnify, ui_animate,
+              wallpaper, (unsigned)ui_accent, ui_magnify, ui_animate,
               want_theme != NULL ? want_theme : term_theme()->name, want_font != NULL ? want_font : term_font_name(),
               prompt_themes[nysh_prompt_theme].name);
     vfs_mkdir_p(NYSH_HOME "/.config", NULL);

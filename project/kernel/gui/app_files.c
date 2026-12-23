@@ -56,6 +56,7 @@ static const struct {
     const char *label, *path;
 } places[] = {
     { "Home", NYSH_HOME },
+    { "Pictures", NYSH_HOME "/Pictures" },
     { "Notes", NYSH_HOME "/notes" },
     { "Projects", NYSH_HOME "/projects" },
     { "System", "/etc" },
@@ -157,7 +158,9 @@ static int is_code(const char *name)
 
 static int icon_of(const vfs_dirent_t *e)
 {
-    return e->type == VFS_DIR ? ICON_FOLDER : is_code(e->name) ? ICON_CODE : ICON_TEXT;
+    return e->type == VFS_DIR ? ICON_FOLDER : viewer_handles(e->name) ? ICON_PICTURE
+                                  : is_code(e->name)                   ? ICON_CODE
+                                                                       : ICON_TEXT;
 }
 
 static void human(char *out, size_t cap, uint64_t n)
@@ -421,6 +424,8 @@ static void open_item(window_t *w, int i)
     ksnprintf(path, sizeof(path), "%s%s%s", f->path, strcmp(f->path, "/") == 0 ? "" : "/", f->items[i].name);
     if (f->items[i].type == VFS_DIR) {
         go(w, path, 1);
+    } else if (viewer_handles(f->items[i].name)) {
+        viewer_open_path(path);
     } else {
         editor_open_path(path);
     }

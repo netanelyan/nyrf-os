@@ -18,5 +18,6 @@ size_t strlen(const char *s);
 int    strcmp(const char *a, const char *b);
 int    strncmp(const char *a, const char *b, size_t count);
 char  *strchr(const char *s, int c);
+char  *strrchr(const char *s, int c);
 
 #endif /* NYRF_KSTRING_H */

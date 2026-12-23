@@ -200,6 +200,39 @@ static void render(canvas_t *c, int id, int x, int y, int size)
         gfx_circle(c, U(26) + FX(x), U(14) + FX(y), U(1) + 64, gfx_rgba(0xFFFFFF, 120));
         break;
     }
+    case ICON_VIEWER: {
+        base(c, x, y, size, 0x55d3ff, 0x5b4cf0);
+        /* A print: a white border round a sky, a sun, two hills. */
+        path_rrect(&p, U(11) + FX(x), U(14) + FX(y), U(42), U(36), U(5));
+        path_fill(c, &p, gfx_rgba(0xFFFFFF, 250));
+        path_init(&p, segs, 4096);
+        path_rrect(&p, U(15) + FX(x), U(18) + FX(y), U(34), U(28), U(3));
+        path_fill_gradient(c, &p, GFX_RGB(0x8fd8ff), GFX_RGB(0xd9f1ff));
+        gfx_circle(c, U(40) + FX(x), U(26) + FX(y), U(4), GFX_RGB(0xffc94a));
+        path_init(&p, segs, 4096);
+        static const int16_t far[] = { 15, 46, 15, 38, 25, 29, 35, 40, 41, 35, 49, 42, 49, 46 };
+        poly(&p, far, 7, size, x, y);
+        path_fill(c, &p, GFX_RGB(0x4aa36b));
+        path_init(&p, segs, 4096);
+        static const int16_t near[] = { 15, 46, 15, 43, 29, 36, 40, 44, 49, 40, 49, 46 };
+        poly(&p, near, 6, size, x, y);
+        path_fill(c, &p, GFX_RGB(0x2f7d4f));
+        break;
+    }
+    case ICON_PICTURE: {
+        /* A picture in a list: the print alone. */
+        path_rrect(&p, U(7) + FX(x), U(12) + FX(y), U(50), U(40), U(5));
+        path_fill(c, &p, GFX_RGB(0xf4f6fa));
+        path_init(&p, segs, 4096);
+        path_rrect(&p, U(11) + FX(x), U(16) + FX(y), U(42), U(32), U(3));
+        path_fill_gradient(c, &p, GFX_RGB(0x6fc6ff), GFX_RGB(0xc8ebff));
+        gfx_circle(c, U(43) + FX(x), U(25) + FX(y), U(4), GFX_RGB(0xffc94a));
+        path_init(&p, segs, 4096);
+        static const int16_t hills[] = { 11, 48, 11, 42, 24, 31, 36, 43, 43, 37, 53, 45, 53, 48 };
+        poly(&p, hills, 7, size, x, y);
+        path_fill(c, &p, GFX_RGB(0x3c9a62));
+        break;
+    }
     case ICON_FOLDER:
         path_rrect(&p, U(5) + FX(x), U(10) + FX(y), U(24), U(12), U(4));
         path_rrect(&p, U(5) + FX(x), U(14) + FX(y), U(54), U(40), U(5));

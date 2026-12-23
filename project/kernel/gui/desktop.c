@@ -20,6 +20,7 @@
 #include <kernel/serial.h>
 #include <kernel/string.h>
 #include <kernel/timer.h>
+#include <kernel/vfs.h>
 
 /* -- wallpapers ------------------------------------------------------------------------- */
 
@@ -314,6 +315,63 @@ const char *gui_wallpaper_name(int i)
 int gui_wallpaper_current(void)
 {
     return wall_index;
+}
+
+/* -- a picture as the wallpaper ---------------------------------------------------------- */
+
+static char wall_picture[VFS_PATH_MAX];
+
+/* The picture, scaled to cover out and centred - from the smallest level
+ * still at least as large as what is drawn - and its blurred eighth. */
+static void picture_into(surface_t *const *mips, int n, surface_t *out, surface_t *glass)
+{
+    const surface_t *full = mips[0];
+    const int        W = out->w, H = out->h;
+    const int64_t    sx = (int64_t)W * 65536 / full->w, sy = (int64_t)H * 65536 / full->h;
+    const int64_t    s  = sx > sy ? sx : sy;
+    int              fw = (int)((int64_t)W * 65536 / s), fh = (int)((int64_t)H * 65536 / s);
+    fw                  = fw < 1 ? 1 : fw > full->w ? full->w : fw;
+    fh                  = fh < 1 ? 1 : fh > full->h ? full->h : fh;
+    int k               = 0;
+    while (k + 1 < n && (int64_t)mips[k + 1]->w * fw / full->w >= W && (int64_t)mips[k + 1]->h * fh / full->h >= H) {
+        k++;
+    }
+    const surface_t *m    = mips[k];
+    const rect_t     from = rect_make((full->w - fw) / 2 * m->w / full->w, (full->h - fh) / 2 * m->h / full->h,
+                                      fw * m->w / full->w > 0 ? fw * m->w / full->w : 1,
+                                      fh * m->h / full->h > 0 ? fh * m->h / full->h : 1);
+    canvas_t c = canvas_of(out);
+    gfx_fill(&c, 0, 0, W, H, GFX_RGB(0x000000));
+    gfx_blit_scaled(&c, rect_make(0, 0, W, H), m, from, 255);
+    if (glass != NULL) {
+        surface_t *a = gfx_half(out), *b = a != NULL ? gfx_half(a) : NULL, *e = b != NULL ? gfx_half(b) : NULL;
+        if (e != NULL) {
+            canvas_t g = canvas_of(glass);
+            gfx_copy(&g, 0, 0, e, rect_make(0, 0, glass->w, glass->h));
+            gfx_blur(glass, rect_make(0, 0, glass->w, glass->h), 3, 3);
+        }
+        surface_free(a);
+        surface_free(b);
+        surface_free(e);
+    }
+}
+
+int gui_set_wallpaper_picture(surface_t *const *mips, int n, const char *path)
+{
+    if (wall == NULL || wall_glass == NULL || n <= 0) {
+        return 0;
+    }
+    picture_into(mips, n, wall, wall_glass);
+    wall_index = -1;
+    ksnprintf(wall_picture, sizeof(wall_picture), "%s", path);
+    gui_damage(rect_make(0, 0, scr_w, scr_h));
+    input_gui_wake();
+    return 1;
+}
+
+const char *gui_wallpaper_picture(void)
+{
+    return wall_index < 0 ? wall_picture : NULL;
 }
 
 int gui_set_wallpaper(int i)
@@ -844,7 +902,21 @@ void desktop_init(void)
 {
     wall       = surface_new(scr_w, scr_h);
     wall_glass = surface_new((scr_w + 7) / 8, (scr_h + 7) / 8);
-    if (wall == NULL || wall_glass == NULL || !wallpaper_render(ui_wallpaper_start)) {
+    int picture = 0;
+    if (wall != NULL && wall_glass != NULL && ui_wallpaper_file[0] != '\0') {
+        surface_t  *mips[10];
+        const char *why = NULL;
+        const int   n   = picture_load(ui_wallpaper_file, mips, 10, &why);
+        if (n > 0) {
+            picture = gui_set_wallpaper_picture(mips, n, ui_wallpaper_file);
+        } else {
+            serial_printf("[gui]   wallpaper %s: %s\n", ui_wallpaper_file, why);
+        }
+        for (int i = 0; i < n; i++) {
+            surface_free(mips[i]);
+        }
+    }
+    if (!picture && (wall == NULL || wall_glass == NULL || !wallpaper_render(ui_wallpaper_start))) {
         serial_puts("[gui]   no memory for the wallpaper\n");
     }
     gfx_shadow_make(&icon_shadow, 16, 16);

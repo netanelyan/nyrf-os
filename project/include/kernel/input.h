@@ -43,6 +43,7 @@
 #define KEY_INSERT      0x10F
 #define KEY_SUPER       0x110 /* the Windows key, which the desktop takes */
 #define KEY_F1          0x111 /* KEY_F1 + n - 1 is Fn, up to F12 */
+#define KEY_PRINT       0x11D /* Print Screen */
 #define KEY_MAX    0x120
 
 /* Modifiers held when a key event was made: in `data` of keyboard events. */

@@ -93,7 +93,9 @@ int  launcher_mouse(int x, int y, uint8_t down);
 #define ICON_TEXT     10
 #define ICON_EDITOR   11 /* the Text app's */
 #define ICON_COMET    12
-#define ICON_COUNT    13
+#define ICON_VIEWER   13
+#define ICON_PICTURE  14 /* a picture in a file list */
+#define ICON_COUNT    15
 
 /* An icon size x size, from a cache; NULL if memory is short. */
 const surface_t *icon_get(int id, int size);
@@ -106,6 +108,11 @@ extern int ui_magnify, ui_animate;
 /* ~/.config/desktop: read before the wallpaper is first painted. */
 extern int ui_wallpaper_start;
 void       settings_load(void);
+void       settings_save(void);
+void       viewer_open_path(const char *path);
+int        picture_load(const char *path, surface_t **mip, int max, const char **why);
+extern char ui_wallpaper_file[];
+int        viewer_handles(const char *name);
 
 int gui_started(void);
 void terminal_attach(void);

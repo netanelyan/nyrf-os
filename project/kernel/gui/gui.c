@@ -14,6 +14,8 @@
 #include <kernel/terminal.h>
 #include <kernel/timer.h>
 #include <kernel/vmm.h>
+#include <kernel/png.h>
+#include <kernel/rtc.h>
 
 surface_t *gui_screen;
 int        scr_w, scr_h;
@@ -291,6 +293,101 @@ static void present(rect_t r)
     }
 }
 
+/* -- screenshots --------------------------------------------------------------------------------- */
+
+/* What the screen shows, from the framebuffer itself. */
+static surface_t *grab(void)
+{
+    if (fb == NULL) {
+        return NULL;
+    }
+    surface_t *s = surface_new(scr_w, scr_h);
+    for (int y = 0; s != NULL && y < scr_h; y++) {
+        const volatile uint32_t *row = fb + (size_t)y * (size_t)fb_stride;
+        uint32_t                *o   = s->px + (size_t)y * (size_t)s->stride;
+        for (int x = 0; x < scr_w; x++) {
+            const uint32_t p = row[x];
+            o[x] = 0xFF000000u | (fb_rgb ? ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF) : p & 0xFFFFFF);
+        }
+    }
+    return s;
+}
+
+void gui_screenshot_name(char *out, size_t cap)
+{
+    rtc_time_t t = { .year = 1970, .month = 1, .day = 1 };
+    rtc_add_seconds(&t, timer_unix_time());
+    ksnprintf(out, cap, "%s/Pictures/Screenshot %04u-%02u-%02u at %02u.%02u.%02u.png", NYSH_HOME, t.year, t.month,
+              t.day, t.hour, t.minute, t.second);
+}
+
+static int save(surface_t *s, const char *path)
+{
+    uint8_t      *png;
+    const int64_t n = png_encode(s, &png);
+    if (n < 0) {
+        return VFS_ENOMEM;
+    }
+    char dir[VFS_PATH_MAX];
+    ksnprintf(dir, sizeof(dir), "%s", path);
+    char *slash = strrchr(dir, '/');
+    if (slash != NULL && slash != dir) {
+        *slash = '\0';
+        vfs_mkdir_p(dir, NULL);
+    }
+    const int r = vfs_write_file(path, NULL, png, (uint64_t)n, 0);
+    kfree(png);
+    return r;
+}
+
+typedef struct {
+    surface_t *s;
+    char       path[VFS_PATH_MAX];
+} shot_t;
+
+static void shot_main(void *arg)
+{
+    shot_t   *j = arg;
+    const int r = save(j->s, j->path);
+    surface_free(j->s);
+    const char *slash = strrchr(j->path, '/');
+    gui_request(GUI_REQ_NOTIFY, 0, r == VFS_OK ? "Screenshot saved" : "The screenshot was not saved",
+                r == VFS_OK ? (slash != NULL ? slash + 1 : j->path) : vfs_strerror(r));
+    kfree(j);
+    sched_exit();
+}
+
+void gui_screenshot(const char *path)
+{
+    shot_t *j = kzalloc(sizeof(shot_t));
+    if (j == NULL || (j->s = grab()) == NULL) {
+        kfree(j);
+        gui_notify("The screenshot was not saved", "not enough memory");
+        return;
+    }
+    if (path != NULL && path[0] != '\0') {
+        ksnprintf(j->path, sizeof(j->path), "%s", path);
+    } else {
+        gui_screenshot_name(j->path, sizeof(j->path));
+    }
+    /* Low: encoding takes a while, and everything else should go on meanwhile. */
+    if (sched_create("screenshot", shot_main, j, SCHED_PRIO_LOW) < 0) {
+        surface_free(j->s);
+        kfree(j);
+    }
+}
+
+int gui_screenshot_now(const char *path)
+{
+    surface_t *s = grab();
+    if (s == NULL) {
+        return VFS_ENOMEM;
+    }
+    const int r = save(s, path);
+    surface_free(s);
+    return r;
+}
+
 static void compose_all(void)
 {
     desktop_prepare();
@@ -373,6 +470,8 @@ static void run_requests(void)
             } else if (vfs_lookup(r->text[0], NULL, &node) == VFS_OK) {
                 if (node->type == VFS_DIR) {
                     files_open_path(r->text[0]);
+                } else if (viewer_handles(node->name)) {
+                    viewer_open_path(r->text[0]);
                 } else {
                     editor_open_path(r->text[0]);
                 }
@@ -387,6 +486,9 @@ static void run_requests(void)
             break;
         case GUI_REQ_CLOSE_TERMINAL:
             terminal_close_of(r->ptr);
+            break;
+        case GUI_REQ_SCREENSHOT:
+            gui_screenshot(r->text[0]);
             break;
         default:
             break;

@@ -149,13 +149,14 @@ void      gui_notify(const char *title, const char *body);
 #define GUI_REQ_WALLPAPER 2
 #define GUI_REQ_NOTIFY    3
 #define GUI_REQ_CLOSE_TERMINAL 4 /* the window of the terminal ptr: its shell said exit */
+#define GUI_REQ_SCREENSHOT     5 /* into the path a; Print Screen's */
 int gui_request(int kind, int arg, const char *a, const char *b);
 int gui_request_ptr(int kind, void *ptr);
 
 /* For apps that take keys: is this window the focused one? */
 int gui_focused(const window_t *w);
 
-extern const app_t app_terminal, app_files, app_monitor, app_settings, app_about, app_calc, app_comet;
+extern const app_t app_terminal, app_files, app_monitor, app_settings, app_about, app_calc, app_comet, app_viewer;
 const app_t       *gui_app_by_name(const char *name);
 
 /* Wallpapers, by name; Settings and the shell pick one. */
@@ -163,6 +164,19 @@ int         gui_wallpaper_count(void);
 const char *gui_wallpaper_name(int i);
 int         gui_wallpaper_current(void);
 int         gui_set_wallpaper(int i);
+/* A picture as the wallpaper, from its mipmaps (each half the last), scaled
+ * to cover the screen; path is what Settings remembers. */
+int         gui_set_wallpaper_picture(surface_t *const *mips, int n, const char *path);
+const char *gui_wallpaper_picture(void); /* its path, or NULL for a painted one */
+
+/* Screenshots: what the screen shows, as a PNG. The name a new one gets -
+ * ~/Pictures/Screenshot 2026-12-23 at 19.09.15.png - into out. */
+void gui_screenshot_name(char *out, size_t cap);
+/* From the desktop's task: grabbed now, encoded and saved by a task of its
+ * own, and a notification when it is done. */
+void gui_screenshot(const char *path);
+/* From any task, the desktop on or off: grabbed, encoded and saved now. 0 on success. */
+int gui_screenshot_now(const char *path);
 const surface_t *gui_wallpaper_thumb(int i);
 
 #endif /* NYRF_GUI_H */

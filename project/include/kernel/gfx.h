@@ -141,6 +141,9 @@ void gfx_blit_rounded(canvas_t *c, int x, int y, const surface_t *src, int w, in
                       uint32_t alpha);
 /* src's rectangle `from` stretched to `to`, bilinear. */
 void gfx_blit_scaled(canvas_t *c, rect_t to, const surface_t *src, rect_t from, uint32_t alpha);
+/* A new surface half the size each way, each pixel the mean of four: a
+ * mipmap level, so a large picture drawn small is not sampled into shimmer. */
+surface_t *gfx_half(const surface_t *s);
 
 /* A box blur of radius r, passes times over (three is close to Gaussian), of
  * the rectangle `area` of s. */

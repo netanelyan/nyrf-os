@@ -147,7 +147,36 @@ static int cmd_exit(int argc, char **argv)
     return 0;
 }
 
+static int cmd_screenshot(int argc, char **argv)
+{
+    char path[VFS_PATH_MAX];
+    if (argc > 1) {
+        if (vfs_absolute(argv[1], nysh_cwd(), path, sizeof(path)) != VFS_OK) {
+            term_printf(C_RED "screenshot: %s: not a path" C_RESET "\n", argv[1]);
+            return 2;
+        }
+    } else {
+        gui_screenshot_name(path, sizeof(path));
+    }
+    char shown[VFS_PATH_MAX];
+    nysh_display_path(path, shown, sizeof(shown));
+    if (gui_active()) {
+        /* The desktop grabs it, between two frames, and says when it is saved. */
+        gui_request(GUI_REQ_SCREENSHOT, 0, path, NULL);
+        term_printf(C_GREY "the desktop saves it to " C_RESET "%s\n", shown);
+        return 0;
+    }
+    const int r = gui_screenshot_now(path);
+    if (r != VFS_OK) {
+        term_printf(C_RED "screenshot: %s" C_RESET "\n", vfs_strerror(r));
+        return 1;
+    }
+    term_printf(C_GREEN G_CHECK C_RESET " saved %s\n", shown);
+    return 0;
+}
+
 const command_t cmds_gui[] = {
+    { "screenshot", "[file.png]",    "the screen, as a PNG in ~/Pictures",     "desktop", cmd_screenshot, NULL, 0 },
     { "exit",      "",               "close this terminal window",             "desktop", cmd_exit, NULL, 0 },
     { "desktop",   "[on|off]",       "the desktop, or the terminal alone",     "desktop", cmd_desktop, NULL, 0 },
     { "open",      "app|path...",    "an app, a folder in Files, a file in Text", "desktop", cmd_open, complete_open, 0 },

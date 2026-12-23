@@ -504,6 +504,31 @@ void gfx_blit_scaled(canvas_t *c, rect_t to, const surface_t *src, rect_t from, 
     }
 }
 
+surface_t *gfx_half(const surface_t *s)
+{
+    const int  w = (s->w + 1) / 2, h = (s->h + 1) / 2;
+    surface_t *o = surface_new(w, h);
+    if (o == NULL) {
+        return NULL;
+    }
+    for (int y = 0; y < h; y++) {
+        const uint32_t *r0 = s->px + (size_t)(2 * y) * (size_t)s->stride;
+        const uint32_t *r1 = s->px + (size_t)(2 * y + 1 < s->h ? 2 * y + 1 : 2 * y) * (size_t)s->stride;
+        uint32_t       *d  = o->px + (size_t)y * (size_t)o->stride;
+        for (int x = 0; x < w; x++) {
+            const int      x0 = 2 * x, x1 = 2 * x + 1 < s->w ? 2 * x + 1 : 2 * x;
+            const uint32_t a = r0[x0], b = r0[x1], c = r1[x0], e = r1[x1];
+            /* Two channels at a time, each in 16 bits: four 8-bit values never carry. */
+            const uint32_t rb = (((a & 0x00FF00FFu) + (b & 0x00FF00FFu) + (c & 0x00FF00FFu) + (e & 0x00FF00FFu) +
+                                  0x00020002u) >> 2) & 0x00FF00FFu;
+            const uint32_t ag = ((((a >> 8) & 0x00FF00FFu) + ((b >> 8) & 0x00FF00FFu) + ((c >> 8) & 0x00FF00FFu) +
+                                  ((e >> 8) & 0x00FF00FFu) + 0x00020002u) >> 2) & 0x00FF00FFu;
+            d[x] = rb | ag << 8;
+        }
+    }
+    return o;
+}
+
 /* -- blur ------------------------------------------------------------------------------------- */
 
 #define BLUR_LINE_MAX 4096

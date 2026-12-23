@@ -82,13 +82,15 @@ project/
     ├── gfx/gfx.c, raster.c       surfaces, fills, rounded rects, blur, shadows;
     │                             the path rasterizer
     ├── gfx/ttf.c                 TrueType: outlines, kerning, a glyph cache
+    ├── gfx/png.c                 PNG: every colour type and depth, Adam7; encoding
     ├── gui/gui.c                 the compositor: damage, layers, the desktop task
     ├── gui/wm.c                  windows: focus, frames, drag, resize, snap, animation
     ├── gui/desktop.c             wallpapers, the top bar, the dock, toasts
     ├── gui/launcher.c, icons.c, widgets.c   search; icons; shared widgets
-    ├── gui/app_*.c               Terminal, Files, Text, Monitor, Settings,
-    │                             Calculator, About
+    ├── gui/app_*.c               Terminal, Files, Text, Viewer, Monitor,
+    │                             Settings, Calculator, About, Comet
     ├── lib/string.c, fmt.c       mem*/str* and a freestanding vsnprintf
+    ├── lib/zlib.c                inflate (raw, zlib, gzip), deflate, CRC-32, Adler-32
     └── link.ld                   loaded at 0x100000, linked at
                                   0xFFFFFFFF80100000; section layout
 tools/                            check.py (the make check harness), bdf2c.py, homefs.py (reads home.img)

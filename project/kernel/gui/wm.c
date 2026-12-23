@@ -943,6 +943,10 @@ void wm_key(const input_event_t *ev)
     const uint8_t mods = (uint8_t)ev->data;
     window_t     *w    = win_focus;
     if (ev->pressed) {
+        if (ev->key == KEY_PRINT || ((mods & MOD_SUPER) && (mods & MOD_SHIFT) && (ev->key == 's' || ev->key == 'S'))) {
+            gui_screenshot(NULL);
+            return;
+        }
         if ((mods & MOD_ALT) && ev->key == '\t') {
             cycle();
             return;

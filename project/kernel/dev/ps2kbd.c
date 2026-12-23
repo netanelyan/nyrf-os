@@ -120,6 +120,7 @@ static uint16_t extended_key(uint8_t code)
     case 0x51: return shift_down ? KEY_SHIFT_PGDN : KEY_PGDN;
     case 0x1C: return '\n';     /* keypad Enter */
     case 0x35: return '/';      /* keypad slash */
+    case 0x37: return KEY_PRINT; /* E0 2A E0 37: the E0 2A is a made-up Shift, and ignored */
     default:   return 0;
     }
 }

@@ -403,13 +403,33 @@ double click or the green button, snap to a half of the screen when dragged
 to its edge (or with Super and the arrows), and minimize into the dock.
 Alt+Tab switches, Alt+F4 closes. Opening, closing and minimizing animate.
 
-**The apps:** Terminal; Files (places, crumbs, a grid or a list, double
+**The apps:** Terminal, as many windows as wanted, each with its own
+shell (Super+Enter); Files (places, crumbs, a grid or a list, double
 click to open; new folders and files, renaming in place, a Trash); Text, an
 editor with highlighting for C, shell and Markdown, undo and redo, sharing
-the terminal's clipboard; Monitor (load over the last minute, every task's
-share, the timer's health); Settings (wallpaper, accent colour, the
-terminal's theme, size and prompt - kept in `~/.config/desktop`);
+the terminal's clipboard; Viewer, for pictures; Monitor (load over the last
+minute, every task's share, the timer's health); Settings (wallpaper, accent
+colour, the terminal's theme, size and prompt - kept in `~/.config/desktop`);
 Calculator; About; and Comet.
+
+**Pictures.** [`kernel/gfx/png.c`](kernel/gfx/png.c) decodes every kind of
+PNG: grey, RGB and palette images, with or without alpha or `tRNS`, at every
+bit depth from 1 to 16, interlaced or not. It encodes them too. Underneath
+is [`kernel/lib/zlib.c`](kernel/lib/zlib.c): inflate for raw, zlib and gzip
+streams, with a 9-bit lookup table for most Huffman codes, and checksums
+checked. Deflate is LZ77 with hash chains, in one fixed-Huffman block.
+Viewer opens a picture fitted to the window. The wheel zooms about the
+pointer, a drag pans, a double click toggles actual size, and the arrows
+step through the folder. Past 400% the pixels are drawn square. A task of
+its own decodes the picture and builds mipmaps, so a large one never stalls
+the desktop and never shimmers when drawn small. Its Wallpaper button sets
+the picture, scaled to cover the screen, as the wallpaper, and it is still
+there after a reboot. Print Screen, or Super+Shift+S, saves the screen to
+`~/Pictures/Screenshot <date> at <time>.png`. The PNG is encoded by a
+low-priority task, and a notification says when it is saved. `screenshot
+[file]` does the same from the shell, with or without the desktop. The
+codec was tested on the host against 208 generated images of every kind,
+and against Python's zlib both ways.
 
 **Comet** is the reference game the roadmap ends with, and the reason for
 the kernel under it: its frame loop is a periodic task, woken by the
@@ -489,6 +509,7 @@ a calibration error that a 10 ms window cannot.
 | `kernel/fs/fat32.c`, `persist.c` | FAT32 with long names; the home directory on a disk |
 | `kernel/dev/ahci.c` | PCI configuration, and SATA disks through AHCI |
 | `kernel/gfx/gfx.c`, `raster.c`, `ttf.c` | surfaces and drawing; paths; TrueType and text |
+| `kernel/gfx/png.c`, `kernel/lib/zlib.c` | PNG both ways; inflate (raw, zlib, gzip) and deflate |
 | `kernel/gui/gui.c`, `wm.c`, `desktop.c` | the compositor; windows; wallpaper, top bar, dock, toasts |
 | `kernel/gui/launcher.c`, `icons.c`, `widgets.c` | the launcher; icons; the pieces apps share |
 | `kernel/gui/app_*.c` | the apps, one file each |
@@ -498,6 +519,7 @@ a calibration error that a 10 ms window cannot.
 | `include/kernel/*.h` | one header per module, each explaining its part |
 | `tools/check.py` | the test harness behind `make check` |
 | `tools/bdf2c.py` | generates `font.c` from BDF fonts |
+| `tools/homefs.py` | reads `home.img`, the FAT32 home disk, on the host |
 
 ## Building and running
 
