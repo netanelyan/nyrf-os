@@ -18,6 +18,7 @@
 #include <kernel/fmt.h>
 #include <kernel/sound.h>
 #include <kernel/heap.h>
+#include <kernel/histogram.h>
 #include <kernel/nysh.h>
 #include <kernel/sched.h>
 #include <kernel/string.h>
@@ -368,17 +369,40 @@ static void render(surface_t *s)
     }
 }
 
+/* Every frame since the game opened: how far it came from its 16 ms
+ * (`comet stats`, and the README's measurement). */
+static histogram_t frame_error;
+static uint64_t    frames_late; /* by more than a millisecond */
+
+int comet_frame_stats(uint64_t *frames, uint64_t *p50_ns, uint64_t *p99_ns, uint64_t *max_ns, uint64_t *late)
+{
+    *frames = frame_error.count;
+    *p50_ns = hist_percentile(&frame_error, 50);
+    *p99_ns = hist_percentile(&frame_error, 99);
+    *max_ns = frame_error.count > 0 ? frame_error.max : 0;
+    *late   = frames_late;
+    return G.alive;
+}
+
 static void comet_main(void *arg)
 {
     (void)arg;
-    sched_set_period(PERIOD);
+    hist_reset(&frame_error);
+    frames_late = 0;
+    sched_set_edf(PERIOD); /* the frame's deadline is the next one: earliest deadline first */
     uint64_t last = timer_now_ns();
     G.ni          = 0;
     while (!G.quit) {
         sched_wait_period();
         const uint64_t now = timer_now_ns();
         G.interval[G.ni++ & 127] = (uint32_t)((now - last) / 1000);
-        last                     = now;
+        if (G.ni > 1) {
+            const uint64_t d   = now - last;
+            const uint64_t err = d > 16000000ULL ? d - 16000000ULL : 16000000ULL - d;
+            hist_record(&frame_error, err);
+            frames_late += err > 1000000ULL;
+        }
+        last = now;
         if (G.ni % 32 == 0) {
             /* The rate, and the worst frame of the last 128 against its 16 ms;
              * the first frame after the period starts is not one. */

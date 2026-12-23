@@ -542,6 +542,47 @@ what is the terminal's. COM1 still goes straight to the shell, so a script on
 the serial line drives it whatever has the focus - which is how `make check`
 still works. `desktop off` returns to the plain full-screen terminal.
 
+## Deadlines
+
+**TSC-deadline.** When the processor has it (CPUID.1:ECX bit 24), each tick
+is armed for an exact TSC time, `IA32_TSC_DEADLINE`, a whole number of
+periods after the first. The APIC's own counter is not counted down. A tick
+that runs late does not move the next one, and one that is a whole period
+late counts the ticks it covered as lost and catches up. Without the
+feature the periodic APIC timer stays, which is what `make check`'s qemu64
+CPU uses. With `-cpu qemu64,+tsc-deadline` the boot says "by TSC deadline":
+1000 ticks took 1000.109 ms by the HPET, and the median tick jitter at idle
+fell from 377 ns to 98 ns.
+
+**Earliest deadline first.** `sched_set_edf(period)` puts a periodic task in
+the EDF band, priority 26. That band's ready queue is kept in deadline
+order, so of its ready tasks the one whose period ends soonest runs. EDF
+meets every deadline as long as the set needs no more than the whole CPU,
+while fixed priorities can guarantee that only up to the Liu and Layland
+bound, 83% for two tasks. Comet's frame loop is an EDF task. `edf` runs the
+same two tasks (every 5 ms needing 2.0 ms, every 7 ms needing 3.5 ms, 90% in
+all) under fixed priorities and then under EDF. Rate-monotonic misses task
+B's deadlines, and EDF does not, though on a virtualised host both pick up
+a few misses from the host's own scheduling. While a deadline task runs,
+idle waits awake on `pause` instead of `hlt`. Waking a halted virtual CPU
+goes through the host's scheduler, and that showed in the frames.
+
+**Comet's frames, measured** (`comet stats`: every frame since the game
+opened, against its 16 ms; QEMU under WHPX on a laptop; "load" is three
+CPU-bound spinner tasks plus Wikipedia loading in Web):
+
+| tick | load | frames | median | p99 | worst | over 1 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| periodic APIC | idle, halting | 873 | 79 µs | 4063 µs | 21.0 ms | 58 |
+| periodic APIC | idle, polling | 873 | 1 µs | 327 µs | 2.2 ms | 2 |
+| periodic APIC | load | 924 | 3 µs | 524 µs | 1.7 ms | 5 |
+| TSC-deadline | load | 919 | 1 µs | 286 µs | 0.6 ms | 0 |
+
+Under load the game task never waits for the CPU it needs: EDF puts it
+ahead of everything but the hard real-time band. The tails are the host's.
+QEMU's virtual CPU is a thread on Windows, and the worst frames are the
+times Windows ran something else; under `-icount` the same frames are exact.
+
 ## What is measured
 
 Each metric is a histogram ([`kernel/lib/histogram.c`](kernel/lib/histogram.c))
@@ -811,8 +852,8 @@ tick-jitter numbers would finally be the kernel's alone.
   deadlines only as far as reporting misses. The research document leaves the
   exact policy open (section 1.6). This tree shows that the mechanism switches
   in bounded time and loses no ticks, which any later policy will rest on.
-- **No TSC-deadline timer.** The tick is periodic. TSC-deadline is the
-  long-term target in decision 3.
+- **Still a tick.** TSC-deadline arms each tick for an exact time, but there
+  is a tick every millisecond: the kernel is not tickless.
 - **IPv4 only, and TCP's simple half.** No IPv6, no IP fragments, no TCP
   window scaling (64 KiB in flight), no out-of-order queue (a segment past
   a gap is dropped and sent again), and no listening sockets.

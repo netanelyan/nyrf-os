@@ -37,6 +37,7 @@
 #define SCHED_PRIO_SERIAL     (SCHED_PRIO_MAIN - 1)
 #define SCHED_PRIO_BACKGROUND 4
 #define SCHED_PRIO_RT         28
+#define SCHED_PRIO_EDF        26 /* the band served earliest deadline first: sched_set_edf() */
 
 /* What a task is doing, as task_info_t reports it. */
 #define SCHED_STATE_READY    1
@@ -138,6 +139,11 @@ void sched_exit(void) __attribute__((noreturn));
  * still ahead: the schedule keeps its phase instead of sliding. 0 means on
  * time. */
 void     sched_set_period(uint64_t ticks);
+/* Periodic, and scheduled by deadline: the task joins the EDF band, where
+ * of the ready tasks the one whose period ends soonest runs - so a set of
+ * them meets every deadline whenever it needs no more than all the CPU,
+ * where fixed priorities can miss them from about 70% on. */
+void     sched_set_edf(uint64_t ticks);
 uint64_t sched_wait_period(void);
 
 /* Between these two, the calling task is not switched away from. Interrupts

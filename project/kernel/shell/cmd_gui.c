@@ -180,6 +180,25 @@ static int cmd_screenshot(int argc, char **argv)
     return 0;
 }
 
+static int cmd_comet(int argc, char **argv)
+{
+    if (argc < 2 || strcmp(argv[1], "stats") != 0) {
+        gui_request(GUI_REQ_OPEN, 0, "comet", NULL);
+        return 0;
+    }
+    uint64_t  frames, p50, p99, max, late;
+    const int alive = comet_frame_stats(&frames, &p50, &p99, &max, &late);
+    if (frames == 0) {
+        term_puts(C_GREY "no frames yet: open comet first" C_RESET "\n");
+        return 1;
+    }
+    term_printf(C_BOLD "comet" C_RESET C_GREY " (%s): " C_RESET "%lu frames" C_GREY ", each against its 16 ms: "
+                "median " C_RESET "%lu us" C_GREY ", p99 " C_RESET "%lu us" C_GREY ", worst " C_RESET "%lu us"
+                C_GREY "; " C_RESET "%s%lu" C_RESET C_GREY " more than 1 ms off" C_RESET "\n",
+                alive ? "running" : "closed", frames, p50 / 1000, p99 / 1000, max / 1000, late ? C_YELLOW : C_GREEN, late);
+    return 0;
+}
+
 static int cmd_beep(int argc, char **argv)
 {
     int hz = 880, ms = 200;
@@ -219,6 +238,7 @@ static int cmd_volume(int argc, char **argv)
 
 const command_t cmds_gui[] = {
     { "beep",      "[hz] [ms]",       "a tone, on the sound card",              "desktop", cmd_beep, NULL, 0 },
+    { "comet",     "[stats]",         "the game; or how on time its frames are", "desktop", cmd_comet, NULL, 0 },
     { "volume",    "[percent]",       "how loud sounds are",                    "desktop", cmd_volume, NULL, 0 },
     { "screenshot", "[file.png]",    "the screen, as a PNG in ~/Pictures",     "desktop", cmd_screenshot, NULL, 0 },
     { "exit",      "",               "close this terminal window",             "desktop", cmd_exit, NULL, 0 },

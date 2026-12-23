@@ -161,11 +161,15 @@ static void calibrate(void)
 
 /* -- the tick --------------------------------------------------------------- */
 
+/* TSC-deadline mode (timer.h): when the next tick is due, by the TSC. */
+static int      deadline_mode;
+static uint64_t next_due;
+
 static void tick_handler(interrupt_frame_t *frame)
 {
     (void)frame;
     const uint64_t now       = rdtsc();
-    const uint64_t since_due = lapic_timer_count();
+    const uint64_t since_due = deadline_mode ? 0 : lapic_timer_count();
 
     /* Acknowledged straight away. Interrupts stay closed until iretq, so this
      * cannot nest; it only lets the APIC hold the next tick as pending. */
@@ -182,9 +186,19 @@ static void tick_handler(interrupt_frame_t *frame)
      *
      * Because the count is exact, the timeline can take it: it moves on by
      * the lost ticks as well as this one, and stays with real time. */
-    const uint64_t due  = now - ((since_due * tsc_per_apic) >> RATIO_SHIFT);
+    const uint64_t due  = deadline_mode ? next_due : now - ((since_due * tsc_per_apic) >> RATIO_SHIFT);
     uint64_t       lost = 0;
-    if (last_due != 0 && due - last_due > period_cycles + period_cycles / 2) {
+    if (deadline_mode) {
+        /* The deadline is exact; ticks are lost only if this one ran a whole
+         * period late - their deadlines passed without an interrupt each. */
+        if (now - due >= period_cycles) {
+            lost = (now - due) / period_cycles;
+            lost_count += lost;
+            caught_up += lost;
+        }
+        next_due = due + (1 + lost) * period_cycles;
+        wrmsr(0x6E0, next_due);
+    } else if (last_due != 0 && due - last_due > period_cycles + period_cycles / 2) {
         lost = (due - last_due + period_cycles / 2) / period_cycles - 1;
         lost_count += lost;
         caught_up += lost;
@@ -247,11 +261,25 @@ void timer_init(void)
                   (uint64_t)info.boot_rtc.minute, (uint64_t)info.boot_rtc.second);
 
     idt_register_handler(LAPIC_VECTOR_TIMER, tick_handler);
-    lapic_timer_start(LAPIC_VECTOR_TIMER, (uint32_t)count);
-    __asm__ __volatile__("sti");
-
-    serial_printf("[time]  tick on vector %x every %u timer counts, %u Hz\n",
-                  (uint64_t)LAPIC_VECTOR_TIMER, count, (uint64_t)TIMER_HZ);
+    uint32_t a, b, c, d;
+    cpuid(1, &a, &b, &c, &d);
+    if (c & (1u << 24)) {
+        /* TSC-deadline: every tick due a whole number of TSC periods from the
+         * first, exactly, rather than whenever the APIC's own count says. */
+        deadline_mode     = 1;
+        info.tsc_deadline = 1;
+        lapic_timer_deadline(LAPIC_VECTOR_TIMER);
+        next_due = rdtsc() + period_cycles;
+        wrmsr(0x6E0, next_due);
+        __asm__ __volatile__("sti");
+        serial_printf("[time]  tick on vector %x by TSC deadline, every %u cycles, %u Hz\n",
+                      (uint64_t)LAPIC_VECTOR_TIMER, period_cycles, (uint64_t)TIMER_HZ);
+    } else {
+        lapic_timer_start(LAPIC_VECTOR_TIMER, (uint32_t)count);
+        __asm__ __volatile__("sti");
+        serial_printf("[time]  tick on vector %x every %u timer counts, %u Hz\n",
+                      (uint64_t)LAPIC_VECTOR_TIMER, count, (uint64_t)TIMER_HZ);
+    }
 }
 
 uint64_t timer_ticks(void)

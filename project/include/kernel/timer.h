@@ -92,6 +92,7 @@ typedef struct {
     uint64_t    lapic_max_hz;
     uint32_t    lapic_count;    /* counts per tick */
     uint64_t    tick_cycles;    /* TSC cycles per tick */
+    int         tsc_deadline;   /* each tick armed for an exact TSC time, not counted down */
     rtc_time_t  boot_rtc;       /* the wall clock when timer_init() ran */
 } timer_info_t;
 

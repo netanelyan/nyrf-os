@@ -739,7 +739,98 @@ static int cmd_top(int argc, char **argv)
     return 0;
 }
 
+/* -- edf: the same tasks, two policies ---------------------------------------------- */
+
+typedef struct {
+    uint64_t          period;   /* ticks */
+    uint64_t          work;     /* busy-loop rounds per job */
+    uint32_t          prio;
+    int               edf;
+    volatile uint64_t jobs, missed;
+    volatile int      stop, done;
+} rtjob_t;
+
+/* The work a job does: the same loop the calibration timed. */
+static void spin_rounds(uint64_t rounds, volatile int *stop)
+{
+    for (uint64_t i = 0; i < rounds && !*stop; i++) {
+        __asm__ __volatile__("" ::: "memory");
+    }
+}
+
+static void rt_job(void *arg)
+{
+    rtjob_t *j = arg;
+    if (j->edf) {
+        sched_set_edf(j->period);
+    } else {
+        sched_set_period(j->period);
+    }
+    while (!j->stop) {
+        j->missed += sched_wait_period(); /* periods that ended before the job did */
+        spin_rounds(j->work, &j->stop);
+        j->jobs++;
+    }
+    j->done = 1;
+    sched_exit();
+}
+
+static void rt_run(rtjob_t *jobs, int n, uint64_t ticks)
+{
+    for (int i = 0; i < n; i++) {
+        jobs[i].jobs = jobs[i].missed = 0;
+        jobs[i].stop = jobs[i].done = 0;
+        sched_create(jobs[i].edf ? "edf" : "rm", rt_job, &jobs[i], jobs[i].prio);
+    }
+    nysh_unlock();
+    sched_sleep(ticks);
+    for (int i = 0; i < n; i++) {
+        jobs[i].stop = 1;
+    }
+    for (int i = 0; i < n; i++) {
+        while (!jobs[i].done) {
+            sched_sleep(1);
+        }
+    }
+    nysh_lock();
+}
+
+static int cmd_edf(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    /* How many rounds of the loop make a millisecond: measured, uninterrupted. */
+    uint64_t       rounds = 400000;
+    volatile int   never  = 0;
+    const uint64_t t0     = rdtsc();
+    spin_rounds(rounds, &never);
+    const uint64_t cycles = rdtsc() - t0;
+    const uint64_t per_ms = cycles > 0 ? rounds * (timer_info()->tsc_hz / 1000) / cycles : rounds;
+    /* A: every 5 ticks, 2.0 ms of work. B: every 7 ticks, 3.5 ms. 40% + 50%. */
+    rtjob_t jobs[2] = {
+        { .period = 5, .work = per_ms * 20 / 10, .prio = SCHED_PRIO_HIGH - 1 },
+        { .period = 7, .work = per_ms * 35 / 10, .prio = SCHED_PRIO_HIGH - 2 },
+    };
+    term_printf(C_BOLD "edf" C_RESET C_GREY ": task A every 5 ms needing 2.0, task B every 7 ms needing 3.5 - "
+                "90%% of the CPU; the tick %s" C_RESET "\n",
+                timer_info()->tsc_deadline ? "by TSC deadline" : "from the periodic APIC timer");
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < 2; i++) {
+            jobs[i].edf = pass == 1;
+        }
+        rt_run(jobs, 2, timer_ms_to_ticks(1500));
+        term_printf("  %-34s" C_RESET "A %lu jobs, %s%lu missed" C_RESET "   B %lu jobs, %s%lu missed" C_RESET "\n",
+                    pass == 0 ? "fixed priority (rate monotonic)" : C_BOLD "earliest deadline first",
+                    jobs[0].jobs, jobs[0].missed ? C_RED : C_GREEN, jobs[0].missed, jobs[1].jobs,
+                    jobs[1].missed ? C_RED : C_GREEN, jobs[1].missed);
+    }
+    term_puts(C_GREY "Fixed priorities guarantee deadlines only up to about 70% of the CPU for two tasks (83% here, "
+                     "by Liu and Layland); earliest deadline first, up to 100%." C_RESET "\n");
+    return 0;
+}
+
 const command_t cmds_sched[] = {
+    { "edf",   "",            "fixed priority against earliest deadline first", "scheduler", cmd_edf, NULL, 0 },
     { "ps",    "",            "tasks: priority, state, CPU share, stack",   "scheduler", cmd_ps, NULL, 0 },
     { "top",   "",            "live monitor: CPU, tick jitter, tasks",      "scheduler", cmd_top, NULL, CMD_FULLSCREEN },
     { "spin",  "[n] [prio]",  "start n tasks that never yield",             "scheduler", cmd_spin, NULL, 0 },

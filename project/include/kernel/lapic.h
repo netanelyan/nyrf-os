@@ -62,6 +62,7 @@ void lapic_timer_count_start(void);
 
 /* Raises vector every count timer clocks from now on. */
 void lapic_timer_start(uint8_t vector, uint32_t count);
+void lapic_timer_deadline(uint8_t vector); /* then wrmsr(0x6E0, tsc) arms each tick */
 
 /* Timer clocks since the count last started over. After lapic_timer_start()
  * that is the time since the latest tick was due, whether or not its

@@ -48,6 +48,7 @@ typedef struct task {
     uint64_t           wake_tick;  /* while sleeping, or blocked with a timeout */
     uint64_t           period;     /* 0: not periodic                        */
     uint64_t           deadline;   /* the tick its current period ends at    */
+    int                edf;        /* in the EDF band: queued by deadline    */
     uint64_t           ticks_used;
     void              *stack;      /* NULL for main, which runs on the boot stack */
     const char        *name;
@@ -102,6 +103,7 @@ static volatile int      resched;      /* a switch is wanted               */
 static volatile uint32_t preempt_off;  /* nesting depth of preempt_disable */
 
 static volatile uint32_t task_count;   /* created and not yet freed        */
+static volatile int      edf_tasks;    /* in the EDF band: idle polls, not halts */
 
 static task_t  *all_head, *all_tail;   /* every task not yet freed         */
 static uint32_t next_id = 1;           /* main is 0                        */
@@ -224,7 +226,25 @@ static void wq_remove(waitq_t *q, task_t *t)
 static void make_ready(task_t *t)
 {
     t->state = TASK_READY;
-    queue_push(&ready[t->priority], t);
+    if (t->edf) {
+        /* Into its band by deadline, earliest first; after any with the same
+         * one, so that equals still take turns. */
+        queue_t *q    = &ready[t->priority];
+        task_t **link = &q->head;
+        task_t  *prev = NULL;
+        while (*link != NULL && (!(*link)->edf || (*link)->deadline <= t->deadline)) {
+            prev = *link;
+            link = &(*link)->next;
+        }
+        t->next = *link;
+        *link   = t;
+        if (t->next == NULL) {
+            q->tail = t;
+        }
+        (void)prev;
+    } else {
+        queue_push(&ready[t->priority], t);
+    }
     ready_mask |= 1u << t->priority;
 }
 
@@ -461,6 +481,18 @@ void sched_set_period(uint64_t ticks)
     current->deadline = timer_ticks() + ticks;
 }
 
+void sched_set_edf(uint64_t ticks)
+{
+    const uint64_t flags = irq_save();
+    sched_set_period(ticks);
+    current->priority = SCHED_PRIO_EDF; /* running: in no queue, so it can change band now */
+    if (!current->edf) {
+        edf_tasks++;
+    }
+    current->edf = 1;
+    irq_restore(flags);
+}
+
 uint64_t sched_wait_period(void)
 {
     const uint64_t now    = timer_ticks();
@@ -484,6 +516,10 @@ uint64_t sched_wait_period(void)
 
 void sched_exit(void)
 {
+    if (current->edf) {
+        current->edf = 0;
+        edf_tasks--;
+    }
     /* It cannot free the stack it is standing on, so idle does that. Idle only
      * runs after the switch below, when nothing uses the stack any more. */
     if (preempt_off != 0) {
@@ -603,6 +639,11 @@ static void idle(void *arg)
                 kfree(t->stack);
                 kfree(t);
             }
+        } else if (edf_tasks > 0) {
+            /* A deadline task is about - a game: waking from hlt costs, on a
+             * virtual machine most of all (the host's own scheduler is in the
+             * way), so idle waits awake until the next tick. */
+            __asm__ __volatile__("pause");
         } else {
             __asm__ __volatile__("hlt");
         }

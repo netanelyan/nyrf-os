@@ -227,6 +227,15 @@ uint32_t lapic_timer_count(void)
     return lapic_read(LAPIC_TIMER_INITIAL) - lapic_read(LAPIC_TIMER_CURRENT);
 }
 
+/* TSC-deadline mode: the timer fires when the TSC reaches what was written
+ * to IA32_TSC_DEADLINE, once. The fence is the SDM's: the LVT write has to be
+ * done before the deadline is. */
+void lapic_timer_deadline(uint8_t vector)
+{
+    lapic_write(LAPIC_LVT_TIMER, (2u << 17) | vector);
+    __asm__ __volatile__("mfence" ::: "memory");
+}
+
 void lapic_timer_start(uint8_t vector, uint32_t count)
 {
     /* The vector before the count: the write to the initial count register is

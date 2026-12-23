@@ -170,6 +170,11 @@ int         gui_set_wallpaper(int i);
 int         gui_set_wallpaper_picture(surface_t *const *mips, int n, const char *path);
 const char *gui_wallpaper_picture(void); /* its path, or NULL for a painted one */
 
+/* Comet's frames since it opened: how many, and how far each came from its
+ * 16 ms - median, p99, worst - and how many by more than a millisecond.
+ * 1 while the game runs. */
+int comet_frame_stats(uint64_t *frames, uint64_t *p50_ns, uint64_t *p99_ns, uint64_t *max_ns, uint64_t *late);
+
 /* Screenshots: what the screen shows, as a PNG. The name a new one gets -
  * ~/Pictures/Screenshot 2026-12-23 at 19.09.15.png - into out. */
 void gui_screenshot_name(char *out, size_t cap);
