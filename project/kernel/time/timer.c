@@ -349,7 +349,14 @@ uint64_t timer_reference_ns(uint64_t start, uint64_t end)
     if (!hpet_present()) {
         return 0;
     }
-    return (uint64_t)((unsigned __int128)(end - start) * hpet_period_fs() / 1000000ULL);
+    /* counts * fs-per-count / 10^6 is nanoseconds. In two parts rather than
+     * through a 128-bit product: dividing a 128-bit number is a call to
+     * libgcc's __udivti3 with GCC, and a freestanding kernel links no libgcc.
+     * Neither part can overflow - the remainder is below 10^6, and a period
+     * at most 10^8 fs. */
+    const uint64_t counts = end - start;
+    const uint64_t fs     = hpet_period_fs();
+    return counts / 1000000ULL * fs + counts % 1000000ULL * fs / 1000000ULL;
 }
 
 /* -- reports ---------------------------------------------------------------- */
