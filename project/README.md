@@ -327,7 +327,7 @@ status, rather than guessing from prompt text.
 | shell | `help`, `history`, `alias`, `unalias`, `export`, `env`, `which`, `time`, `repeat`, `echo`, `clear`, `reset`, `true`, `false`, `exit` |
 | text | `grep [-vcni]` (smart case), `head`, `tail`, `wc`, `nl`, `sort [-nr]`, `less` (a pager, with `/` to search), `watch [-n ms]` |
 | look | `theme`, `font`, `prompt`, `plugin`, `colors`, `glyphs`, `cursor`, `pattern` (POC 1's test pattern) |
-| system | `fetch` (with the logo), `uptime`, `date`, `cal`, `clock`, `cpu`, `mem`, `reboot` |
+| system | `fetch` (with the logo), `uptime`, `date`, `cal`, `clock`, `cpu`, `mem`, `reboot`, `shutdown` |
 | scheduler | `ps`, `top` (a live monitor), `spin`, `rt`, `kill`, `stats`, `bench`, `sleep` |
 | files | `ls` (icons, colours, `-l`), `cd`, `pwd`, `cat`, `mkdir`, `rm`, `cp`, `mv`, `tree`, `find`, `stat`, `du`, `df`, `sync`, `source`, `edit` (a full-screen editor) |
 | desktop | `desktop on` or `off`, `open` (an app, a folder, a file: `open .`), `wallpaper`, `notify` |
@@ -363,10 +363,11 @@ Delete `home.img` for a home directory as the initrd has it.
 ## The desktop
 
 [`kernel/gui/`](kernel/gui/) puts a desktop on the framebuffer: windows with
-rounded corners and soft shadows, a frosted top bar with the clock and the
-processor's load, a dock that magnifies under the pointer, notifications, and
-a launcher - Super on its own, or Ctrl+Space - that finds apps and files as
-you type.
+rounded corners and soft shadows, a frosted top bar with the clock (a click
+shows the month), the processor's load and a power button (Restart, Shut
+Down), a dock that magnifies under the pointer and frosts whatever is behind
+it, notifications, right-click menus, and a launcher - Super on its own, or
+Ctrl+Space - that finds apps and files as you type.
 
 **Compositing.** One task, `desktop`, owns the screen. It keeps a back buffer
 and a list of damaged rectangles, and redraws each by painting the scene's
@@ -390,11 +391,19 @@ to its edge (or with Super and the arrows), and minimize into the dock.
 Alt+Tab switches, Alt+F4 closes. Opening, closing and minimizing animate.
 
 **The apps:** Terminal; Files (places, crumbs, a grid or a list, double
-click to open); Text, an editor with highlighting for C, shell and Markdown
-that shares the terminal's clipboard; Monitor (load over the last minute,
-every task's share, the timer's health); Settings (wallpaper, accent colour,
-the terminal's theme, size and prompt - kept in `~/.config/desktop`);
-Calculator; About.
+click to open; new folders and files, renaming in place, a Trash); Text, an
+editor with highlighting for C, shell and Markdown, undo and redo, sharing
+the terminal's clipboard; Monitor (load over the last minute, every task's
+share, the timer's health); Settings (wallpaper, accent colour, the
+terminal's theme, size and prompt - kept in `~/.config/desktop`);
+Calculator; About; and Comet.
+
+**Comet** is the reference game the roadmap ends with, and the reason for
+the kernel under it: its frame loop is a periodic task, woken by the
+scheduler every 16 ticks, that draws each frame into a buffer of its own and
+swaps it with the one on screen - never while the desktop is copying it.
+The game shows its own timing as it plays: the frame rate, and how far the
+worst of the last 128 frames was from its 16 ms.
 
 **The terminal in a window.** The terminal emulator draws into any block of
 pixels and reports what it changed, so its window's content is drawn by the
