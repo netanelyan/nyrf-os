@@ -167,6 +167,109 @@ static EFI_GRAPHICS_OUTPUT_PROTOCOL *locate_gop(void)
     return gop;
 }
 
+/* -- stage 2a: the display mode ---------------------------------------------- */
+
+#define SETTINGS_PATH ((CHAR16 *)u"\\.config\\desktop")
+
+static UINT32 mode_count;
+static UINT16 mode_w[NYRF_MODES_MAX], mode_h[NYRF_MODES_MAX];
+
+/* The size ~/.config/desktop asks for, "display=1920x1080", from whichever
+ * FAT volume the firmware can read has that file: the home disk, when there
+ * is one. Settings writes it; it can only be acted on here, while the
+ * firmware still sets modes. 0 when nothing asks. */
+static void display_wish(UINT32 *want_w, UINT32 *want_h)
+{
+    *want_w = *want_h = 0;
+    EFI_GUID    fs_guid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
+    UINTN       n       = 0;
+    EFI_HANDLE *handles = NULL;
+    if (EFI_ERROR(BS->LocateHandleBuffer(2, &fs_guid, NULL, &n, &handles)) || handles == NULL) {
+        return;
+    }
+    for (UINTN i = 0; i < n && *want_w == 0; i++) {
+        EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs   = NULL;
+        EFI_FILE_PROTOCOL               *dir  = NULL;
+        EFI_FILE_PROTOCOL               *file = NULL;
+        if (EFI_ERROR(BS->HandleProtocol(handles[i], &fs_guid, (VOID **)&fs)) || EFI_ERROR(fs->OpenVolume(fs, &dir))) {
+            continue;
+        }
+        if (!EFI_ERROR(dir->Open(dir, &file, SETTINGS_PATH, EFI_FILE_MODE_READ, 0))) {
+            static char text[2048];
+            UINTN       len = sizeof(text) - 1;
+            if (!EFI_ERROR(file->Read(file, &len, text))) {
+                text[len] = '\0';
+                for (UINTN at = 0; at < len; at++) {
+                    const char *p = text + at;
+                    if ((at == 0 || p[-1] == '\n') && p[0] == 'd' && p[1] == 'i' && p[2] == 's' && p[3] == 'p' &&
+                        p[4] == 'l' && p[5] == 'a' && p[6] == 'y' && p[7] == '=') {
+                        UINT32 w = 0, h = 0;
+                        p += 8;
+                        while (*p >= '0' && *p <= '9') {
+                            w = w * 10 + (UINT32)(*p++ - '0');
+                        }
+                        if (*p == 'x') {
+                            p++;
+                            while (*p >= '0' && *p <= '9') {
+                                h = h * 10 + (UINT32)(*p++ - '0');
+                            }
+                        }
+                        *want_w = w, *want_h = h;
+                        break;
+                    }
+                }
+            }
+            file->Close(file);
+        }
+        dir->Close(dir);
+    }
+    BS->FreePool(handles);
+}
+
+/* Every mode worth offering - 32-bit pixels, from 800x600 to 2560x1600 -
+ * remembered for the kernel, and the one asked for, if offered, set. */
+static void choose_display(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop)
+{
+    UINT32 want_w, want_h;
+    display_wish(&want_w, &want_h);
+    int64_t pick = -1;
+    for (UINT32 m = 0; m < gop->Mode->MaxMode; m++) {
+        UINTN                                 size = 0;
+        EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *mi   = NULL;
+        if (EFI_ERROR(gop->QueryMode(gop, m, &size, &mi)) || mi == NULL) {
+            continue;
+        }
+        const UINT32 w = mi->HorizontalResolution, h = mi->VerticalResolution;
+        const int    usable = (mi->PixelFormat == 0 || mi->PixelFormat == 1) && w >= 800 && h >= 600 && w <= 2560 &&
+                           h <= 1600;
+        BS->FreePool(mi);
+        if (!usable) {
+            continue;
+        }
+        int seen = 0;
+        for (UINT32 k = 0; k < mode_count; k++) {
+            seen |= mode_w[k] == w && mode_h[k] == h;
+        }
+        if (!seen && mode_count < NYRF_MODES_MAX) {
+            mode_w[mode_count] = (UINT16)w, mode_h[mode_count] = (UINT16)h, mode_count++;
+        }
+        if (w == want_w && h == want_h && pick < 0) {
+            pick = m;
+        }
+    }
+    if (want_w == 0) {
+        return;
+    }
+    if (pick < 0) {
+        serial_printf("[boot]  display %ux%u asked for, not offered: staying as it is\n", (UINT64)want_w,
+                      (UINT64)want_h);
+    } else if ((UINT32)pick != gop->Mode->Mode) {
+        const EFI_STATUS st = gop->SetMode(gop, (UINT32)pick);
+        serial_printf("[boot]  display %ux%u, as ~/.config/desktop asks%s\n", (UINT64)want_w, (UINT64)want_h,
+                      EFI_ERROR(st) ? ": the firmware refused" : "");
+    }
+}
+
 /* Collapses the firmware's several ways of describing a pixel into the two the
  * kernel knows about, so that kernel/main.c never includes uefi.h and the
  * byte-order decision is made once, here, rather than in the drawing loop. */
@@ -486,7 +589,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_tab
     }
 
     /* Stage 2: framebuffer. */
-    EFI_GRAPHICS_OUTPUT_PROTOCOL         *gop  = locate_gop();
+    EFI_GRAPHICS_OUTPUT_PROTOCOL *gop = locate_gop();
+    choose_display(gop);
     EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *info = gop->Mode->Info;
     uint32_t                              fmt  = normalise_pixel_format(info);
 
@@ -561,6 +665,11 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_tab
     load_initrd(image_handle, &initrd_ptr, &initrd_size);
     bi->initrd_ptr  = initrd_ptr;
     bi->initrd_size = initrd_size;
+    bi->mode_count  = mode_count;
+    for (UINT32 k = 0; k < mode_count; k++) {
+        bi->mode_w[k] = mode_w[k];
+        bi->mode_h[k] = mode_h[k];
+    }
     /* The mmap_* fields are deliberately left for the loop below: the map is
      * about to be re-read, and filling them now would record a buffer state
      * that ExitBootServices is going to invalidate. */

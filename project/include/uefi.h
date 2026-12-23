@@ -266,7 +266,10 @@ typedef struct {
      * the first match - the right call for the framebuffer, where we want a
      * GOP and do not care which device provides it. */
     VOID *ProtocolsPerHandle;
-    VOID *LocateHandleBuffer;
+    /* SearchType 2 is ByProtocol: every handle with that protocol, in a pool
+     * buffer the caller frees. Used to find every FAT volume. */
+    EFI_STATUS (EFIAPI *LocateHandleBuffer)(UINT32 SearchType, EFI_GUID *Protocol, VOID *SearchKey,
+                                            UINTN *NoHandles, EFI_HANDLE **Buffer);
     EFI_STATUS (EFIAPI *LocateProtocol)(EFI_GUID *Protocol, VOID *Registration, VOID **Interface);
     VOID *InstallMultipleProtocolInterfaces;
     VOID *UninstallMultipleProtocolInterfaces;
@@ -374,15 +377,17 @@ typedef struct {
     UINTN                                 FrameBufferSize;
 } EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE;
 
-/* The graphics protocol itself. We use it purely as a way to *ask* about the
- * framebuffer - QueryMode, SetMode and Blt stay placeholders because the POC
- * accepts whatever mode the firmware has already set. */
-typedef struct {
-    VOID                              *QueryMode;
-    VOID                              *SetMode;
+/* The graphics protocol itself: the modes it offers (QueryMode, whose Info the
+ * caller frees), the one to use (SetMode), and the framebuffer of the one in
+ * use. Blt stays a placeholder: nothing is drawn through the firmware. */
+typedef struct EFI_GRAPHICS_OUTPUT_PROTOCOL EFI_GRAPHICS_OUTPUT_PROTOCOL;
+struct EFI_GRAPHICS_OUTPUT_PROTOCOL {
+    EFI_STATUS (EFIAPI *QueryMode)(EFI_GRAPHICS_OUTPUT_PROTOCOL *This, UINT32 ModeNumber, UINTN *SizeOfInfo,
+                                   EFI_GRAPHICS_OUTPUT_MODE_INFORMATION **Info);
+    EFI_STATUS (EFIAPI *SetMode)(EFI_GRAPHICS_OUTPUT_PROTOCOL *This, UINT32 ModeNumber);
     VOID                              *Blt;
     EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE *Mode;
-} EFI_GRAPHICS_OUTPUT_PROTOCOL;
+};
 
 /* ---------------------------------------------------------- loaded image -- */
 

@@ -36,6 +36,41 @@ uint32_t ui_palette[UIC_COUNT] = {
 };
 int ui_light;
 
+static uint16_t modes_w[NYRF_MODES_MAX], modes_h[NYRF_MODES_MAX];
+static int      modes;
+static int      scale = 1;
+
+int gui_scale(void)
+{
+    return scale;
+}
+
+/* scale=2 in ~/.config/desktop, read before anything is sized: the rest of
+ * the file is Settings' (settings_load). Only on a screen at least 2048
+ * wide, so that what is drawn is never under 1024. */
+static int wanted_scale(int phys_w)
+{
+    char    *data;
+    uint64_t len;
+    int      want = 1;
+    if (phys_w < 2048 || vfs_read_file(NYSH_HOME "/.config/desktop", NULL, &data, &len) != VFS_OK) {
+        return 1;
+    }
+    for (uint64_t i = 0; i + 7 < len; i++) {
+        if ((i == 0 || data[i - 1] == '\n') && memcmp(data + i, "scale=2", 7) == 0) {
+            want = 2;
+        }
+    }
+    kfree(data);
+    return want;
+}
+
+int gui_modes(const uint16_t **w, const uint16_t **h)
+{
+    *w = modes_w, *h = modes_h;
+    return modes;
+}
+
 void ui_set_light(int on)
 {
     ui_light = on != 0;
@@ -295,6 +330,21 @@ static void compose(rect_t r)
 
 static void present(rect_t r)
 {
+    if (scale == 2) {
+        /* Each pixel as four: two across, on two rows. */
+        for (int y = r.y; y < r.y + r.h; y++) {
+            const uint32_t *s = gui_screen->px + (size_t)y * (size_t)scr_w + r.x;
+            for (int k = 0; k < 2; k++) {
+                volatile uint32_t *d = fb + (size_t)(2 * y + k) * (size_t)fb_stride + 2 * r.x;
+                for (int i = 0; i < r.w; i++) {
+                    const uint32_t p = s[i];
+                    const uint32_t q = fb_rgb ? ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF) : p & 0xFFFFFF;
+                    d[2 * i] = d[2 * i + 1] = q;
+                }
+            }
+        }
+        return;
+    }
     for (int y = r.y; y < r.y + r.h; y++) {
         const uint32_t    *s = gui_screen->px + (size_t)y * (size_t)scr_w + r.x;
         volatile uint32_t *d = fb + (size_t)y * (size_t)fb_stride + r.x;
@@ -328,10 +378,10 @@ static surface_t *grab(void)
     }
     surface_t *s = surface_new(scr_w, scr_h);
     for (int y = 0; s != NULL && y < scr_h; y++) {
-        const volatile uint32_t *row = fb + (size_t)y * (size_t)fb_stride;
+        const volatile uint32_t *row = fb + (size_t)y * (size_t)scale * (size_t)fb_stride;
         uint32_t                *o   = s->px + (size_t)y * (size_t)s->stride;
         for (int x = 0; x < scr_w; x++) {
-            const uint32_t p = row[x];
+            const uint32_t p = row[x * scale];
             o[x] = 0xFF000000u | (fb_rgb ? ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF) : p & 0xFFFFFF);
         }
     }
@@ -532,7 +582,7 @@ static int      last_click_x, last_click_y, click_count;
 
 static void mouse(const input_event_t *ev)
 {
-    const int     x = MOUSE_X(ev->data), y = MOUSE_Y(ev->data), wheel = MOUSE_WHEEL(ev->data);
+    const int     x = MOUSE_X(ev->data) / scale, y = MOUSE_Y(ev->data) / scale, wheel = MOUSE_WHEEL(ev->data);
     const uint8_t now = ev->pressed, down = now & (uint8_t)~held, up = held & (uint8_t)~now;
     held              = now;
     if (x != mouse_x || y != mouse_y || cursor_hidden) {
@@ -660,8 +710,19 @@ int gui_started(void)
 
 void gui_init(const boot_info_t *bi)
 {
-    scr_w     = (int)bi->width;
-    scr_h     = (int)bi->height;
+    scale     = wanted_scale((int)bi->width);
+    scr_w     = (int)bi->width / scale;
+    scr_h     = (int)bi->height / scale;
+    /* The sizes on offer, smallest first, for Settings. */
+    modes = 0;
+    for (uint32_t i = 0; i < bi->mode_count && i < NYRF_MODES_MAX; i++) {
+        int at = modes++;
+        while (at > 0 && (uint32_t)modes_w[at - 1] * modes_h[at - 1] > (uint32_t)bi->mode_w[i] * bi->mode_h[i]) {
+            modes_w[at] = modes_w[at - 1], modes_h[at] = modes_h[at - 1];
+            at--;
+        }
+        modes_w[at] = bi->mode_w[i], modes_h[at] = bi->mode_h[i];
+    }
     fb        = (volatile uint32_t *)phys_to_virt(bi->fb_base);
     fb_stride = (int)bi->stride;
     fb_rgb    = bi->pixel_format != NYRF_PIXEL_BGRX;

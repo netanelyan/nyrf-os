@@ -597,6 +597,20 @@ Shift+Tab back, a click picks one, and letting go of Alt brings it to the
 front, out of the dock if it was there. A quick Alt+Tab is the old switch
 to the window behind ([`switcher.c`](kernel/gui/switcher.c)).
 
+**The screen's size.** The firmware sets a video mode, and the kernel has no
+way to change it once boot services are gone. So the choice is made in the
+boot loader ([`boot/main.c`](boot/main.c)). It lists every mode the firmware
+offers, from 800x600 to 2560x1600, and hands the list to the kernel. It also
+looks on every FAT volume the firmware can read for `\.config\desktop`,
+which on the home disk is the very file Settings writes, and sets the mode
+its `display=` line asks for. Settings' Display page shows the sizes,
+marks the one in use, and keeps the choice for the next start, with a
+Restart button. Screens 2048 wide and more can also be shown at 200%: the
+desktop is drawn at half the size and every pixel shown as four, the
+pointer's position halved to match. That is sharp rather than smooth, since
+nothing is redrawn at the higher density. Without a home disk the firmware's
+own size is used, and `make check` keeps it.
+
 **Dark or light.** Settings chooses between them, and the choice is kept.
 The interface's colours are a palette read at run time, not constants, so
 the switch redraws everything at once, its highlighting in Text included.
@@ -614,8 +628,8 @@ as tabs (Ctrl+T, Ctrl+W, Ctrl+Tab), find (Ctrl+F: every match marked,
 time or all), highlighting for C, shell and Markdown, undo and redo,
 sharing the terminal's clipboard; Viewer, for pictures; Monitor (load over
 the last minute, every task's share, the timer's health); Settings (dark or
-light, wallpaper, accent colour, the terminal's theme, size and prompt -
-kept in `~/.config/desktop`); Calculator; About; and Comet.
+light, wallpaper, accent colour, the terminal's theme, size and prompt,
+the screen's size and scale - kept in `~/.config/desktop`); Calculator; About; and Comet.
 
 **Pictures.** [`kernel/gfx/png.c`](kernel/gfx/png.c) decodes every kind of
 PNG: grey, RGB and palette images, with or without alpha or `tRNS`, at every

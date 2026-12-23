@@ -99,6 +99,7 @@ project/
     ├── gui/wm.c                  windows: focus, frames, drag, resize, snap, animation
     ├── gui/desktop.c             wallpapers, the top bar, the dock, toasts
     ├── gui/launcher.c, icons.c, widgets.c   search; icons; shared widgets
+    ├── gui/switcher.c            Alt+Tab: every window as it looks, to pick from
     ├── gui/app_web.c             Web: the browser
     ├── gui/app_*.c               Terminal, Files, Text, Viewer, Monitor,
     │                             Settings, Calculator, About, Comet

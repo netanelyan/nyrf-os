@@ -1,14 +1,16 @@
 /* Settings: how the desktop and the terminal look.
  *
- * Appearance - the wallpaper and the accent colour; Terminal - its theme,
- * text size and prompt; System - the dock and the animations. Everything
- * applies at once. The terminal's settings are carried out by the shell's
+ * Appearance - dark or light, the wallpaper and the accent colour;
+ * Terminal - its theme, text size and prompt; Display - the screen's size;
+ * System - the dock and the animations. Everything applies at once but the
+ * screen's size, which the boot loader sets as nyrf starts. The terminal's settings are carried out by the shell's
  * own task, at its next flush (term_request_theme), since the terminal is
  * the shell's. */
 
 #include "widgets.h"
 
 #include <kernel/cpu.h>
+#include <kernel/disk.h>
 #include <kernel/font.h>
 #include <kernel/fmt.h>
 #include <kernel/heap.h>
@@ -21,6 +23,8 @@
 #define SIDEBAR_W 184
 
 int ui_magnify = 1, ui_animate = 1;
+static int display_w, display_h; /* the size asked for from the next start; 0: none */
+static int display_scale = 1;    /* and the scale: 2 draws everything twice the size */
 
 static const uint32_t accents[] = { 0x7c9cff, 0xb58cff, 0xff7ab6, 0xff6b6b, 0xffa94d, 0x4fd18b, 0x3cc8d8 };
 #define ACCENTS ((int)(sizeof(accents) / sizeof(accents[0])))
@@ -28,8 +32,11 @@ static const uint32_t accents[] = { 0x7c9cff, 0xb58cff, 0xff7ab6, 0xff6b6b, 0xff
 static const struct {
     const char *label;
     int         icon;
-} pages[] = { { "Appearance", ICON_ABOUT }, { "Terminal", ICON_TERMINAL }, { "System", ICON_MONITOR } };
-#define PAGES 3
+} pages[] = { { "Appearance", ICON_ABOUT }, { "Terminal", ICON_TERMINAL }, { "Display", ICON_VIEWER },
+              { "System", ICON_MONITOR } };
+#define PAGES 4
+#define PAGE_DISPLAY 2
+#define PAGE_SYSTEM  3
 
 typedef struct {
     int page;
@@ -84,6 +91,28 @@ static rect_t font_rect(int i)
 static rect_t prompt_rect(int i)
 {
     return rect_make(SIDEBAR_W + 32 + (i % 4) * 104, 96 + theme_rows() * 60 + 120 + (i / 4) * 42, 96, 34);
+}
+
+static rect_t size_rect(int i)
+{
+    return rect_make(SIDEBAR_W + 32 + (i % 4) * 128, 122 + (i / 4) * 44, 120, 36);
+}
+
+static rect_t scale_rect(int rows, int i)
+{
+    return rect_make(SIDEBAR_W + 32 + i * 128, 122 + rows * 44 + 28, 120, 36);
+}
+
+static rect_t restart_rect(int rows)
+{
+    return rect_make(SIDEBAR_W + 32, 122 + rows * 44 + 128, 132, 34);
+}
+
+/* The size from the next start, in pixels: what is asked, else what is. */
+static void next_size(int *w, int *h)
+{
+    *w = display_w != 0 ? display_w : scr_w * gui_scale();
+    *h = display_w != 0 ? display_h : scr_h * gui_scale();
 }
 
 static rect_t toggle_rect(int i)
@@ -213,6 +242,65 @@ static void draw_system(canvas_t *c)
     }
 }
 
+/* Whether a size is the one in use, and whether it is the one chosen. */
+static int is_now(int w, int h)
+{
+    return w == scr_w * gui_scale() && h == scr_h * gui_scale();
+}
+
+static int is_chosen(int w, int h)
+{
+    return display_w != 0 ? w == display_w && h == display_h : is_now(w, h);
+}
+
+static void draw_display(canvas_t *c)
+{
+    heading(c, "Display", "How much fits on the screen. It is set as nyrf starts: a new size is used from then.");
+    const uint16_t *mw, *mh;
+    const int       n = gui_modes(&mw, &mh);
+    ui_section(c, SIDEBAR_W + 32, 108, "SIZE");
+    if (n == 0) {
+        text_draw(c, face_regular, 13, SIDEBAR_W + 32, 140, GFX_RGB(UI_TEXT2), "The firmware did not say which sizes it has.");
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        char label[32];
+        ksnprintf(label, sizeof(label), "%u \xC3\x97 %u", (unsigned)mw[i], (unsigned)mh[i]);
+        const rect_t r = size_rect(i);
+        ui_button(c, r, label, is_chosen(mw[i], mh[i]), 0);
+        if (is_now(mw[i], mh[i])) {
+            gfx_circle(c, FX(r.x + r.w - 9), FX(r.y + 9), FX(3), GFX_RGB(is_chosen(mw[i], mh[i]) ? 0x0b0c10 : ui_accent));
+        }
+    }
+    const int rows = (n + 3) / 4;
+    int       nw, nh;
+    next_size(&nw, &nh);
+    /* Twice the size: for screens 2048 wide and more, where 100% is small. */
+    ui_section(c, SIDEBAR_W + 32, scale_rect(rows, 0).y - 12, "SCALE");
+    for (int i = 0; i < 2; i++) {
+        const int big = nw >= 2048;
+        ui_button(c, scale_rect(rows, i), i ? "200%" : "100%", (i ? 2 : 1) == (big ? display_scale : 1), 0);
+        if (i == 1 && !big) {
+            gfx_rrect(c, scale_rect(rows, 1).x, scale_rect(rows, 1).y, 120, 36, 8, gfx_rgba(UI_WINDOW, 150));
+        }
+    }
+    const int pending = !is_now(nw, nh) || (nw >= 2048 ? display_scale : 1) != gui_scale();
+    char      line[160];
+    ksnprintf(line, sizeof(line), "Now %d \xC3\x97 %d at %d%%, marked with a dot.", scr_w * gui_scale(),
+              scr_h * gui_scale(), gui_scale() * 100);
+    if (pending) {
+        ksnprintf(line, sizeof(line), "Now %d \xC3\x97 %d at %d%%; %d \xC3\x97 %d at %d%% from the next start.",
+                  scr_w * gui_scale(), scr_h * gui_scale(), gui_scale() * 100, nw, nh,
+                  (nw >= 2048 ? display_scale : 1) * 100);
+        ui_button(c, restart_rect(rows), "Restart now", 1, 0);
+    }
+    text_draw(c, face_regular, 13, SIDEBAR_W + 32, restart_rect(rows).y - 14, GFX_RGB(UI_TEXT2), line);
+    if (!persist_available()) {
+        text_draw(c, face_regular, 12, SIDEBAR_W + 32, restart_rect(rows).y + 64, GFX_RGB(UI_TEXT3),
+                  "There is no home disk to keep the choice on, so nyrf starts at the firmware's size.");
+    }
+}
+
 static void s_draw(window_t *w, canvas_t *c)
 {
     set_t *s = S(w);
@@ -229,6 +317,8 @@ static void s_draw(window_t *w, canvas_t *c)
         draw_appearance(c);
     } else if (s->page == 1) {
         draw_terminal(c);
+    } else if (s->page == PAGE_DISPLAY) {
+        draw_display(c);
     } else {
         draw_system(c);
     }
@@ -283,6 +373,20 @@ void settings_load(void)
                 ui_accent = hex(v) & 0xFFFFFF;
             } else if (strcmp(k, "mode") == 0) {
                 ui_set_light(strcmp(v, "light") == 0);
+            } else if (strcmp(k, "display") == 0) {
+                int dw = 0, dh = 0;
+                const char *p = v;
+                while (*p >= '0' && *p <= '9') {
+                    dw = dw * 10 + (*p++ - '0');
+                }
+                if (*p++ == 'x') {
+                    while (*p >= '0' && *p <= '9') {
+                        dh = dh * 10 + (*p++ - '0');
+                    }
+                }
+                display_w = dw, display_h = dh;
+            } else if (strcmp(k, "scale") == 0) {
+                display_scale = v[0] == '2' ? 2 : 1;
             } else if (strcmp(k, "magnify") == 0) {
                 ui_magnify = v[0] == '1';
             } else if (strcmp(k, "animate") == 0) {
@@ -308,7 +412,7 @@ static const char *want_theme, *want_font;
 
 void settings_save(void)
 {
-    char        text[512], wallpaper[VFS_PATH_MAX + 8];
+    char        text[1024], wallpaper[VFS_PATH_MAX + 8];
     const char *picture = gui_wallpaper_picture();
     if (picture != NULL) {
         ksnprintf(wallpaper, sizeof(wallpaper), "file:%s", picture);
@@ -320,6 +424,15 @@ void settings_save(void)
               wallpaper, (unsigned)ui_accent, ui_light ? "light" : "dark", ui_magnify, ui_animate,
               want_theme != NULL ? want_theme : term_theme()->name, want_font != NULL ? want_font : term_font_name(),
               prompt_themes[nysh_prompt_theme].name);
+    if (display_w != 0) {
+        /* Read by the boot loader too, from the home disk: boot/main.c. */
+        const size_t at = strlen(text);
+        ksnprintf(text + at, sizeof(text) - at, "display=%dx%d\n", display_w, display_h);
+    }
+    if (display_scale == 2) {
+        const size_t at = strlen(text);
+        ksnprintf(text + at, sizeof(text) - at, "scale=2\n"); /* read by gui.c as the desktop starts */
+    }
     vfs_mkdir_p(NYSH_HOME "/.config", NULL);
     vfs_write_file(SETTINGS_FILE, NULL, text, strlen(text), 0);
 }
@@ -411,6 +524,35 @@ static void s_event_inner(window_t *w, const gui_event_t *e)
                 gui_redraw(w);
                 return;
             }
+        }
+    } else if (s->page == PAGE_DISPLAY) {
+        const uint16_t *mw, *mh;
+        const int       n = gui_modes(&mw, &mh);
+        for (int i = 0; i < n; i++) {
+            if (rect_contains(size_rect(i), e->x, e->y)) {
+                display_w = mw[i], display_h = mh[i];
+                settings_save();
+                persist_sync();
+                gui_redraw(w);
+                return;
+            }
+        }
+        const int rows = (n + 3) / 4;
+        int       nw, nh;
+        next_size(&nw, &nh);
+        for (int i = 0; i < 2; i++) {
+            if (rect_contains(scale_rect(rows, i), e->x, e->y) && (i == 0 || nw >= 2048)) {
+                display_scale = i ? 2 : 1;
+                settings_save();
+                persist_sync();
+                gui_redraw(w);
+                return;
+            }
+        }
+        const int pending = !is_now(nw, nh) || (nw >= 2048 ? display_scale : 1) != gui_scale();
+        if (pending && rect_contains(restart_rect(rows), e->x, e->y)) {
+            gui_notify("Restarting", "Saving your home directory first.");
+            power_reboot();
         }
     } else {
         for (int i = 0; i < 2; i++) {

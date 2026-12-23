@@ -45,6 +45,8 @@
 #define NYRF_PIXEL_RGBX 0 /* byte 0 = red,  byte 1 = green, byte 2 = blue */
 #define NYRF_PIXEL_BGRX 1 /* byte 0 = blue, byte 1 = green, byte 2 = red  */
 
+#define NYRF_MODES_MAX 32
+
 typedef struct {
     /* Checked first by the kernel; see NYRF_BOOTINFO_MAGIC above. Kept at
      * offset 0 so that a wrong pointer is detected by reading the very first
@@ -93,6 +95,14 @@ typedef struct {
      * filesystem. */
     uint64_t initrd_ptr;
     uint64_t initrd_size;
+
+    /* The display modes the firmware offers, as widths and heights, for
+     * Settings to choose from. Which one is in use was decided before the
+     * kernel started (boot/main.c): a display= line in ~/.config/desktop,
+     * found on any FAT volume the firmware can read - the home disk. */
+    uint32_t mode_count;
+    uint16_t mode_w[NYRF_MODES_MAX];
+    uint16_t mode_h[NYRF_MODES_MAX];
 } __attribute__((packed)) boot_info_t;
 
 /* The two halves are built by two compiler invocations with two different
@@ -108,7 +118,8 @@ typedef struct {
  * that keeps every existing offset valid. A failure here is not a nuisance to
  * silence; it means the two halves have stopped agreeing on what they are
  * passing each other. */
-_Static_assert(sizeof(boot_info_t) == 88, "boot_info_t layout changed");
+_Static_assert(sizeof(boot_info_t) == 88 + 4 + 4 * NYRF_MODES_MAX, "boot_info_t layout changed");
+_Static_assert(offsetof(boot_info_t, mode_count) == 88, "mode_count moved");
 _Static_assert(offsetof(boot_info_t, fb_base) == 8, "fb_base moved");
 _Static_assert(offsetof(boot_info_t, stride) == 32, "stride moved");
 _Static_assert(offsetof(boot_info_t, mmap_ptr) == 40, "mmap_ptr moved");

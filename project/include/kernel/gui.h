@@ -115,6 +115,12 @@ extern uint32_t ui_palette[UIC_COUNT];
 extern int      ui_light;
 void            ui_set_light(int on); /* and everything drawn again */
 
+/* The display sizes the firmware offers (boot_info_t), smallest first. */
+int gui_modes(const uint16_t **w, const uint16_t **h);
+/* 1, or 2: the desktop drawn at half the screen's size and shown doubled,
+ * for large screens (scale=2 in ~/.config/desktop, from the next start). */
+int gui_scale(void);
+
 #define UI_WINDOW (ui_palette[UIC_WINDOW]) /* content */
 #define UI_TITLE  (ui_palette[UIC_TITLE])  /* title bars */
 #define UI_CARD   (ui_palette[UIC_CARD])
