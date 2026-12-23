@@ -92,7 +92,8 @@ int  launcher_mouse(int x, int y, uint8_t down);
 #define ICON_CODE     9
 #define ICON_TEXT     10
 #define ICON_EDITOR   11 /* the Text app's */
-#define ICON_COUNT    12
+#define ICON_COMET    12
+#define ICON_COUNT    13
 
 /* An icon size x size, from a cache; NULL if memory is short. */
 const surface_t *icon_get(int id, int size);

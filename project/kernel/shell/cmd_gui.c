@@ -114,7 +114,8 @@ static void complete_open(int argi, char **argv, completion_t *out)
 {
     (void)argv;
     (void)argi;
-    static const char *const apps[] = { "files", "monitor", "settings", "calculator", "about", "terminal", "text" };
+    static const char *const apps[] = { "files", "monitor", "settings", "calculator", "about", "terminal", "text",
+                                        "comet" };
     const char              *word   = nysh_completing_word();
     for (unsigned i = 0; i < sizeof(apps) / sizeof(apps[0]); i++) {
         if (strncmp(apps[i], word, strlen(word)) == 0) {

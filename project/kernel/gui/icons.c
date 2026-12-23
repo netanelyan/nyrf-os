@@ -187,6 +187,19 @@ static void render(canvas_t *c, int id, int x, int y, int size)
         path_fill(c, &p, GFX_RGB(0x8a4b00));
         break;
     }
+    case ICON_COMET: {
+        base(c, x, y, size, 0x26306e, 0x0b0f2a);
+        /* A tail of fading discs, then the head, bright. */
+        for (int k = 0; k < 6; k++) {
+            const int32_t cx = U(44 - k * 5) + FX(x), cy = U(20 + k * 5) + FX(y);
+            gfx_circle(c, cx, cy, U(7 - k) + 128, gfx_rgba(0x7cc8ff, (uint32_t)(150 - k * 22)));
+        }
+        gfx_circle(c, U(44) + FX(x), U(20) + FX(y), U(8), gfx_rgba(0x7cc8ff, 120));
+        gfx_circle(c, U(44) + FX(x), U(20) + FX(y), U(5), GFX_RGB(0xf2fbff));
+        gfx_circle(c, U(17) + FX(x), U(46) + FX(y), U(2), gfx_rgba(0xFFFFFF, 160));
+        gfx_circle(c, U(26) + FX(x), U(14) + FX(y), U(1) + 64, gfx_rgba(0xFFFFFF, 120));
+        break;
+    }
     case ICON_FOLDER:
         path_rrect(&p, U(5) + FX(x), U(10) + FX(y), U(24), U(12), U(4));
         path_rrect(&p, U(5) + FX(x), U(14) + FX(y), U(54), U(40), U(5));

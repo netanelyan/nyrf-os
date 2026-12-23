@@ -147,7 +147,7 @@ int gui_request(int kind, int arg, const char *a, const char *b);
 /* For apps that take keys: is this window the focused one? */
 int gui_focused(const window_t *w);
 
-extern const app_t app_terminal, app_files, app_monitor, app_settings, app_about, app_calc;
+extern const app_t app_terminal, app_files, app_monitor, app_settings, app_about, app_calc, app_comet;
 const app_t       *gui_app_by_name(const char *name);
 
 /* Wallpapers, by name; Settings and the shell pick one. */
