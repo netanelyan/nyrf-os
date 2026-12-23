@@ -275,6 +275,20 @@ static void render(canvas_t *c, int id, int x, int y, int size)
         path_fill_gradient(c, &p, GFX_RGB(0xffffff), GFX_RGB(0xdfe7f3));
         break;
     }
+    case ICON_MUSIC: {
+        base(c, x, y, size, 0xff5f8f, 0x8a2be2);
+        /* Two notes, beamed. */
+        path_circle(&p, U(22) + FX(x), U(45) + FX(y), U(6));
+        path_circle(&p, U(42) + FX(x), U(41) + FX(y), U(6));
+        const int16_t stem1[] = { 25, 18, 28, 18, 28, 45, 25, 45 };
+        const int16_t stem2[] = { 45, 14, 48, 14, 48, 41, 45, 41 };
+        const int16_t beam[]  = { 25, 17, 48, 12, 48, 20, 25, 25 };
+        poly(&p, stem1, 4, size, x, y);
+        poly(&p, stem2, 4, size, x, y);
+        poly(&p, beam, 4, size, x, y);
+        path_fill(c, &p, gfx_rgba(0xFFFFFF, 245));
+        break;
+    }
     case ICON_PICTURE: {
         /* A picture in a list: the print alone. */
         path_rrect(&p, U(7) + FX(x), U(12) + FX(y), U(50), U(40), U(5));

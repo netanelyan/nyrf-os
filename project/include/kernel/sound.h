@@ -8,7 +8,11 @@
  * voices, each a buffer of samples made once.
  *
  * The sounds are made, not recorded: tones with envelopes, noise through a
- * falling filter - for Comet, the shell (beep) and the desktop. */
+ * falling filter - for Comet, the shell (beep) and the desktop.
+ *
+ * Music comes as a stream: stereo frames at 48 kHz, written by a player
+ * into two seconds of ring and taken by the mixer as the card wants them.
+ * One player at a time has it. */
 #ifndef NYRF_SOUND_H
 #define NYRF_SOUND_H
 
@@ -30,5 +34,15 @@ void        sound_play(int sfx);
 void        sound_tone(int hz, int ms);   /* a beep, of any pitch */
 void        sound_set_volume(int percent);
 int         sound_volume(void);
+
+#define SOUND_RATE 48000
+int      sound_stream_open(void);  /* 1 if the stream is now the caller's; 0 if no card, or taken */
+void     sound_stream_close(void);
+uint32_t sound_stream_space(void); /* frames that fit in the ring now */
+uint32_t sound_stream_write(const int16_t *lr, uint32_t frames);
+void     sound_stream_pause(int paused);
+void     sound_stream_flush(void);  /* what is queued, dropped - for a seek - and the count started again */
+uint64_t sound_stream_played(void); /* frames the mixer has taken since open or flush */
+int      sound_scope(int16_t *out, int n); /* the last n frames mixed, as one channel */
 
 #endif /* NYRF_SOUND_H */

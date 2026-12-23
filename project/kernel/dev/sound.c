@@ -170,6 +170,18 @@ static struct {
     int16_t       *owned; /* a tone's buffer, freed when it ends */
 } voice[VOICES];
 
+/* The stream: frames numbered from 0 as written (head) and taken (tail); the
+ * ring holds the ones between. One writer, the mixer the one reader. */
+#define STREAM 96000
+static int16_t          *stream_buf;
+static volatile uint32_t stream_head, stream_tail;
+static volatile int      stream_taken, stream_paused;
+static volatile uint64_t stream_played;
+
+#define SCOPE 2048
+static int16_t  scope[SCOPE];
+static uint32_t scope_at;
+
 static uint32_t lcg = 2463534242u;
 
 static int noise(void)
@@ -311,6 +323,86 @@ const char *sound_describe(void)
     return describe_text;
 }
 
+int sound_stream_open(void)
+{
+    if (!present) {
+        return 0;
+    }
+    if (stream_buf == NULL) {
+        stream_buf = kmalloc(STREAM * 4);
+        if (stream_buf == NULL) {
+            return 0;
+        }
+    }
+    sched_preempt_disable();
+    const int ok = !stream_taken;
+    if (ok) {
+        stream_taken  = 1;
+        stream_paused = 0;
+        stream_tail   = stream_head;
+        stream_played = 0;
+    }
+    sched_preempt_enable();
+    return ok;
+}
+
+void sound_stream_close(void)
+{
+    sched_preempt_disable();
+    stream_tail  = stream_head;
+    stream_taken = 0;
+    sched_preempt_enable();
+}
+
+uint32_t sound_stream_space(void)
+{
+    return stream_taken ? STREAM - (stream_head - stream_tail) : 0;
+}
+
+uint32_t sound_stream_write(const int16_t *lr, uint32_t frames)
+{
+    const uint32_t space = sound_stream_space();
+    frames               = frames < space ? frames : space;
+    uint32_t h           = stream_head;
+    for (uint32_t i = 0; i < frames; i++, h++) {
+        stream_buf[(h % STREAM) * 2]     = lr[i * 2];
+        stream_buf[(h % STREAM) * 2 + 1] = lr[i * 2 + 1];
+    }
+    __asm__ volatile("" ::: "memory"); /* the frames in place before the mixer may see them */
+    stream_head = h;
+    return frames;
+}
+
+void sound_stream_pause(int paused)
+{
+    stream_paused = paused;
+}
+
+void sound_stream_flush(void)
+{
+    sched_preempt_disable();
+    stream_tail   = stream_head;
+    stream_played = 0;
+    sched_preempt_enable();
+}
+
+uint64_t sound_stream_played(void)
+{
+    return stream_played;
+}
+
+int sound_scope(int16_t *out, int n)
+{
+    n = n > SCOPE ? SCOPE : n;
+    sched_preempt_disable();
+    const uint32_t at = scope_at;
+    for (int i = 0; i < n; i++) {
+        out[i] = scope[(at + SCOPE - (uint32_t)n + (uint32_t)i) % SCOPE];
+    }
+    sched_preempt_enable();
+    return n;
+}
+
 static uint32_t lpib(void)
 {
     return *(volatile uint32_t *)(sd + 0x04) % RING;
@@ -322,7 +414,7 @@ static void mix(uint32_t from, uint32_t to)
     int16_t *freed[VOICES];
     int      nfreed = 0;
     for (uint32_t f = from; f != to; f = (f + 1) % FRAMES) {
-        int32_t s = 0;
+        int32_t s = 0, l, r;
         sched_preempt_disable();
         for (int v = 0; v < VOICES; v++) {
             if (voice[v].pcm == NULL) {
@@ -337,12 +429,23 @@ static void mix(uint32_t from, uint32_t to)
                 voice[v].owned = NULL;
             }
         }
+        l = r = s;
+        if (stream_taken && !stream_paused && stream_tail != stream_head) {
+            const uint32_t i = stream_tail % STREAM;
+            l += stream_buf[i * 2];
+            r += stream_buf[i * 2 + 1];
+            stream_tail++;
+            stream_played++;
+        }
         sched_preempt_enable();
-        s = s * volume / 100;
-        s = s > 32767 ? 32767 : s < -32768 ? -32768 : s;
+        l = l * volume / 100;
+        r = r * volume / 100;
+        l = l > 32767 ? 32767 : l < -32768 ? -32768 : l;
+        r = r > 32767 ? 32767 : r < -32768 ? -32768 : r;
         int16_t *page = ring_page[f / 1024];
-        page[(f % 1024) * 2]     = (int16_t)s;
-        page[(f % 1024) * 2 + 1] = (int16_t)s;
+        page[(f % 1024) * 2]     = (int16_t)l;
+        page[(f % 1024) * 2 + 1] = (int16_t)r;
+        scope[scope_at++ % SCOPE] = (int16_t)((l + r) / 2);
     }
     for (int i = 0; i < nfreed; i++) {
         kfree(freed[i]);

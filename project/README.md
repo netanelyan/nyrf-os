@@ -692,8 +692,8 @@ time or all), highlighting for C, shell and Markdown, undo and redo,
 sharing the terminal's clipboard; Viewer, for pictures; Monitor (load over
 the last minute, every task's share, the timer's health); Settings (dark or
 light, wallpaper, accent colour, the terminal's theme, size and prompt,
-the screen's size and scale - kept in `~/.config/desktop`); Weather; Calculator;
-About; and Comet.
+the screen's size and scale - kept in `~/.config/desktop`); Music; Weather;
+Calculator; About; and Comet.
 
 **Weather** takes a city and Enter, and shows the weather there now, the
 next twelve hours and the next seven days. Each day's low and high sit on
@@ -704,6 +704,35 @@ looked up with Open-Meteo's geocoding, then the forecast is fetched over
 HTTPS by a task of its own, read with a JSON reader that builds no tree
 ([`kernel/lib/json.c`](kernel/lib/json.c)), and fetched again every fifteen
 minutes. The place is kept in `~/.config/weather`.
+
+**Sound** is Intel High Definition Audio
+([`kernel/dev/sound.c`](kernel/dev/sound.c)). The controller is found on
+PCI and its codec walked for an output pin and the converter behind it.
+One output stream runs from boot: 48 kHz, 16-bit stereo, round a 64 KiB
+ring. A task wakes every 5 ms and mixes 40 ms ahead of where the card is
+reading. It mixes up to eight short sounds made at boot (Comet's, the
+desktop's chime, `beep`) with one stream of music. A player writes the
+music into a two-second ring, and the mixer takes it a frame at a time. It
+can be paused, and flushed for a seek. `volume` sets how loud.
+
+**Music** plays the WAV files in `~/Music` and `~/Downloads`, and any opened
+from Files or with `open song.wav`. They are listed by title, from the
+file's INFO tags if it has them, or from its name and folder if not. A task
+of its own reads a song a piece at a time where it lies. It takes any PCM -
+8, 16, 24 or 32 bits, integer or float, one channel or several, at any rate
+- and turns it into 48 kHz stereo with linear interpolation. The window
+shows what is heard as a line drawn as it is mixed, and a record that turns
+in the song's colours. It has a bar to seek on, shuffle, repeat and a
+volume slider. Space, the arrows, N, P, S and R work too. Closing the window
+stops the music.
+
+The home comes with one song, *First Light* (22 s). It was made, not
+recorded, by [`tools/song.py`](tools/song.py): a plucked melody in D major
+over a plucked bass, an arpeggio, a pad and a soft kick, in plain Python.
+Played in QEMU with its sound recorded to a file, a test tone comes back as
+it went in: 440 Hz left and 660 Hz right from a 44.1 kHz file, at the level
+the volume says, with no gap. The same holds for 8-bit mono at 22 050 Hz,
+float at 48 kHz, a pause and a seek.
 
 **Pictures.** [`kernel/gfx/png.c`](kernel/gfx/png.c) decodes every kind of
 PNG: grey, RGB and palette images, with or without alpha or `tRNS`, at every

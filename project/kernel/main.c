@@ -45,6 +45,7 @@
 #include <kernel/input.h>
 #include <kernel/shell.h>
 #include <kernel/terminal.h>
+#include <kernel/nysh.h>
 #include <kernel/vfs.h>
 #include <kernel/gui.h>
 #include <kernel/disk.h>
@@ -263,6 +264,9 @@ void kernel_main(boot_info_t *bi_phys)
 
     /* The home directory as it was left, if a disk keeps it. */
     persist_init();
+    /* The folders a home has - on a disk kept from before they were thought of, too. */
+    vfs_mkdir_p(NYSH_HOME "/Music", NULL);
+    vfs_mkdir_p(NYSH_HOME "/Downloads", NULL);
     net_init();
     sound_init();
     usb_init();

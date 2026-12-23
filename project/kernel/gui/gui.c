@@ -550,6 +550,8 @@ static void run_requests(void)
                     files_open_path(r->text[0]);
                 } else if (viewer_handles(node->name)) {
                     viewer_open_path(r->text[0]);
+                } else if (music_handles(node->name)) {
+                    music_open_path(r->text[0]);
                 } else {
                     editor_open_path(r->text[0]);
                 }

@@ -71,6 +71,8 @@ static const struct {
 } places[] = {
     { "Home", NYSH_HOME },
     { "Pictures", NYSH_HOME "/Pictures" },
+    { "Music", NYSH_HOME "/Music" },
+    { "Downloads", NYSH_HOME "/Downloads" },
     { "Notes", NYSH_HOME "/notes" },
     { "Projects", NYSH_HOME "/projects" },
     { "System", "/etc" },
@@ -173,6 +175,7 @@ static int is_code(const char *name)
 static int icon_of(const vfs_dirent_t *e)
 {
     return e->type == VFS_DIR ? ICON_FOLDER : viewer_handles(e->name) ? ICON_PICTURE
+                                  : music_handles(e->name)             ? ICON_MUSIC
                                   : is_code(e->name)                   ? ICON_CODE
                                                                        : ICON_TEXT;
 }
@@ -440,6 +443,8 @@ static void open_item(window_t *w, int i)
         go(w, path, 1);
     } else if (viewer_handles(f->items[i].name)) {
         viewer_open_path(path);
+    } else if (music_handles(f->items[i].name)) {
+        music_open_path(path);
     } else {
         editor_open_path(path);
     }

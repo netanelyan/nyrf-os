@@ -103,7 +103,8 @@ void switcher_paint(canvas_t *c);
 #define ICON_PICTURE  14 /* a picture in a file list */
 #define ICON_WEB      15
 #define ICON_WEATHER  16
-#define ICON_COUNT    17
+#define ICON_MUSIC    17
+#define ICON_COUNT    18
 
 /* An icon size x size, from a cache; NULL if memory is short. */
 const surface_t *icon_get(int id, int size);
@@ -122,6 +123,8 @@ void       web_open_url(const char *url);
 int        picture_load(const char *path, surface_t **mip, int max, const char **why);
 extern char ui_wallpaper_file[];
 int        viewer_handles(const char *name);
+int        music_handles(const char *name);
+void       music_open_path(const char *path);
 
 int gui_started(void);
 void terminal_attach(void);
