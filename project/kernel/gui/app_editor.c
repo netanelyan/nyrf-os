@@ -4,7 +4,8 @@
  * Lines are kept apart, each its own buffer, as in the shell's edit.
  * Selection with the mouse or Shift and the arrows; Ctrl+C, X and V share
  * the terminal's clipboard, so text moves between them; Ctrl+A selects
- * everything, Ctrl+S saves. C, shell and Markdown are coloured. */
+ * everything, Ctrl+S saves, Ctrl+Z undoes and Ctrl+Y redoes. C, shell and
+ * Markdown are coloured. */
 
 #include "widgets.h"
 
@@ -18,6 +19,16 @@
 #define STATUS_H  26
 #define LINES_MAX 20000
 #define LINE_H    18
+#define UNDO_MAX  40
+
+/* A state to go back to: the whole text, and where the cursor was. Text
+ * files here are kilobytes, so a copy each time is simpler than a log of
+ * edits and costs little. */
+typedef struct {
+    char    *text;
+    uint32_t len;
+    int      cy, cx;
+} snap_t;
 
 typedef struct {
     char *t;
@@ -37,6 +48,10 @@ typedef struct {
     int     dragging;
     int     hover_save;
     char    note[64]; /* "Saved", or why not */
+    snap_t  undo[UNDO_MAX], redo[UNDO_MAX];
+    int     nundo, nredo;
+    int     last_kind; /* what the last edit was, so a run of typing is one step */
+    uint64_t last_ms;
 } ed_t;
 
 #define LANG_TEXT 0
@@ -102,6 +117,8 @@ static void clear(ed_t *e)
     e->nlines = 0;
 }
 
+static void forget_history(ed_t *e);
+
 static int ends_with(const char *s, const char *tail)
 {
     const size_t a = strlen(s), b = strlen(tail);
@@ -110,6 +127,7 @@ static int ends_with(const char *s, const char *tail)
 
 static void load(ed_t *e, const char *path)
 {
+    forget_history(e);
     clear(e);
     ksnprintf(e->path, sizeof(e->path), "%s", path);
     char    *data;
@@ -163,6 +181,123 @@ static void save(ed_t *e)
     }
     e->modified = 0;
     ksnprintf(e->note, sizeof(e->note), "Saved");
+}
+
+/* -- undo ------------------------------------------------------------------------------------------- */
+
+static int snap_take(const ed_t *e, snap_t *sn)
+{
+    uint32_t total = 0;
+    for (int i = 0; i < e->nlines; i++) {
+        total += (uint32_t)e->lines[i].n + 1;
+    }
+    sn->text = kmalloc(total + 1);
+    if (sn->text == NULL) {
+        return 0;
+    }
+    uint32_t o = 0;
+    for (int i = 0; i < e->nlines; i++) {
+        memcpy(sn->text + o, e->lines[i].t, (size_t)e->lines[i].n);
+        o += (uint32_t)e->lines[i].n;
+        sn->text[o++] = '\n';
+    }
+    sn->len = o > 0 ? o - 1 : 0; /* the last line has no newline of its own */
+    sn->cy  = e->cy;
+    sn->cx  = e->cx;
+    return 1;
+}
+
+static void snap_free(snap_t *sn)
+{
+    kfree(sn->text);
+    sn->text = NULL;
+}
+
+static void clear(ed_t *e);
+
+static void snap_restore(ed_t *e, const snap_t *sn)
+{
+    clear(e);
+    uint32_t start = 0;
+    for (uint32_t i = 0; i <= sn->len; i++) {
+        if (i == sn->len || sn->text[i] == '\n') {
+            insert_line(e, e->nlines, sn->text + start, (int)(i - start));
+            start = i + 1;
+        }
+    }
+    if (e->nlines == 0) {
+        insert_line(e, 0, "", 0);
+    }
+    e->cy  = sn->cy < e->nlines ? sn->cy : e->nlines - 1;
+    e->cx  = sn->cx <= e->lines[e->cy].n ? sn->cx : e->lines[e->cy].n;
+    e->sel = 0;
+}
+
+static void push(snap_t *stack, int *n, snap_t sn)
+{
+    if (*n == UNDO_MAX) {
+        snap_free(&stack[0]);
+        memmove(stack, stack + 1, sizeof(snap_t) * (UNDO_MAX - 1));
+        (*n)--;
+    }
+    stack[(*n)++] = sn;
+}
+
+#define EDIT_TYPE   1
+#define EDIT_DELETE 2
+#define EDIT_OTHER  3
+
+/* Before an edit: keep the state it changes - unless it continues a run
+ * of the same kind, typed without a pause, which undoes as one. */
+static void checkpoint(ed_t *e, int kind)
+{
+    const uint64_t now = gui_now_ms();
+    if (kind != EDIT_OTHER && kind == e->last_kind && now - e->last_ms < 1500) {
+        e->last_ms = now;
+        return;
+    }
+    snap_t sn;
+    if (!snap_take(e, &sn)) {
+        return;
+    }
+    push(e->undo, &e->nundo, sn);
+    while (e->nredo > 0) {
+        snap_free(&e->redo[--e->nredo]);
+    }
+    e->last_kind = kind;
+    e->last_ms   = now;
+}
+
+/* Undo (from undo to redo) or redo (the other way). */
+static void step(ed_t *e, int back)
+{
+    snap_t *from = back ? e->undo : e->redo, *to = back ? e->redo : e->undo;
+    int    *nf = back ? &e->nundo : &e->nredo, *nt = back ? &e->nredo : &e->nundo;
+    if (*nf == 0) {
+        ksnprintf(e->note, sizeof(e->note), back ? "Nothing to undo" : "Nothing to redo");
+        return;
+    }
+    snap_t now;
+    if (!snap_take(e, &now)) {
+        return;
+    }
+    push(to, nt, now);
+    snap_t sn = from[--(*nf)];
+    snap_restore(e, &sn);
+    snap_free(&sn);
+    e->modified  = 1;
+    e->last_kind = 0;
+}
+
+static void forget_history(ed_t *e)
+{
+    while (e->nundo > 0) {
+        snap_free(&e->undo[--e->nundo]);
+    }
+    while (e->nredo > 0) {
+        snap_free(&e->redo[--e->nredo]);
+    }
+    e->last_kind = 0;
 }
 
 /* -- selection and editing ---------------------------------------------------------------------- */
@@ -697,14 +832,23 @@ static void e_event(window_t *w, const gui_event_t *ev)
         e->note[0]      = '\0';
         switch (ev->key) {
         case 0x13: save(e); break;                                       /* Ctrl+S */
+        case 0x1A: step(e, 1); break;                                    /* Ctrl+Z */
+        case 0x19: step(e, 0); break;                                    /* Ctrl+Y */
         case 0x01:                                                       /* Ctrl+A */
             e->ay = 0, e->ax = 0, e->cy = e->nlines - 1, e->cx = e->lines[e->cy].n, e->sel = 1;
             break;
         case 0x03: copy_selection(e); break;                             /* Ctrl+C */
-        case 0x18: copy_selection(e); delete_selection(e); break;        /* Ctrl+X */
+        case 0x18:                                                       /* Ctrl+X */
+            if (has_selection(e)) {
+                checkpoint(e, EDIT_OTHER);
+                copy_selection(e);
+                delete_selection(e);
+            }
+            break;
         case 0x16: {                                                     /* Ctrl+V */
             size_t      n;
             const char *s = nysh_clipboard(&n);
+            checkpoint(e, EDIT_OTHER);
             insert_text(e, s, (int)n);
             break;
         }
@@ -755,13 +899,14 @@ static void e_event(window_t *w, const gui_event_t *ev)
             break;
         }
         case KEY_END:  e->cx = l->n; moved = 1; break;
-        case '\n':     newline(e); break;
-        case '\b':     backspace(e); break;
-        case KEY_DELETE: delete_forward(e); break;
-        case '\t':     insert_text(e, "    ", 4); break;
+        case '\n':     checkpoint(e, EDIT_OTHER); newline(e); break;
+        case '\b':     checkpoint(e, EDIT_DELETE); backspace(e); break;
+        case KEY_DELETE: checkpoint(e, EDIT_DELETE); delete_forward(e); break;
+        case '\t':     checkpoint(e, EDIT_TYPE); insert_text(e, "    ", 4); break;
         default:
             if (ev->key >= 0x20 && ev->key < 0x7F) {
                 const char ch = (char)ev->key;
+                checkpoint(e, has_selection(e) ? EDIT_OTHER : EDIT_TYPE);
                 insert_text(e, &ch, 1);
             }
             break;
@@ -826,6 +971,7 @@ static void e_close(window_t *w)
 {
     ed_t *e = E(w);
     if (e != NULL) {
+        forget_history(e);
         clear(e);
         kfree(e->lines);
         kfree(e);
