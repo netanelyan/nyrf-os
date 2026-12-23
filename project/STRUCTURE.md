@@ -79,6 +79,11 @@ project/
     ├── fs/fat32.c                FAT32 with long names, on a whole disk
     ├── fs/persist.c              the home directory: a FAT32 disk on /home/root
     ├── dev/ahci.c                PCI configuration space; SATA disks (polled)
+    ├── net/e1000.c               the network card: Intel e1000 / e1000e, polled
+    ├── net/net.c                 Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, SNTP
+    ├── net/tcp.c                 TCP: connections out, retransmission, windows
+    ├── net/http.c, tls.c         HTTP/1.1 and URLs; TLS 1.3, the client
+    ├── net/x509.c                certificates: chains, names, signatures
     ├── gfx/gfx.c, raster.c       surfaces, fills, rounded rects, blur, shadows;
     │                             the path rasterizer
     ├── gfx/ttf.c                 TrueType: outlines, kerning, a glyph cache
@@ -91,6 +96,7 @@ project/
     │                             Settings, Calculator, About, Comet
     ├── lib/string.c, fmt.c       mem*/str* and a freestanding vsnprintf
     ├── lib/zlib.c                inflate (raw, zlib, gzip), deflate, CRC-32, Adler-32
+    ├── lib/crypto.c              SHA-2, HMAC, HKDF, X25519, ChaCha20-Poly1305, AES-GCM
     └── link.ld                   loaded at 0x100000, linked at
                                   0xFFFFFFFF80100000; section layout
 tools/                            check.py (the make check harness), bdf2c.py, homefs.py (reads home.img)

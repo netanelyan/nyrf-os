@@ -284,17 +284,23 @@ RUN_ACCEL ?= $(if $(wildcard /dev/kvm),-accel kvm -accel tcg,)
 # is (mdir -i home.img ::, or tools/homefs.py). Delete it for a home
 # directory as the initrd has it.
 HOME_DISK ?= home.img
+
+# The machine a person runs has a network card: QEMU's user-mode network,
+# NAT to the host's, and DHCP and DNS on 10.0.2.x (kernel/net/). make check
+# keeps -net none, so the network is never part of what it measures.
+RUN_NET   ?= -nic user,model=e1000
+RUN_FLAGS  = $(filter-out -net none,$(QEMU_FLAGS)) $(RUN_NET)
 HOME_DRIVE = -drive file=$(HOME_DISK),format=raw,if=none,id=home -device ide-hd,drive=home,bus=ide.1
 
 $(HOME_DISK):
 	dd if=/dev/zero of=$@ bs=1M count=64 2>/dev/null
 
 run: $(IMAGE) $(BUILD)/OVMF_VARS.fd $(HOME_DISK)
-	$(QEMU) $(QEMU_FLAGS) $(RUN_ACCEL) -drive format=raw,file=$(IMAGE) $(HOME_DRIVE) -serial stdio
+	$(QEMU) $(RUN_FLAGS) $(RUN_ACCEL) -drive format=raw,file=$(IMAGE) $(HOME_DRIVE) -serial stdio
 
 # Skips parted and mtools by letting QEMU present build/esp as a FAT volume.
 run-fat: esp $(BUILD)/OVMF_VARS.fd $(HOME_DISK)
-	$(QEMU_ENV) $(QEMU) $(QEMU_FLAGS) $(RUN_ACCEL) -drive 'format=raw,file=fat:rw:$(ESP_QEMU)' $(HOME_DRIVE) -serial stdio
+	$(QEMU_ENV) $(QEMU) $(RUN_FLAGS) $(RUN_ACCEL) -drive 'format=raw,file=fat:rw:$(ESP_QEMU)' $(HOME_DRIVE) -serial stdio
 
 debug: $(IMAGE) $(BUILD)/OVMF_VARS.fd
 	@echo "connect with: gdb $(KERNEL) -ex 'target remote :1234'"

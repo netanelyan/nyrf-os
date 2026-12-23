@@ -294,10 +294,14 @@ const timer_info_t *timer_info(void)
     return &info;
 }
 
+/* Seconds to add to the RTC's reading: set when the time comes from the
+ * network (timer_set_unix_time). */
+static int64_t wall_offset;
+
 void timer_walltime(rtc_time_t *out)
 {
     *out = info.boot_rtc;
-    rtc_add_seconds(out, timer_cycles_to_ns(rdtsc() - tsc_at_rtc) / 1000000000ULL);
+    rtc_add_seconds(out, (uint64_t)((int64_t)(timer_cycles_to_ns(rdtsc() - tsc_at_rtc) / 1000000000ULL) + wall_offset));
 }
 
 uint64_t timer_delivered_ticks(void)
@@ -484,5 +488,12 @@ uint64_t timer_unix_time(void)
     const rtc_time_t *t    = &info.boot_rtc;
     const int64_t     days = days_from_civil(t->year, t->month, t->day);
     const uint64_t    boot = (uint64_t)days * 86400 + t->hour * 3600u + t->minute * 60u + t->second;
-    return boot + timer_cycles_to_ns(rdtsc() - tsc_at_rtc) / 1000000000ULL;
+    return (uint64_t)((int64_t)(boot + timer_cycles_to_ns(rdtsc() - tsc_at_rtc) / 1000000000ULL) + wall_offset);
+}
+
+int64_t timer_set_unix_time(uint64_t t)
+{
+    const int64_t change = (int64_t)t - (int64_t)timer_unix_time();
+    wall_offset += change;
+    return change;
 }

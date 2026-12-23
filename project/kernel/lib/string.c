@@ -149,3 +149,14 @@ char *strrchr(const char *s, int c)
         }
     }
 }
+
+char *strstr(const char *s, const char *needle)
+{
+    const size_t n = strlen(needle);
+    for (; *s != '\0'; s++) {
+        if (strncmp(s, needle, n) == 0) {
+            return (char *)s;
+        }
+    }
+    return n == 0 ? (char *)s : NULL;
+}

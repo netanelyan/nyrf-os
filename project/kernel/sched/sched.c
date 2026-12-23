@@ -25,7 +25,7 @@
  * being the guard page of the block before. A task that overflows its stack
  * hits that page, cannot push the page fault's own frame either, and ends in
  * the double fault handler, which has its own stack (kernel/tss.h). */
-#define STACK_SIZE (4 * 4096 - 16)
+#define STACK_SIZE (16 * 4096 - 16) /* a TLS handshake under a pipe under a shell: room for all of it */
 
 /* The states, as sched.h numbers them for task_info_t. */
 typedef enum {

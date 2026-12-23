@@ -103,6 +103,8 @@ void timer_walltime(rtc_time_t *out);
 /* The same as seconds since 1970-01-01 UTC, for file times. 0 before
  * timer_init(). */
 uint64_t timer_unix_time(void);
+/* The wall clock set to t, seconds since 1970 (from NTP): the change made. */
+int64_t timer_set_unix_time(uint64_t t);
 
 /* The reference clock, for checking the calibration over a long stretch:
  * bench reads it at both ends. The HPET's whole counter; 0 and 0 ns without

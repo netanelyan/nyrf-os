@@ -206,6 +206,8 @@ extern const command_t cmds_fs[];
 extern const command_t cmds_edit[];
 extern const command_t cmds_gui[];
 extern const int       cmds_gui_count;
+extern const command_t cmds_net[];
+extern const int       cmds_net_count;
 extern const int       cmds_edit_count;
 extern const int       cmds_fs_count;
 

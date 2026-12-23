@@ -373,6 +373,42 @@ converted. Any other disk is never written: the disk booted from has a
 partition table, and is left alone. Delete `home.img` for a home directory
 as the initrd has it.
 
+## The network
+
+[`kernel/net/`](kernel/net/) is a network stack written from the Ethernet
+frame up, with no code taken from anywhere.
+
+- **The card** ([`e1000.c`](kernel/net/e1000.c)) is Intel's e1000 family:
+  the 82540EM that QEMU and VirtualBox emulate, and the 82574L. It uses two
+  rings of 64 legacy descriptors. It is polled, not interrupt-driven: the
+  82540EM has no MSI, and the network task looks at the receive ring, which
+  is plain memory, every tick while traffic flows and every 10 ticks
+  otherwise.
+- **The stack** ([`net.c`](kernel/net/net.c)): Ethernet, ARP with a cache,
+  IPv4, ICMP (it answers pings and sends them), UDP sockets, a DHCP client
+  that renews its lease, a DNS resolver with a cache, and SNTP.
+- **TCP** ([`tcp.c`](kernel/net/tcp.c)): connections out, with a 64 KiB
+  buffer each way. Retransmission is go-back-N with a doubling timeout.
+  Flow control comes from the window, a closed window is probed, and the
+  peer's MSS is read from its SYN.
+- **HTTP/1.1** ([`http.c`](kernel/net/http.c)): GET and POST, chunked and
+  gzip bodies (through `zlib.c`), up to eight redirects, and URL resolution
+  for links.
+- **TLS 1.3** ([`tls.c`](kernel/net/tls.c)): the client side of RFC 8446,
+  with X25519 and TLS_AES_128_GCM_SHA256 or TLS_CHACHA20_POLY1305_SHA256.
+  The cryptography is our own ([`kernel/lib/crypto.c`](kernel/lib/crypto.c)):
+  SHA-256/384/512, HMAC, HKDF, X25519, ChaCha20-Poly1305 and AES-128-GCM.
+  It was checked against the test vectors in RFC 5869, RFC 7748 and
+  RFC 8439 and in the GCM specification, and against Python's hashlib.
+  Wikipedia, GitHub and DuckDuckGo all load over it.
+
+From the shell: `ip` shows the address, `ping`, `host` and `ntp [set]` work
+as you'd expect, `netstat` lists TCP connections, and `curl [-i] [-o file]
+url` fetches a page. While a network command waits for an answer it lets go
+of the shell lock, so the other terminals carry on. `make run` gives the
+machine QEMU's user-mode network (`-nic user,model=e1000`); `make check`
+keeps `-net none`, so the network is never part of what the check measures.
+
 ## The desktop
 
 [`kernel/gui/`](kernel/gui/) puts a desktop on the framebuffer: windows with
@@ -714,6 +750,9 @@ tick-jitter numbers would finally be the kernel's alone.
   in bounded time and loses no ticks, which any later policy will rest on.
 - **No TSC-deadline timer.** The tick is periodic. TSC-deadline is the
   long-term target in decision 3.
+- **IPv4 only, and TCP's simple half.** No IPv6, no IP fragments, no TCP
+  window scaling (64 KiB in flight), no out-of-order queue (a segment past
+  a gap is dropped and sent again), and no listening sockets.
 - **No processes.** Commands are functions in the shell task, and apps are
   callbacks on the desktop's. That is why a pipe is an output capture and not
   a channel between programs.

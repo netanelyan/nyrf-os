@@ -103,7 +103,7 @@ static const struct {
     { cmds_system, &cmds_system_count }, { cmds_sched, &cmds_sched_count },
     { cmds_fs, &cmds_fs_count },         { cmds_edit, &cmds_edit_count },
     { cmds_text, &cmds_text_count },     { cmds_gui, &cmds_gui_count },
-    { cmds_fun, &cmds_fun_count },
+    { cmds_fun, &cmds_fun_count },       { cmds_net, &cmds_net_count },
 };
 
 #define TABLE_COUNT ((int)(sizeof(tables) / sizeof(tables[0])))

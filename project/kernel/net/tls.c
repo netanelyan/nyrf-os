@@ -1,0 +1,590 @@
+/* TLS 1.3, the client side (RFC 8446). See include/kernel/http.h.
+ *
+ * One key exchange, X25519, and two cipher suites, TLS_AES_128_GCM_SHA256
+ * and TLS_CHACHA20_POLY1305_SHA256 - every TLS 1.3 server has the first,
+ * and almost all the second. No resumption, no early data, no client
+ * certificates (asked for one, it sends none, as the protocol allows).
+ *
+ * The server's certificate chain and its CertificateVerify signature are
+ * checked by x509.c when it can (RSA and ECDSA P-256 keys, chains to the
+ * roots it carries); tls_verified() says whether they were. The handshake's
+ * Finished messages are always checked: whoever answered knows the shared
+ * secret - but without the certificate, not who that is. */
+
+#include <kernel/crypto.h>
+#include <kernel/fmt.h>
+#include <kernel/heap.h>
+#include <kernel/http.h>
+#include <kernel/net.h>
+#include <kernel/string.h>
+#include <kernel/timer.h>
+#include <kernel/x509.h>
+
+#define REC_MAX  (16384 + 256)
+#define HS_MAX   (64 * 1024) /* a certificate chain, most of the time */
+
+#define CT_CCS       20
+#define CT_ALERT     21
+#define CT_HANDSHAKE 22
+#define CT_APP       23
+
+#define SUITE_AES128 0x1301
+#define SUITE_CHACHA 0x1303
+
+typedef struct {
+    int         on;
+    uint8_t     key[32], iv[12];
+    uint64_t    seq;
+    aes128gcm_t gcm;
+} dir_t;
+
+struct tls {
+    int      sock;
+    int      suite;
+    int      verified;
+    int      eof;
+    dir_t    rd, wr;
+    uint8_t  s_ap[32];
+    uint8_t  net[5 + REC_MAX];
+    size_t   net_len;
+    uint8_t  plain[REC_MAX];
+    size_t   plain_off, plain_len;
+    uint8_t  out[5 + REC_MAX + 32];
+    uint64_t deadline; /* ms, for the handshake */
+};
+
+static uint64_t now_ms(void)
+{
+    return timer_now_ns() / 1000000;
+}
+
+static uint16_t get16(const uint8_t *p)
+{
+    return (uint16_t)(p[0] << 8 | p[1]);
+}
+
+static uint32_t get24(const uint8_t *p)
+{
+    return (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+}
+
+/* -- keys ---------------------------------------------------------------------------------------- */
+
+static void expand_label(const uint8_t secret[32], const char *label, const uint8_t *ctx, size_t clen, uint8_t *out,
+                         size_t len)
+{
+    uint8_t      info[2 + 1 + 255 + 1 + 64];
+    const size_t ll = strlen(label);
+    size_t       n  = 0;
+    info[n++]       = (uint8_t)(len >> 8);
+    info[n++]       = (uint8_t)len;
+    info[n++]       = (uint8_t)(6 + ll);
+    memcpy(info + n, "tls13 ", 6);
+    n += 6;
+    memcpy(info + n, label, ll);
+    n += ll;
+    info[n++] = (uint8_t)clen;
+    memcpy(info + n, ctx, clen);
+    n += clen;
+    hkdf_expand(secret, info, n, out, len);
+}
+
+static void set_keys(tls_t *t, dir_t *d, const uint8_t secret[32])
+{
+    const size_t klen = t->suite == SUITE_AES128 ? 16 : 32;
+    expand_label(secret, "key", NULL, 0, d->key, klen);
+    expand_label(secret, "iv", NULL, 0, d->iv, 12);
+    if (t->suite == SUITE_AES128) {
+        aes128gcm_init(&d->gcm, d->key);
+    }
+    d->seq = 0;
+    d->on  = 1;
+}
+
+static void nonce_of(const dir_t *d, uint8_t n[12])
+{
+    memcpy(n, d->iv, 12);
+    for (int i = 0; i < 8; i++) {
+        n[11 - i] ^= (uint8_t)(d->seq >> (8 * i));
+    }
+}
+
+static void hash_now(const sha256_t *transcript, uint8_t out[32])
+{
+    sha256_t copy = *transcript;
+    sha256_final(&copy, out);
+}
+
+/* -- records ------------------------------------------------------------------------------------- */
+
+static int send_record(tls_t *t, uint8_t type, const uint8_t *data, size_t len)
+{
+    uint8_t *o = t->out;
+    if (!t->wr.on) {
+        o[0] = type, o[1] = 3, o[2] = type == CT_HANDSHAKE ? 1 : 3;
+        o[3] = (uint8_t)(len >> 8), o[4] = (uint8_t)len;
+        memcpy(o + 5, data, len);
+        return tcp_send(t->sock, o, 5 + len) < 0 ? -1 : 0;
+    }
+    /* Sealed: the content, then its real type; the header is the AAD. */
+    const size_t inner = len + 1, total = inner + 16;
+    o[0] = CT_APP, o[1] = 3, o[2] = 3, o[3] = (uint8_t)(total >> 8), o[4] = (uint8_t)total;
+    uint8_t *p = o + 5;
+    memcpy(p, data, len);
+    p[len] = type;
+    uint8_t n[12];
+    nonce_of(&t->wr, n);
+    if (t->suite == SUITE_AES128) {
+        aes128gcm_seal(&t->wr.gcm, n, o, 5, p, inner, p);
+    } else {
+        chacha20poly1305_seal(t->wr.key, n, o, 5, p, inner, p);
+    }
+    t->wr.seq++;
+    return tcp_send(t->sock, o, 5 + total) < 0 ? -1 : 0;
+}
+
+/* The next record, opened if it is sealed: its type, and its content in
+ * t->plain; -1 on an error or the end of the stream. */
+static int read_record(tls_t *t, uint64_t timeout_ms, char *err, size_t errcap)
+{
+    const uint64_t until = now_ms() + timeout_ms;
+    for (;;) {
+        if (t->net_len >= 5) {
+            const size_t len = get16(t->net + 3);
+            if (len > REC_MAX) {
+                ksnprintf(err, errcap, "a record too large");
+                return -1;
+            }
+            if (t->net_len >= 5 + len) {
+                uint8_t type = t->net[0];
+                size_t  n    = len;
+                if (t->rd.on && type == CT_APP) {
+                    uint8_t nonce[12];
+                    nonce_of(&t->rd, nonce);
+                    const int ok = t->suite == SUITE_AES128
+                                       ? aes128gcm_open(&t->rd.gcm, nonce, t->net, 5, t->net + 5, len, t->plain)
+                                       : chacha20poly1305_open(t->rd.key, nonce, t->net, 5, t->net + 5, len, t->plain);
+                    if (!ok) {
+                        ksnprintf(err, errcap, "a record does not decrypt: damaged, or not from the server");
+                        return -1;
+                    }
+                    t->rd.seq++;
+                    n = len - 16;
+                    while (n > 0 && t->plain[n - 1] == 0) {
+                        n--; /* padding */
+                    }
+                    if (n == 0) {
+                        ksnprintf(err, errcap, "a record with no type");
+                        return -1;
+                    }
+                    type = t->plain[--n];
+                } else {
+                    memcpy(t->plain, t->net + 5, len);
+                }
+                memmove(t->net, t->net + 5 + len, t->net_len - 5 - len);
+                t->net_len -= 5 + len;
+                t->plain_off = 0;
+                t->plain_len = n;
+                return type;
+            }
+        }
+        const uint64_t now = now_ms();
+        if (now >= until) {
+            ksnprintf(err, errcap, "timed out");
+            return -1;
+        }
+        const int64_t got = tcp_recv(t->sock, t->net + t->net_len, sizeof(t->net) - t->net_len, until - now);
+        if (got <= 0) {
+            ksnprintf(err, errcap, "%s", got == 0 ? "the server closed the connection" : net_strerror((int)got));
+            return -1;
+        }
+        t->net_len += (size_t)got;
+    }
+}
+
+static const char *alert_name(uint8_t d)
+{
+    switch (d) {
+    case 0: return "close_notify";
+    case 10: return "unexpected_message";
+    case 20: return "bad_record_mac";
+    case 40: return "handshake_failure";
+    case 42: return "bad_certificate";
+    case 47: return "illegal_parameter";
+    case 50: return "decode_error";
+    case 51: return "decrypt_error";
+    case 70: return "protocol_version";
+    case 71: return "insufficient_security";
+    case 80: return "internal_error";
+    case 109: return "missing_extension";
+    case 112: return "unrecognized_name";
+    case 120: return "no_application_protocol";
+    default: return "an alert";
+    }
+}
+
+/* -- the handshake --------------------------------------------------------------------------------- */
+
+typedef struct {
+    uint8_t *buf;
+    size_t   len;
+} hs_t;
+
+/* The next handshake message, whole - from as many records as it takes:
+ * its type, with body and length; -1 if none. */
+static int next_message(tls_t *t, hs_t *h, uint8_t **msg, size_t *mlen, char *err, size_t errcap)
+{
+    for (;;) {
+        if (h->len >= 4) {
+            const size_t body = get24(h->buf + 1);
+            if (4 + body > HS_MAX) {
+                ksnprintf(err, errcap, "a handshake message too large");
+                return -1;
+            }
+            if (h->len >= 4 + body) {
+                *msg  = h->buf;
+                *mlen = 4 + body;
+                return h->buf[0];
+            }
+        }
+        const uint64_t now  = now_ms();
+        const int      type = read_record(t, t->deadline > now ? t->deadline - now : 1, err, errcap);
+        if (type < 0) {
+            return -1;
+        }
+        if (type == CT_CCS) {
+            continue; /* the compatibility one: nothing to do */
+        }
+        if (type == CT_ALERT) {
+            ksnprintf(err, errcap, "the server refused: %s", t->plain_len >= 2 ? alert_name(t->plain[1]) : "an alert");
+            return -1;
+        }
+        if (type != CT_HANDSHAKE || h->len + t->plain_len > HS_MAX) {
+            ksnprintf(err, errcap, "the server sent something out of place");
+            return -1;
+        }
+        memcpy(h->buf + h->len, t->plain, t->plain_len);
+        h->len += t->plain_len;
+    }
+}
+
+static void consume(hs_t *h, size_t n)
+{
+    memmove(h->buf, h->buf + n, h->len - n);
+    h->len -= n;
+}
+
+static size_t client_hello(uint8_t *m, const char *host, const uint8_t pub[32])
+{
+    uint8_t random[64];
+    random_bytes(random, sizeof(random));
+    size_t n = 4; /* the header, filled in last */
+    m[n++] = 3, m[n++] = 3;
+    memcpy(m + n, random, 32), n += 32;
+    m[n++] = 32; /* a session id: middleboxes like one */
+    memcpy(m + n, random + 32, 32), n += 32;
+    m[n++] = 0, m[n++] = 4, m[n++] = 0x13, m[n++] = 0x01, m[n++] = 0x13, m[n++] = 0x03;
+    m[n++] = 1, m[n++] = 0;
+    const size_t ext_at = n;
+    n += 2;
+    const size_t hl = strlen(host);
+    /* server_name */
+    m[n++] = 0, m[n++] = 0, m[n++] = (uint8_t)((hl + 5) >> 8), m[n++] = (uint8_t)(hl + 5);
+    m[n++] = (uint8_t)((hl + 3) >> 8), m[n++] = (uint8_t)(hl + 3), m[n++] = 0;
+    m[n++] = (uint8_t)(hl >> 8), m[n++] = (uint8_t)hl;
+    memcpy(m + n, host, hl), n += hl;
+    /* supported_groups: X25519 */
+    static const uint8_t groups[] = { 0, 10, 0, 4, 0, 2, 0, 0x1D };
+    memcpy(m + n, groups, sizeof(groups)), n += sizeof(groups);
+    /* signature_algorithms */
+    static const uint8_t sigs[] = { 0, 13, 0, 20, 0, 18, 4, 3, 8, 4, 4, 1, 5, 3, 8, 5, 5, 1, 8, 6, 6, 1, 8, 7 };
+    memcpy(m + n, sigs, sizeof(sigs)), n += sizeof(sigs);
+    /* supported_versions: 1.3 */
+    static const uint8_t versions[] = { 0, 43, 0, 3, 2, 3, 4 };
+    memcpy(m + n, versions, sizeof(versions)), n += sizeof(versions);
+    /* psk_key_exchange_modes */
+    static const uint8_t psk[] = { 0, 45, 0, 2, 1, 1 };
+    memcpy(m + n, psk, sizeof(psk)), n += sizeof(psk);
+    /* key_share */
+    static const uint8_t ks[] = { 0, 51, 0, 38, 0, 36, 0, 0x1D, 0, 32 };
+    memcpy(m + n, ks, sizeof(ks)), n += sizeof(ks);
+    memcpy(m + n, pub, 32), n += 32;
+    /* ALPN: HTTP/1.1, as it is what is spoken */
+    static const uint8_t alpn[] = { 0, 16, 0, 11, 0, 9, 8, 'h', 't', 't', 'p', '/', '1', '.', '1' };
+    memcpy(m + n, alpn, sizeof(alpn)), n += sizeof(alpn);
+    const size_t ext = n - ext_at - 2;
+    m[ext_at]        = (uint8_t)(ext >> 8);
+    m[ext_at + 1]    = (uint8_t)ext;
+    m[0]             = 1;
+    m[1]             = (uint8_t)((n - 4) >> 16), m[2] = (uint8_t)((n - 4) >> 8), m[3] = (uint8_t)(n - 4);
+    return n;
+}
+
+static const uint8_t hrr_random[32] = { 0xCF, 0x21, 0xAD, 0x74, 0xE5, 0x9A, 0x61, 0x11, 0xBE, 0x1D, 0x8C,
+                                        0x02, 0x1E, 0x65, 0xB8, 0x91, 0xC2, 0xA2, 0x11, 0x16, 0x7A, 0xBB,
+                                        0x8C, 0x5E, 0x07, 0x9E, 0x09, 0xE2, 0xC8, 0xA8, 0x33, 0x9C };
+
+static int server_hello(tls_t *t, const uint8_t *m, size_t n, uint8_t server_pub[32], char *err, size_t errcap)
+{
+    if (n < 4 + 38) {
+        ksnprintf(err, errcap, "a ServerHello too short");
+        return 0;
+    }
+    const uint8_t *p = m + 4, *end = m + n;
+    if (memcmp(p + 2, hrr_random, 32) == 0) {
+        ksnprintf(err, errcap, "the server wants a key exchange other than X25519");
+        return 0;
+    }
+    p += 34;
+    p += 1 + p[0]; /* the session id, echoed */
+    if (p + 5 > end) {
+        return 0;
+    }
+    t->suite = get16(p);
+    p += 3;
+    const uint8_t *ext_end = p + 2 + get16(p);
+    p += 2;
+    int version = 0, share = 0;
+    while (p + 4 <= ext_end && ext_end <= end) {
+        const uint16_t type = get16(p), len = get16(p + 2);
+        const uint8_t *v = p + 4;
+        if (type == 43 && len == 2) {
+            version = get16(v);
+        } else if (type == 51 && len >= 4 && get16(v) == 0x1D && get16(v + 2) == 32 && len >= 36) {
+            memcpy(server_pub, v + 4, 32);
+            share = 1;
+        }
+        p += 4 + len;
+    }
+    if (version != 0x0304) {
+        ksnprintf(err, errcap, "the server does not speak TLS 1.3");
+        return 0;
+    }
+    if (t->suite != SUITE_AES128 && t->suite != SUITE_CHACHA) {
+        ksnprintf(err, errcap, "the server chose a cipher this does not have");
+        return 0;
+    }
+    if (!share) {
+        ksnprintf(err, errcap, "the server sent no X25519 key");
+        return 0;
+    }
+    return 1;
+}
+
+tls_t *tls_connect(int sock, const char *host, char *err, size_t errcap, uint64_t timeout_ms)
+{
+    tls_t  *t = kzalloc(sizeof(tls_t));
+    hs_t    h = { kmalloc(HS_MAX), 0 };
+    uint8_t *certs = NULL, *cv_sig = NULL;
+    size_t   certs_len = 0, cv_len = 0;
+    if (t == NULL || h.buf == NULL) {
+        kfree(t);
+        kfree(h.buf);
+        ksnprintf(err, errcap, "out of memory");
+        return NULL;
+    }
+    err[0]      = '\0';
+    t->sock     = sock;
+    t->deadline = now_ms() + timeout_ms;
+    sha256_t transcript;
+    sha256_init(&transcript);
+
+    uint8_t priv[32], pub[32], server_pub[32], shared[32];
+    random_bytes(priv, 32);
+    x25519_base(pub, priv);
+    static const uint8_t empty_hash[32] = { 0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4,
+                                            0xc8, 0x99, 0x6f, 0xb9, 0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b,
+                                            0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52, 0xb8, 0x55 };
+    uint8_t hello[512];
+    const size_t hn = client_hello(hello, host, pub);
+    sha256_update(&transcript, hello, hn);
+    uint8_t *msg;
+    size_t   mlen;
+    int      ok = send_record(t, CT_HANDSHAKE, hello, hn) == 0;
+    if (!ok) {
+        ksnprintf(err, errcap, "the hello could not be sent");
+    }
+    ok = ok && next_message(t, &h, &msg, &mlen, err, errcap) == 2 && server_hello(t, msg, mlen, server_pub, err, errcap);
+    if (!ok) {
+        if (err[0] == '\0') {
+            ksnprintf(err, errcap, "no ServerHello");
+        }
+        goto fail;
+    }
+    sha256_update(&transcript, msg, mlen);
+    consume(&h, mlen);
+
+    /* The key schedule, to the handshake's keys. */
+    x25519(shared, priv, server_pub);
+    uint8_t zeros[32] = { 0 }, early[32], derived[32], hs[32], c_hs[32], s_hs[32], th[32];
+    hkdf_extract(NULL, 0, zeros, 32, early);
+    expand_label(early, "derived", empty_hash, 32, derived, 32);
+    hkdf_extract(derived, 32, shared, 32, hs);
+    hash_now(&transcript, th);
+    expand_label(hs, "c hs traffic", th, 32, c_hs, 32);
+    expand_label(hs, "s hs traffic", th, 32, s_hs, 32);
+    set_keys(t, &t->rd, s_hs);
+
+    /* EncryptedExtensions, perhaps CertificateRequest, Certificate,
+     * CertificateVerify, Finished. */
+    int     cert_requested = 0, finished = 0, have_verify = 0;
+    uint8_t verify_hash[32], cv_sig_alg[2] = { 0, 0 };
+    while (!finished) {
+        const int type = next_message(t, &h, &msg, &mlen, err, errcap);
+        if (type < 0) {
+            goto fail;
+        }
+        if (type == 20) {
+            uint8_t fk[32], want[32];
+            hash_now(&transcript, th);
+            expand_label(s_hs, "finished", NULL, 0, fk, 32);
+            hmac_sha256(fk, 32, th, 32, want);
+            if (mlen != 36 || memcmp(msg + 4, want, 32) != 0) {
+                ksnprintf(err, errcap, "the server's Finished does not check out");
+                goto fail;
+            }
+            finished = 1;
+        } else if (type == 13) {
+            cert_requested = 1;
+        } else if (type == 11) {
+            certs = kmalloc(mlen);
+            if (certs != NULL) {
+                memcpy(certs, msg, mlen);
+                certs_len = mlen;
+            }
+        } else if (type == 15 && mlen >= 8) {
+            hash_now(&transcript, verify_hash); /* what the signature is over: up to the Certificate */
+            have_verify = 1;
+            cv_sig_alg[0] = msg[4], cv_sig_alg[1] = msg[5];
+            cv_len        = get16(msg + 6);
+            cv_sig        = kmalloc(cv_len > 0 ? cv_len : 1);
+            if (cv_sig != NULL && 8 + cv_len <= mlen) {
+                memcpy(cv_sig, msg + 8, cv_len);
+            } else {
+                cv_len = 0;
+            }
+        }
+        sha256_update(&transcript, msg, mlen);
+        consume(&h, mlen);
+    }
+
+    /* Who it is: the chain, the name, the signature over the handshake. */
+    if (certs != NULL && have_verify && cv_sig != NULL) {
+        t->verified = x509_check_server(certs + 4, certs_len - 4, host, cv_sig_alg, cv_sig, cv_len, verify_hash) == 0;
+    }
+
+    /* The application's keys, from the transcript up to the server's Finished. */
+    uint8_t master[32], c_ap[32], th_sf[32];
+    hash_now(&transcript, th_sf);
+    expand_label(hs, "derived", empty_hash, 32, derived, 32);
+    hkdf_extract(derived, 32, zeros, 32, master);
+    expand_label(master, "c ap traffic", th_sf, 32, c_ap, 32);
+    expand_label(master, "s ap traffic", th_sf, 32, t->s_ap, 32);
+
+    static const uint8_t ccs[] = { CT_CCS, 3, 3, 0, 1, 1 };
+    tcp_send(sock, ccs, sizeof(ccs));
+    set_keys(t, &t->wr, c_hs);
+    if (cert_requested) {
+        static const uint8_t no_cert[] = { 11, 0, 0, 4, 0, 0, 0, 0 };
+        send_record(t, CT_HANDSHAKE, no_cert, sizeof(no_cert));
+        sha256_update(&transcript, no_cert, sizeof(no_cert));
+    }
+    uint8_t fk[32], fin[36];
+    expand_label(c_hs, "finished", NULL, 0, fk, 32);
+    hash_now(&transcript, th);
+    fin[0] = 20, fin[1] = 0, fin[2] = 0, fin[3] = 32;
+    hmac_sha256(fk, 32, th, 32, fin + 4);
+    if (send_record(t, CT_HANDSHAKE, fin, sizeof(fin)) != 0) {
+        ksnprintf(err, errcap, "the Finished could not be sent");
+        goto fail;
+    }
+    set_keys(t, &t->wr, c_ap);
+    set_keys(t, &t->rd, t->s_ap);
+    t->plain_off = t->plain_len = 0; /* the handshake's last record is not the application's */
+    kfree(h.buf);
+    kfree(certs);
+    kfree(cv_sig);
+    memset(priv, 0, sizeof(priv));
+    return t;
+
+fail:
+    kfree(h.buf);
+    kfree(certs);
+    kfree(cv_sig);
+    kfree(t);
+    return NULL;
+}
+
+/* -- after it --------------------------------------------------------------------------------------- */
+
+int64_t tls_write(tls_t *t, const void *data, size_t len)
+{
+    const uint8_t *p = data;
+    for (size_t at = 0; at < len;) {
+        const size_t n = len - at < 16384 ? len - at : 16384;
+        if (send_record(t, CT_APP, p + at, n) != 0) {
+            return NET_ECLOSED;
+        }
+        at += n;
+    }
+    return (int64_t)len;
+}
+
+int64_t tls_read(tls_t *t, void *buf, size_t cap, uint64_t timeout_ms)
+{
+    const uint64_t until = now_ms() + timeout_ms;
+    while (t->plain_off >= t->plain_len) {
+        if (t->eof) {
+            return 0;
+        }
+        char      err[96];
+        const uint64_t now  = now_ms();
+        const int      type = read_record(t, until > now ? until - now : 1, err, sizeof(err));
+        if (type < 0) {
+            if (strcmp(err, "timed out") == 0) {
+                return NET_ETIMEDOUT;
+            }
+            t->eof = 1;
+            return 0;
+        }
+        if (type == CT_ALERT) {
+            t->eof = 1; /* close_notify, or worse: either way, the end */
+            return 0;
+        }
+        if (type == CT_HANDSHAKE) {
+            /* After the handshake: tickets, which are not used; or a key update. */
+            if (t->plain_len >= 4 && t->plain[0] == 24) {
+                uint8_t next[32];
+                expand_label(t->s_ap, "traffic upd", NULL, 0, next, 32);
+                memcpy(t->s_ap, next, 32);
+                set_keys(t, &t->rd, t->s_ap);
+            }
+            t->plain_len = 0;
+            continue;
+        }
+        if (type != CT_APP) {
+            t->plain_len = 0;
+        }
+    }
+    const size_t n = t->plain_len - t->plain_off < cap ? t->plain_len - t->plain_off : cap;
+    memcpy(buf, t->plain + t->plain_off, n);
+    t->plain_off += n;
+    return (int64_t)n;
+}
+
+int tls_verified(const tls_t *t)
+{
+    return t->verified;
+}
+
+const char *tls_cipher(const tls_t *t)
+{
+    return t->suite == SUITE_AES128 ? "TLS_AES_128_GCM_SHA256" : "TLS_CHACHA20_POLY1305_SHA256";
+}
+
+void tls_close(tls_t *t)
+{
+    static const uint8_t close_notify[] = { 1, 0 };
+    send_record(t, CT_ALERT, close_notify, sizeof(close_notify));
+    kfree(t);
+}
