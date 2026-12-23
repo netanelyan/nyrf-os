@@ -3,6 +3,7 @@
 #include "widgets.h"
 
 #include <kernel/cpu.h>
+#include <kernel/disk.h>
 #include <kernel/fmt.h>
 #include <kernel/pmm.h>
 #include <kernel/sched.h>
@@ -64,6 +65,7 @@ static void a_draw(window_t *w, canvas_t *c)
     row(c, y += 24, "Display", disp, cw);
     row(c, y += 24, "Tasks", tasks, cw);
     row(c, y += 24, "Up", up, cw);
+    row(c, y += 24, "Home", persist_available() ? "kept on disk" : "in memory only", cw);
     text_draw_centered(c, face_regular, 12, cw / 2, w->content->h - 18, GFX_RGB(UI_TEXT3),
                        "Bootloader, kernel, shell and desktop: all our own.");
 }
@@ -74,7 +76,7 @@ static void a_tick(window_t *w)
 }
 
 const app_t app_about = {
-    .name = "About nyrf", .icon = ICON_ABOUT, .w = 460, .h = 400, .flags = APP_FIXED,
+    .name = "About nyrf", .icon = ICON_ABOUT, .w = 460, .h = 424, .flags = APP_FIXED,
     .draw = a_draw, .tick = a_tick, .tick_ms = 1000,
 };
 
