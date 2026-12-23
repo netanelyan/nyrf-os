@@ -89,7 +89,11 @@ int         tag_of(const char *name, size_t n);
 
 /* -- styles (css.c) ------------------------------------------------------------------------ */
 
-enum { D_INLINE, D_BLOCK, D_NONE, D_LIST_ITEM, D_TABLE, D_ROW, D_CELL, D_INLINE_BLOCK, D_ROW_GROUP, D_CAPTION };
+enum { D_INLINE, D_BLOCK, D_NONE, D_LIST_ITEM, D_TABLE, D_ROW, D_CELL, D_INLINE_BLOCK, D_ROW_GROUP, D_CAPTION,
+       D_FLEX, D_GRID };
+enum { FX_ROW, FX_COLUMN };
+enum { J_START, J_CENTER, J_END, J_BETWEEN, J_AROUND, J_EVENLY };
+enum { AI_STRETCH, AI_START, AI_CENTER, AI_END };
 enum { AL_LEFT, AL_CENTER, AL_RIGHT, AL_JUSTIFY };
 enum { LS_DISC, LS_CIRCLE, LS_SQUARE, LS_DECIMAL, LS_NONE, LS_ALPHA, LS_ROMAN };
 enum { WS_NORMAL, WS_PRE, WS_NOWRAP, WS_PRE_WRAP };
@@ -110,6 +114,14 @@ struct style {
     int16_t  width_pct, max_width_pct;            /* percent, or -1 */
     int16_t  text_indent;
     uint8_t  radius;
+    /* Flexbox and grid. A container's: */
+    uint8_t  flex_inside;            /* inline-flex: 1, inline-grid: 2 (display stays inline-block) */
+    uint8_t  flex_dir, flex_wrap, flex_reverse, justify, align_items;
+    int16_t  gap_row, gap_col;
+    uint8_t  grid_cols;              /* the columns grid-template-columns names; 0: one */
+    /* An item's: */
+    uint8_t  grow, shrink;
+    int16_t  basis, basis_pct;       /* px or LEN_AUTO; percent or -1 */
 };
 
 typedef struct css css_t;

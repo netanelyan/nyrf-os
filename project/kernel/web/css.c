@@ -30,7 +30,9 @@ enum {
     P_BORDER, P_BORDER_TOP, P_BORDER_RIGHT, P_BORDER_BOTTOM, P_BORDER_LEFT, P_BORDER_WIDTH, P_BORDER_COLOR,
     P_BORDER_RADIUS, P_WIDTH, P_MAX_WIDTH, P_MIN_WIDTH, P_HEIGHT, P_LINE_HEIGHT, P_WHITE_SPACE, P_LIST_STYLE,
     P_LIST_STYLE_TYPE, P_VISIBILITY, P_POSITION, P_LEFT, P_TOP, P_FLOAT, P_VERTICAL_ALIGN, P_TEXT_INDENT, P_CLIP,
-    P_MARGIN_INLINE, P_PADDING_INLINE, P_MARGIN_BLOCK, P_PADDING_BLOCK, P_OPACITY, P_CUSTOM, P_COUNT
+    P_MARGIN_INLINE, P_PADDING_INLINE, P_MARGIN_BLOCK, P_PADDING_BLOCK, P_OPACITY, P_FLEX_DIRECTION, P_FLEX_WRAP,
+    P_FLEX_FLOW, P_JUSTIFY_CONTENT, P_ALIGN_ITEMS, P_GAP, P_ROW_GAP, P_COLUMN_GAP, P_FLEX, P_FLEX_GROW, P_FLEX_SHRINK,
+    P_FLEX_BASIS, P_GRID_TEMPLATE_COLUMNS, P_CUSTOM, P_COUNT
 };
 
 static const struct {
@@ -59,6 +61,12 @@ static const struct {
     { "margin-block-start", P_MARGIN_TOP }, { "margin-block-end", P_MARGIN_BOTTOM },
     { "padding-block-start", P_PADDING_TOP }, { "padding-block-end", P_PADDING_BOTTOM },
     { "opacity", P_OPACITY },
+    { "flex-direction", P_FLEX_DIRECTION }, { "flex-wrap", P_FLEX_WRAP }, { "flex-flow", P_FLEX_FLOW },
+    { "justify-content", P_JUSTIFY_CONTENT }, { "align-items", P_ALIGN_ITEMS }, { "gap", P_GAP },
+    { "grid-gap", P_GAP }, { "row-gap", P_ROW_GAP }, { "column-gap", P_COLUMN_GAP }, { "grid-row-gap", P_ROW_GAP },
+    { "grid-column-gap", P_COLUMN_GAP }, { "flex", P_FLEX }, { "flex-grow", P_FLEX_GROW },
+    { "flex-shrink", P_FLEX_SHRINK }, { "flex-basis", P_FLEX_BASIS },
+    { "grid-template-columns", P_GRID_TEMPLATE_COLUMNS },
 };
 
 typedef struct decl {
@@ -1179,7 +1187,8 @@ static void apply(css_t *c, style_t *s, const style_t *parent, int prop, const c
             s->display = D_NONE;
         } else if (strncmp(v, "inline-block", 12) == 0 || strncmp(v, "inline-flex", 11) == 0 ||
                    strncmp(v, "inline-grid", 11) == 0 || strncmp(v, "inline-table", 12) == 0) {
-            s->display = D_INLINE_BLOCK;
+            s->display     = D_INLINE_BLOCK;
+            s->flex_inside = strncmp(v, "inline-flex", 11) == 0 ? 1 : strncmp(v, "inline-grid", 11) == 0 ? 2 : 0;
         } else if (strncmp(v, "inline", 6) == 0 || strncmp(v, "contents", 8) == 0) {
             s->display = D_INLINE;
         } else if (strncmp(v, "list-item", 9) == 0) {
@@ -1195,10 +1204,151 @@ static void apply(css_t *c, style_t *s, const style_t *parent, int prop, const c
             s->display = D_CAPTION;
         } else if (strncmp(v, "table", 5) == 0) {
             s->display = D_TABLE;
+        } else if (strncmp(v, "flex", 4) == 0) {
+            s->display = D_FLEX;
+        } else if (strncmp(v, "grid", 4) == 0) {
+            s->display = D_GRID;
         } else {
-            s->display = D_BLOCK; /* block, flex, grid, flow-root */
+            s->display = D_BLOCK; /* block, flow-root */
         }
         break;
+    case P_FLEX_DIRECTION:
+    case P_FLEX_WRAP:
+    case P_FLEX_FLOW:
+        if (prop != P_FLEX_WRAP) {
+            s->flex_dir     = strstr(v, "column") != NULL ? FX_COLUMN : strstr(v, "row") != NULL ? FX_ROW : s->flex_dir;
+            s->flex_reverse = strstr(v, "-reverse") != NULL && strstr(v, "wrap-reverse") == NULL;
+        }
+        if (prop != P_FLEX_DIRECTION) {
+            s->flex_wrap = strstr(v, "nowrap") != NULL ? 0 : strstr(v, "wrap") != NULL ? 1 : s->flex_wrap;
+        }
+        break;
+    case P_JUSTIFY_CONTENT:
+        s->justify = strstr(v, "between") != NULL ? J_BETWEEN : strstr(v, "around") != NULL ? J_AROUND
+                     : strstr(v, "evenly") != NULL ? J_EVENLY : strstr(v, "center") != NULL ? J_CENTER
+                     : strstr(v, "end") != NULL || strstr(v, "right") != NULL ? J_END : J_START;
+        break;
+    case P_ALIGN_ITEMS:
+        s->align_items = strstr(v, "center") != NULL ? AI_CENTER : strstr(v, "end") != NULL ? AI_END
+                         : strstr(v, "start") != NULL || strstr(v, "baseline") != NULL ? AI_START : AI_STRETCH;
+        break;
+    case P_GAP:
+    case P_ROW_GAP:
+    case P_COLUMN_GAP: {
+        const char *p  = v;
+        const int   g1 = length(&p, e, em, -1, c->vw, &pct, &ok);
+        if (ok != 1) {
+            break;
+        }
+        int g2 = g1, ok2 = 0;
+        if (prop == P_GAP) {
+            const int t = length(&p, e, em, -1, c->vw, &pct, &ok2);
+            g2          = ok2 == 1 ? t : g1;
+        }
+        if (prop != P_COLUMN_GAP) {
+            s->gap_row = clamp16(g1 < 0 ? 0 : g1 > 200 ? 200 : g1);
+        }
+        if (prop != P_ROW_GAP) {
+            const int g = prop == P_COLUMN_GAP ? g1 : g2;
+            s->gap_col  = clamp16(g < 0 ? 0 : g > 200 ? 200 : g);
+        }
+        break;
+    }
+    case P_FLEX: {
+        if (strcmp(v, "none") == 0) {
+            s->grow = 0, s->shrink = 0, s->basis = LEN_AUTO, s->basis_pct = -1;
+            break;
+        }
+        if (strcmp(v, "auto") == 0) {
+            s->grow = 1, s->shrink = 1, s->basis = LEN_AUTO, s->basis_pct = -1;
+            break;
+        }
+        /* grow [shrink] [basis]: a lone number makes the basis 0. */
+        const char *p = v;
+        int         iv, fv;
+        while (*p == ' ') {
+            p++;
+        }
+        if (num(&p, e, &iv, &fv) && (*p == ' ' || *p == '\0')) {
+            s->grow   = (uint8_t)(iv > 20 ? 20 : iv < 0 ? 0 : iv == 0 && fv > 0 ? 1 : iv);
+            s->basis  = 0;
+            s->basis_pct = -1;
+            while (*p == ' ') {
+                p++;
+            }
+            const char *q = p;
+            if (num(&q, e, &iv, &fv) && (*q == ' ' || *q == '\0')) {
+                s->shrink = (uint8_t)(iv > 20 ? 20 : iv < 0 ? 0 : iv);
+                p         = q;
+            }
+            const int b = length(&p, e, em, -1, c->vw, &pct, &ok);
+            if (ok == 1) {
+                s->basis = pct >= 0 ? LEN_AUTO : clamp16(b), s->basis_pct = (int16_t)pct;
+            } else if (ok == 2) {
+                s->basis = LEN_AUTO;
+            }
+        }
+        break;
+    }
+    case P_FLEX_GROW:
+    case P_FLEX_SHRINK: {
+        const char *p = v;
+        int         iv, fv;
+        if (num(&p, e, &iv, &fv)) {
+            const uint8_t n = (uint8_t)(iv > 20 ? 20 : iv < 0 ? 0 : iv == 0 && fv > 0 ? 1 : iv);
+            if (prop == P_FLEX_GROW) {
+                s->grow = n;
+            } else {
+                s->shrink = n;
+            }
+        }
+        break;
+    }
+    case P_FLEX_BASIS: {
+        const char *p = v;
+        const int   b = length(&p, e, em, -1, c->vw, &pct, &ok);
+        if (ok == 1) {
+            s->basis = pct >= 0 ? LEN_AUTO : clamp16(b), s->basis_pct = (int16_t)pct;
+        } else {
+            s->basis = LEN_AUTO, s->basis_pct = -1;
+        }
+        break;
+    }
+    case P_GRID_TEMPLATE_COLUMNS: {
+        /* How many columns: repeat(n, ...) says; auto-fill with a minimum is
+         * as many as fit the viewport; otherwise one a track named. */
+        int         n = 0;
+        const char *r = strstr(v, "repeat(");
+        if (r != NULL) {
+            const char *p = r + 7;
+            int         iv, fv;
+            if (num(&p, e, &iv, &fv)) {
+                n = iv;
+            } else {
+                const char *mm = strstr(r, "minmax(");
+                if (mm != NULL) {
+                    const char *q   = mm + 7;
+                    const int   min = length(&q, e, em, -1, c->vw, &pct, &ok);
+                    n               = ok == 1 && min > 0 ? c->vw / (min + 16) : 3;
+                } else {
+                    n = 3;
+                }
+            }
+        } else {
+            int depth = 0, in_word = 0;
+            for (const char *p = v; *p != '\0'; p++) {
+                depth += *p == '(' || *p == '[';
+                depth -= *p == ')' || *p == ']';
+                const int sp = *p == ' ';
+                if (!sp && !in_word && depth <= 1 && *p != '[' && *p != ']' && depth == (*p == '(')) {
+                    n++;
+                }
+                in_word = !sp;
+            }
+        }
+        s->grid_cols = (uint8_t)(n < 1 ? 1 : n > 12 ? 12 : n);
+        break;
+    }
     case P_COLOR: {
         const uint32_t col = css_color(v, &ok);
         if (ok && (col >> 24) > 40) {
@@ -1804,6 +1954,9 @@ static void style_node(css_t *c, node_t *n, const style_t *parent, const var_t *
     s->display     = D_INLINE;
     s->width = s->max_width = s->min_width = s->height = LEN_AUTO;
     s->width_pct = s->max_width_pct = -1;
+    s->shrink    = 1;
+    s->basis     = LEN_AUTO;
+    s->basis_pct = -1;
     defaults(s, n, parent);
     attributes(c, s, n, parent);
 

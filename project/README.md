@@ -589,6 +589,14 @@ engine written for it ([`kernel/web/`](kernel/web/)), with no outside code:
   passes (each column between its narrowest and widest), images scaled to
   their column, and form fields. Text is Inter; `<pre>` and `<code>` use
   the terminal's bitmap font.
+- **Flexbox and grid**: rows and columns, wrapping, flex-grow, flex-shrink
+  (never under an item's narrowest) and flex-basis, gaps, every
+  justify-content, align-items with stretch, auto margins that push an item
+  to the far side, and inline-flex. Each item is measured by laying it out
+  aside and undoing it, then laid out where it goes. Grids are as many
+  equal columns as `grid-template-columns` names (or as fit, for
+  `auto-fill`), filled row by row. Named grid areas are not done, which is
+  why Wikipedia still puts its contents list first.
 - **Pictures**: PNG, and JPEG baseline and progressive
   ([`kernel/gfx/jpeg.c`](kernel/gfx/jpeg.c)), checked against the Windows
   wallpapers on the host (a 3840x2400 progressive JPEG in 241 ms).

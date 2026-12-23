@@ -256,6 +256,28 @@ static void unhandled(interrupt_frame_t *frame)
     serial_printf("[idt]   R13=%x R14=%x R15=%x\n",
                   frame->r13, frame->r14, frame->r15);
 
+    /* What called what: the kernel-code addresses on the stack, nearest
+     * first - return addresses, mostly, for addr2line. A double fault's
+     * stack pointer is in the guard page under the stack, so the scan
+     * starts at the page above it. */
+    extern char __text_start[], __text_end[];
+    uint64_t    from = frame->rsp;
+    if (frame->vector == 8) {
+        from = (from & ~0xFFFULL) + 0x1000;
+    }
+    if (from >= 0xFFFF800000000000ULL) {
+        serial_puts("[idt]   on the stack:");
+        int shown = 0;
+        for (uint64_t a = from; a < ((from + 0x1000) & ~0xFFFULL) && shown < 32; a += 8) {
+            const uint64_t v = *(const uint64_t *)(uintptr_t)a;
+            if (v >= (uint64_t)(uintptr_t)__text_start && v < (uint64_t)(uintptr_t)__text_end) {
+                serial_printf(" %x", v);
+                shown++;
+            }
+        }
+        serial_puts("\n");
+    }
+
     serial_puts("[idt]   halted.\n");
 
     /* cli as well as hlt: this is the one piece of the kernel that must stay

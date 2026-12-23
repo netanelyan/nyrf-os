@@ -8,6 +8,14 @@
  * A block inside an inline element ends the line, takes its place, and the
  * line starts again after it.
  *
+ * Flex containers lay their items out in a row or a column: each item's
+ * size from its basis (or width, or its widest), lines broken where they
+ * wrap, free room shared by flex-grow or taken back by flex-shrink (never
+ * below the item's narrowest), placed as justify-content says, and set in
+ * the line as align-items does - an item measured first by laying it out
+ * aside and undoing it, then laid out where it goes. Grids are a number of
+ * equal columns, filled row by row, each row as tall as its tallest.
+ *
  * Tables take two passes: each cell's narrowest (its longest word) and
  * widest (everything on one line) widths, columns sized between the two to
  * fill the table, then the rows laid out, a row as tall as its tallest
@@ -51,6 +59,7 @@ typedef struct {
     page_t *p;
     int     link; /* the <a> being laid out, or -1 */
     int     depth;
+    int     force_h; /* the next block's height at least this: a stretched flex item */
 } lctx_t;
 
 static int block_at(lctx_t *x, node_t *n, int left, int top, int avail);
@@ -330,6 +339,14 @@ static void word(lctx_t *x, flow_t *f, const style_t *s, const char *t, int n)
             fit = 1;
             while (fit < n && ((uint8_t)t[fit] & 0xC0) == 0x80) {
                 fit++;
+            }
+        }
+        /* Fewer than all of it, always: text_fit and measure can differ by a
+         * pixel, and the whole word again would come straight back here. */
+        if (fit >= n) {
+            fit = n - 1;
+            while (fit > 1 && ((uint8_t)t[fit] & 0xC0) == 0x80) {
+                fit--;
             }
         }
         word(x, f, s, t, fit);
@@ -667,8 +684,11 @@ static int  table(lctx_t *x, node_t *n, int left, int top, int width);
 static int block_level(int d)
 {
     return d == D_BLOCK || d == D_LIST_ITEM || d == D_TABLE || d == D_ROW || d == D_CELL || d == D_ROW_GROUP ||
-           d == D_CAPTION;
+           d == D_CAPTION || d == D_FLEX || d == D_GRID;
 }
+
+static int flex(lctx_t *x, node_t *n, int left, int top, int width);
+static int grid(lctx_t *x, node_t *n, int left, int top, int width);
 
 /* A block child in a flow: the line ends, the block takes its place. */
 static void place_block(lctx_t *x, flow_t *f, node_t *ch, int list_index)
@@ -873,6 +893,8 @@ static int layout_block(void *xv, node_t *n, int left, int top, int avail, int l
     lctx_t        *x  = xv;
     page_t        *p  = x->p;
     const style_t *st = n->style;
+    const int      force = x->force_h; /* this block's, not its children's */
+    x->force_h           = 0;
     if (++x->depth > DEPTH_MAX) {
         x->depth--;
         return 0;
@@ -917,9 +939,17 @@ static int layout_block(void *xv, node_t *n, int left, int top, int avail, int l
     const int first = p->nitems;
     int       content_h;
     const int cl = box_left + bl + pl, cw = w - bl - pl - pr - br > 8 ? w - bl - pl - pr - br : 8;
+    const int is_flex = st->display == D_FLEX || (st->display == D_INLINE_BLOCK && st->flex_inside == 1);
+    const int is_grid = st->display == D_GRID || (st->display == D_INLINE_BLOCK && st->flex_inside == 2);
+    content_h         = -1;
     if (st->display == D_TABLE) {
         content_h = table(x, n, cl, top + bt + pt, cw);
-    } else {
+    } else if (is_flex) {
+        content_h = flex(x, n, cl, top + bt + pt, cw);
+    } else if (is_grid) {
+        content_h = grid(x, n, cl, top + bt + pt, cw);
+    }
+    if (content_h < 0) {
         flow_t f = { 0 };
         f.left       = cl;
         f.width      = cw;
@@ -943,6 +973,9 @@ static int layout_block(void *xv, node_t *n, int left, int top, int avail, int l
     int h = bt + pt + content_h + pb + bb;
     if (st->height != LEN_AUTO && st->height > h && st->height < 4000) {
         h = st->height;
+    }
+    if (force > h && force < 4000) {
+        h = force;
     }
     if (bg_item >= 0) {
         item_t *r = &p->items[bg_item];
@@ -990,6 +1023,8 @@ typedef struct {
 } span_t;
 
 static void intrinsic(node_t *n, span_t *s, int depth);
+static int  flex_row(const style_t *st);
+static void flex_row_span(node_t *n, span_t *s, int depth);
 
 static void intrinsic_text(const style_t *st, const char *t, span_t *s)
 {
@@ -1058,10 +1093,10 @@ static void intrinsic(node_t *n, span_t *s, int depth)
             s->max  = s->line > s->max ? s->line : s->max;
             s->line = 0;
             span_t inner = { 0, 0, 0 };
-            if (st->display == D_TABLE || st->display == D_ROW || st->display == D_ROW_GROUP) {
-                /* A table within: its widest row, cells side by side. */
-                intrinsic(c, &inner, depth + 1);
+            if (flex_row(st)) {
+                flex_row_span(c, &inner, depth + 1);
             } else {
+                /* A table within: its widest row, cells side by side - as any block. */
                 intrinsic(c, &inner, depth + 1);
             }
             inner.max = inner.line > inner.max ? inner.line : inner.max;
@@ -1087,15 +1122,362 @@ static void intrinsic(node_t *n, span_t *s, int depth)
     }
 }
 
+static int flex_row(const style_t *st)
+{
+    return (st->display == D_FLEX || (st->display == D_INLINE_BLOCK && st->flex_inside == 1)) && st->flex_dir == FX_ROW;
+}
+
+/* A flex row's children side by side: their widths added up, and its
+ * narrowest the widest of theirs if it wraps, all of them if not. */
+static int blank(const char *t);
+
+static void flex_row_span(node_t *n, span_t *s, int depth)
+{
+    /* With text of its own it is laid out as a flow (flex_items), so it is
+     * measured as one. */
+    for (node_t *c = n->first; c != NULL; c = c->next) {
+        if (c->type == NODE_TEXT && !blank(c->text)) {
+            intrinsic(n, s, depth);
+            return;
+        }
+    }
+    int count = 0;
+    for (node_t *c = n->first; c != NULL; c = c->next) {
+        if (c->type != NODE_ELEMENT || c->style == NULL || c->style->display == D_NONE) {
+            continue;
+        }
+        span_t inner = { 0, 0, 0 };
+        if (flex_row(c->style)) {
+            flex_row_span(c, &inner, depth + 1);
+        } else {
+            intrinsic(c, &inner, depth + 1);
+        }
+        inner.max = inner.line > inner.max ? inner.line : inner.max;
+        const style_t *st   = c->style;
+        const int      edge = st->padding[1] + st->padding[3] + st->border[1] + st->border[3] +
+                         (st->margin[1] == LEN_AUTO ? 0 : st->margin[1]) + (st->margin[3] == LEN_AUTO ? 0 : st->margin[3]);
+        int mn = inner.min + edge, mx = inner.max + edge;
+        if (st->width != LEN_AUTO && st->width > 0) {
+            mn = mx = st->width;
+        }
+        s->max += mx;
+        s->min = n->style->flex_wrap ? (mn > s->min ? mn : s->min) : s->min + mn;
+        count++;
+    }
+    if (count > 1) {
+        s->max += n->style->gap_col * (count - 1);
+        if (!n->style->flex_wrap) {
+            s->min += n->style->gap_col * (count - 1);
+        }
+    }
+}
+
 static void intrinsic_width(node_t *n, int *minw, int *maxw)
 {
     span_t s = { 0, 0, 0 };
-    intrinsic(n, &s, 0);
+    if (flex_row(n->style)) {
+        flex_row_span(n, &s, 0);
+    } else {
+        intrinsic(n, &s, 0);
+    }
     s.max            = s.line > s.max ? s.line : s.max;
     const style_t *st = n->style;
     const int      edge = st->padding[1] + st->padding[3] + st->border[1] + st->border[3];
     *minw              = s.min + edge;
     *maxw              = s.max + edge + 1;
+}
+
+/* -- flex and grid ---------------------------------------------------------------------------------------- */
+
+#define FLEX_MAX 96
+
+typedef struct {
+    node_t *n;
+    int     base, w, minw, ml, mr, mt, mb, auto_l, auto_r, h;
+} fitem_t;
+
+static int blank(const char *t)
+{
+    for (; t != NULL && *t != '\0'; t++) {
+        if (!is_space(*t)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* A container's items: its element children shown, in order (or reversed).
+ * -1 if it has text of its own outside them, which is left to the flow. */
+static int flex_items(node_t *n, fitem_t *it, int reverse)
+{
+    int k = 0;
+    for (node_t *c = n->first; c != NULL; c = c->next) {
+        if (c->type == NODE_TEXT) {
+            if (!blank(c->text)) {
+                return -1;
+            }
+            continue;
+        }
+        if (c->style == NULL || c->style->display == D_NONE) {
+            continue;
+        }
+        if (k == FLEX_MAX) {
+            return -1;
+        }
+        memset(&it[k], 0, sizeof(it[k]));
+        it[k++].n = c;
+    }
+    for (int i = 0; reverse && i < k / 2; i++) {
+        const fitem_t t = it[i];
+        it[i]           = it[k - 1 - i];
+        it[k - 1 - i]   = t;
+    }
+    return k;
+}
+
+static int flex_in(lctx_t *x, node_t *n, fitem_t *items, int left, int top, int width);
+
+/* How tall an item is at a width: laid out aside, then undone. */
+static int measure_block(lctx_t *x, node_t *c, int avail)
+{
+    page_t   *p = x->p;
+    const int ni = p->nitems, nl = p->nlinks;
+    const int h  = layout_block(x, c, 0, 0, avail, -1);
+    p->nitems    = ni;
+    p->nlinks    = nl;
+    return h;
+}
+
+/* A container's own list of items: each call its own, since containers
+ * nest and the inner one is laid out while the outer goes through its list. */
+static fitem_t *item_list(void)
+{
+    return kmalloc(sizeof(fitem_t) * FLEX_MAX);
+}
+
+static int flex(lctx_t *x, node_t *n, int left, int top, int width)
+{
+    fitem_t *items = item_list();
+    if (items == NULL) {
+        return -1;
+    }
+    const int r = flex_in(x, n, items, left, top, width);
+    kfree(items);
+    return r;
+}
+
+static int flex_in(lctx_t *x, node_t *n, fitem_t *items, int left, int top, int width)
+{
+    const style_t *st = n->style;
+    const int      k  = flex_items(n, items, st->flex_reverse);
+    if (k <= 0) {
+        return k; /* -1: the flow lays it out; 0: nothing in it */
+    }
+    for (int i = 0; i < k; i++) {
+        const style_t *is = items[i].n->style;
+        items[i].auto_l   = is->margin[3] == LEN_AUTO;
+        items[i].auto_r   = is->margin[1] == LEN_AUTO;
+        items[i].ml       = items[i].auto_l ? 0 : is->margin[3];
+        items[i].mr       = items[i].auto_r ? 0 : is->margin[1];
+        items[i].mt       = is->margin[0] == LEN_AUTO ? 0 : is->margin[0];
+        items[i].mb       = is->margin[2] == LEN_AUTO ? 0 : is->margin[2];
+    }
+
+    if (st->flex_dir == FX_COLUMN) {
+        /* A column: one below the other, as wide as the container if they
+         * stretch, as their contents if not. */
+        int y = top;
+        for (int i = 0; i < k; i++) {
+            fitem_t       *f  = &items[i];
+            const style_t *is = f->n->style;
+            int            avail = width, at = left;
+            if (st->align_items != AI_STRETCH && is->width == LEN_AUTO && is->width_pct < 0) {
+                int mn, mx;
+                intrinsic_width(f->n, &mn, &mx);
+                avail = mx + f->ml + f->mr < width ? mx + f->ml + f->mr : width;
+                at    = st->align_items == AI_CENTER ? left + (width - avail) / 2
+                        : st->align_items == AI_END  ? left + width - avail
+                                                     : left;
+            }
+            y += f->mt;
+            y += layout_block(x, f->n, at, y, avail, -1) + f->mb + (i + 1 < k ? st->gap_row : 0);
+        }
+        return y - top;
+    }
+
+    /* A row: each item's size to begin with, and the narrowest it may get. */
+    for (int i = 0; i < k; i++) {
+        fitem_t       *f  = &items[i];
+        const style_t *is = f->n->style;
+        int            mn, mx;
+        intrinsic_width(f->n, &mn, &mx);
+        int b = is->basis != LEN_AUTO       ? is->basis
+                : is->basis_pct >= 0        ? width * is->basis_pct / 100
+                : is->width != LEN_AUTO     ? is->width
+                : is->width_pct > 0         ? width * is->width_pct / 100
+                                            : mx;
+        const int maxw = is->max_width != LEN_AUTO ? is->max_width : is->max_width_pct > 0 ? width * is->max_width_pct / 100 : 0;
+        b              = maxw > 0 && b > maxw ? maxw : b;
+        b              = is->min_width != LEN_AUTO && b < is->min_width ? is->min_width : b;
+        f->base        = b < 0 ? 0 : b;
+        f->minw        = is->min_width != LEN_AUTO ? is->min_width : mn < f->base ? mn : f->base;
+        f->w           = f->base;
+    }
+
+    int line_top = top;
+    for (int i0 = 0; i0 < k;) {
+        /* The items on this line: all of them, or as many as fit if it wraps. */
+        int i1 = i0, used = 0;
+        while (i1 < k) {
+            const int outer = items[i1].base + items[i1].ml + items[i1].mr + (i1 > i0 ? st->gap_col : 0);
+            if (st->flex_wrap && i1 > i0 && used + outer > width) {
+                break;
+            }
+            used += outer;
+            i1++;
+        }
+        int free = width - used;
+        if (free > 0) {
+            int grow = 0, autos = 0;
+            for (int i = i0; i < i1; i++) {
+                grow += items[i].n->style->grow;
+                autos += items[i].auto_l + items[i].auto_r;
+            }
+            if (grow > 0) {
+                int given = 0;
+                for (int i = i0; i < i1; i++) {
+                    const int g = free * items[i].n->style->grow / grow;
+                    items[i].w += g;
+                    given += g;
+                }
+                free -= given;
+            } else if (autos > 0) {
+                /* Auto margins take the room: an item pushed to the far side. */
+                for (int i = i0; i < i1; i++) {
+                    if (items[i].auto_l) {
+                        items[i].ml += free / autos;
+                    }
+                    if (items[i].auto_r) {
+                        items[i].mr += free / autos;
+                    }
+                }
+                free = 0;
+            }
+        } else if (free < 0) {
+            /* Too wide: each gives back in proportion to its size and its
+             * flex-shrink, never under its narrowest. Twice, for what the
+             * floored ones could not give. */
+            for (int pass = 0; pass < 2 && free < 0; pass++) {
+                int64_t weight = 0;
+                for (int i = i0; i < i1; i++) {
+                    if (items[i].w > items[i].minw) {
+                        weight += (int64_t)items[i].n->style->shrink * items[i].w;
+                    }
+                }
+                if (weight == 0) {
+                    break;
+                }
+                int taken = 0;
+                for (int i = i0; i < i1; i++) {
+                    if (items[i].w <= items[i].minw) {
+                        continue;
+                    }
+                    int cut = (int)((int64_t)(-free) * items[i].n->style->shrink * items[i].w / weight);
+                    cut     = items[i].w - cut < items[i].minw ? items[i].w - items[i].minw : cut;
+                    items[i].w -= cut;
+                    taken += cut;
+                }
+                free += taken;
+            }
+            free = free < 0 ? 0 : free;
+        }
+
+        /* Where the line starts, and the room between items. */
+        const int cnt = i1 - i0;
+        int       x0 = 0, between = st->gap_col;
+        switch (st->justify) {
+        case J_CENTER: x0 = free / 2; break;
+        case J_END: x0 = free; break;
+        case J_BETWEEN: between += cnt > 1 ? free / (cnt - 1) : 0; break;
+        case J_AROUND: between += free / cnt, x0 = free / cnt / 2; break;
+        case J_EVENLY: between += free / (cnt + 1), x0 = free / (cnt + 1); break;
+        default: break;
+        }
+
+        /* How tall each is at its width, and so the line. */
+        int line_h = 0;
+        for (int i = i0; i < i1; i++) {
+            items[i].h      = measure_block(x, items[i].n, items[i].w + (items[i].auto_l ? 0 : items[i].ml) + (items[i].auto_r ? 0 : items[i].mr));
+            const int outer = items[i].mt + items[i].h + items[i].mb;
+            line_h          = outer > line_h ? outer : line_h;
+        }
+        int at = left + x0;
+        for (int i = i0; i < i1; i++) {
+            const fitem_t *f     = &items[i];
+            const int      outer = f->mt + f->h + f->mb;
+            int            y     = line_top + f->mt;
+            if (st->align_items == AI_CENTER) {
+                y += (line_h - outer) / 2;
+            } else if (st->align_items == AI_END) {
+                y += line_h - outer;
+            } else if (st->align_items == AI_STRETCH && f->n->style->height == LEN_AUTO) {
+                x->force_h = line_h - f->mt - f->mb;
+            }
+            /* An auto margin is room before or after the box, not part of it. */
+            layout_block(x, f->n, at + (f->auto_l ? f->ml : 0), y, f->w + (f->auto_l ? 0 : f->ml) + (f->auto_r ? 0 : f->mr), -1);
+            x->force_h = 0;
+            at += f->w + f->ml + f->mr + between;
+        }
+        line_top += line_h + (i1 < k ? st->gap_row : 0);
+        i0 = i1;
+    }
+    return line_top - top;
+}
+
+static int grid_in(lctx_t *x, node_t *n, fitem_t *items, int left, int top, int width);
+
+static int grid(lctx_t *x, node_t *n, int left, int top, int width)
+{
+    fitem_t *items = item_list();
+    if (items == NULL) {
+        return -1;
+    }
+    const int r = grid_in(x, n, items, left, top, width);
+    kfree(items);
+    return r;
+}
+
+static int grid_in(lctx_t *x, node_t *n, fitem_t *items, int left, int top, int width)
+{
+    const style_t *st = n->style;
+    const int      k  = flex_items(n, items, 0);
+    if (k <= 0) {
+        return k;
+    }
+    /* Equal columns, as many as named, fewer if they would be too narrow. */
+    int cols = st->grid_cols > 0 ? st->grid_cols : 1;
+    while (cols > 1 && (width - st->gap_col * (cols - 1)) / cols < 60) {
+        cols--;
+    }
+    const int colw = (width - st->gap_col * (cols - 1)) / cols;
+    int       y    = top;
+    for (int r0 = 0; r0 < k; r0 += cols) {
+        const int r1  = r0 + cols < k ? r0 + cols : k;
+        int       row = 0;
+        for (int i = r0; i < r1; i++) {
+            items[i].h = measure_block(x, items[i].n, colw);
+            row        = items[i].h > row ? items[i].h : row;
+        }
+        for (int i = r0; i < r1; i++) {
+            if (items[i].n->style->height == LEN_AUTO) {
+                x->force_h = row;
+            }
+            layout_block(x, items[i].n, left + (i - r0) * (colw + st->gap_col), y, colw, -1);
+            x->force_h = 0;
+        }
+        y += row + (r1 < k ? st->gap_row : 0);
+    }
+    return y - top;
 }
 
 #define COLS_MAX 64
@@ -1272,7 +1654,7 @@ void layout_page(page_t *p, int width)
     p->nlinks = 0;
     p->bg     = 0;
     p->width  = width;
-    lctx_t x  = { p, -1, 0 };
+    lctx_t x  = { p, -1, 0, 0 };
     if (p->doc.root == NULL || p->doc.root->style == NULL) {
         p->height = 0;
         return;
