@@ -278,12 +278,21 @@ $(BUILD)/OVMF_VARS.fd:
 # set their own; make run RUN_ACCEL= runs on the emulator alone.
 RUN_ACCEL ?= $(if $(wildcard /dev/kvm),-accel kvm -accel tcg,)
 
-run: $(IMAGE) $(BUILD)/OVMF_VARS.fd
-	$(QEMU) $(QEMU_FLAGS) $(RUN_ACCEL) -drive format=raw,file=$(IMAGE) -serial stdio
+# A second disk keeps the home directory (kernel/fs/persist.c): blank at
+# first, so the kernel takes it; outside build/, so make clean leaves it.
+# Delete it for a home directory as the initrd has it.
+HOME_DISK ?= home.img
+HOME_DRIVE = -drive file=$(HOME_DISK),format=raw,if=none,id=home -device ide-hd,drive=home,bus=ide.1
+
+$(HOME_DISK):
+	dd if=/dev/zero of=$@ bs=1M count=32 2>/dev/null
+
+run: $(IMAGE) $(BUILD)/OVMF_VARS.fd $(HOME_DISK)
+	$(QEMU) $(QEMU_FLAGS) $(RUN_ACCEL) -drive format=raw,file=$(IMAGE) $(HOME_DRIVE) -serial stdio
 
 # Skips parted and mtools by letting QEMU present build/esp as a FAT volume.
-run-fat: esp $(BUILD)/OVMF_VARS.fd
-	$(QEMU_ENV) $(QEMU) $(QEMU_FLAGS) $(RUN_ACCEL) -drive 'format=raw,file=fat:rw:$(ESP_QEMU)' -serial stdio
+run-fat: esp $(BUILD)/OVMF_VARS.fd $(HOME_DISK)
+	$(QEMU_ENV) $(QEMU) $(QEMU_FLAGS) $(RUN_ACCEL) -drive 'format=raw,file=fat:rw:$(ESP_QEMU)' $(HOME_DRIVE) -serial stdio
 
 debug: $(IMAGE) $(BUILD)/OVMF_VARS.fd
 	@echo "connect with: gdb $(KERNEL) -ex 'target remote :1234'"

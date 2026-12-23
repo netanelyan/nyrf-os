@@ -96,6 +96,8 @@ int vfs_absolute(const char *path, const char *cwd, char *out, size_t cap);
 
 int64_t vfs_read(vfs_node_t *n, uint64_t off, void *buf, uint64_t len);
 int64_t vfs_write(vfs_node_t *n, uint64_t off, const void *buf, uint64_t len);
+/* Counts every change to any file or directory. */
+uint64_t vfs_generation(void);
 int     vfs_truncate(vfs_node_t *n, uint64_t size);
 int     vfs_readdir(vfs_node_t *dir, uint64_t index, vfs_dirent_t *out);
 

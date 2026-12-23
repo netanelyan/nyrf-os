@@ -3,6 +3,7 @@
 #include <kernel/nysh.h>
 #include <kernel/timer.h>
 #include <kernel/cpu.h>
+#include <kernel/disk.h>
 #include <kernel/fmt.h>
 #include <kernel/pmm.h>
 #include <kernel/sched.h>
@@ -155,6 +156,10 @@ static int cmd_reboot(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
+    /* Nothing kept on disk is left unsaved. */
+    if (persist_available()) {
+        persist_sync();
+    }
     term_puts(C_YELLOW G_BOLT C_RESET " rebooting\n");
 
     /* The 8042 keyboard controller has a line to the CPU's reset pin - the

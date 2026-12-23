@@ -45,6 +45,7 @@
 #include <kernel/terminal.h>
 #include <kernel/vfs.h>
 #include <kernel/gui.h>
+#include <kernel/disk.h>
 
 /* Deliberate fault, to prove the exception path actually runs.
  *
@@ -254,6 +255,9 @@ void kernel_main(boot_info_t *bi_phys)
 
     /* The filesystem: "/" in RAM, filled from the bootloader's initrd. */
     vfs_init(bi->initrd_ptr, bi->initrd_size);
+
+    /* The home directory as it was left, if a disk keeps it. */
+    persist_init();
 
     /* Device interrupts go through the IO APIC, which the MADT located. */
     ioapic_init();

@@ -36,6 +36,19 @@ static inline uint8_t inb(uint16_t port)
     return value;
 }
 
+/* 32 bits at a time: PCI's configuration space is read and written so. */
+static inline void outl(uint16_t port, uint32_t value)
+{
+    __asm__ __volatile__("outl %0, %1" : : "a"(value), "Nd"(port));
+}
+
+static inline uint32_t inl(uint16_t port)
+{
+    uint32_t value;
+    __asm__ __volatile__("inl %1, %0" : "=a"(value) : "Nd"(port));
+    return value;
+}
+
 /* A write to an unused port, which takes roughly a microsecond on the ISA
  * bus. The 8259 PIC needs that much time between initialisation words on
  * old hardware; 0x80 is the POST diagnostic port, safe to scribble on. */

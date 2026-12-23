@@ -294,8 +294,18 @@ int64_t vfs_read(vfs_node_t *n, uint64_t off, void *buf, uint64_t len)
     return r;
 }
 
+/* Every change - a write, a new name, a name gone - counts one: how the
+ * home directory's saver (persist.c) knows there is something to save. */
+static volatile uint64_t generation;
+
+uint64_t vfs_generation(void)
+{
+    return generation;
+}
+
 int64_t vfs_write(vfs_node_t *n, uint64_t off, const void *buf, uint64_t len)
 {
+    generation++;
     if (n->type != VFS_FILE) {
         return VFS_EISDIR;
     }
@@ -310,6 +320,7 @@ int64_t vfs_write(vfs_node_t *n, uint64_t off, const void *buf, uint64_t len)
 
 int vfs_truncate(vfs_node_t *n, uint64_t size)
 {
+    generation++;
     if (n->type != VFS_FILE) {
         return VFS_EISDIR;
     }
@@ -338,6 +349,7 @@ int vfs_readdir(vfs_node_t *dir, uint64_t index, vfs_dirent_t *out)
 
 int vfs_create(const char *path, vfs_node_t *cwd, int type, vfs_node_t **out)
 {
+    generation++;
     vfs_node_t *dir, *made = NULL;
     char        name[VFS_NAME_MAX];
     vfs_lock();
@@ -387,6 +399,7 @@ int vfs_mkdir_p(const char *path, vfs_node_t *cwd)
 
 int vfs_remove(const char *path, vfs_node_t *cwd)
 {
+    generation++;
     vfs_node_t *dir;
     char        name[VFS_NAME_MAX];
     vfs_lock();
@@ -407,6 +420,7 @@ int vfs_remove(const char *path, vfs_node_t *cwd)
 
 int vfs_rename(const char *from, const char *to, vfs_node_t *cwd)
 {
+    generation++;
     vfs_node_t *from_dir, *to_dir, *n, *target;
     char        from_name[VFS_NAME_MAX], to_name[VFS_NAME_MAX];
     vfs_lock();

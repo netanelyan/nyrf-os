@@ -16,6 +16,7 @@
 #include <kernel/string.h>
 #include <kernel/terminal.h>
 #include <kernel/theme.h>
+#include <kernel/vfs.h>
 
 #define SIDEBAR_W 184
 
@@ -201,9 +202,97 @@ static void s_draw(window_t *w, canvas_t *c)
     }
 }
 
+/* -- kept: ~/.config/desktop ------------------------------------------------------------------- *
+ *
+ * One setting a line, name=value. Read at boot before the wallpaper is
+ * painted, written whenever Settings changes one - and with the home
+ * directory on a disk, kept across boots. */
+
+#define SETTINGS_FILE NYSH_HOME "/.config/desktop"
+
+int ui_wallpaper_start;
+
+static uint32_t hex(const char *s)
+{
+    uint32_t v = 0;
+    for (; *s != '\0'; s++) {
+        const char c = *s;
+        v            = v * 16 + (uint32_t)(c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                                                                  : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 0);
+    }
+    return v;
+}
+
+void settings_load(void)
+{
+    char    *data;
+    uint64_t len;
+    if (vfs_read_file(SETTINGS_FILE, NULL, &data, &len) != VFS_OK) {
+        return;
+    }
+    for (char *line = data; line < data + len;) {
+        char *end = line;
+        while (end < data + len && *end != '\n') {
+            end++;
+        }
+        *end      = '\0';
+        char *eq  = strchr(line, '=');
+        if (eq != NULL) {
+            *eq               = '\0';
+            const char *k = line, *v = eq + 1;
+            if (strcmp(k, "wallpaper") == 0) {
+                for (int i = 0; i < gui_wallpaper_count(); i++) {
+                    ui_wallpaper_start = strcmp(v, gui_wallpaper_name(i)) == 0 ? i : ui_wallpaper_start;
+                }
+            } else if (strcmp(k, "accent") == 0) {
+                ui_accent = hex(v) & 0xFFFFFF;
+            } else if (strcmp(k, "magnify") == 0) {
+                ui_magnify = v[0] == '1';
+            } else if (strcmp(k, "animate") == 0) {
+                ui_animate = v[0] == '1';
+            } else if (strcmp(k, "theme") == 0) {
+                term_set_theme(v); /* at boot: this task owns the terminal yet */
+            } else if (strcmp(k, "font") == 0 && strcmp(v, term_font_name()) != 0) {
+                term_set_font(v);
+            } else if (strcmp(k, "prompt") == 0) {
+                for (int i = 0; i < prompt_theme_count; i++) {
+                    nysh.prompt_theme = strcmp(v, prompt_themes[i].name) == 0 ? i : nysh.prompt_theme;
+                }
+            }
+        }
+        line = end + 1;
+    }
+    kfree(data);
+}
+
+/* What the terminal will be once a pending change is made: the request is
+ * the shell's to carry out, so its own state may not show it yet. */
+static const char *want_theme, *want_font;
+
+static void settings_save(void)
+{
+    char text[256];
+    ksnprintf(text, sizeof(text), "wallpaper=%s\naccent=%06x\nmagnify=%d\nanimate=%d\ntheme=%s\nfont=%s\nprompt=%s\n",
+              gui_wallpaper_name(gui_wallpaper_current()), (unsigned)ui_accent, ui_magnify, ui_animate,
+              want_theme != NULL ? want_theme : term_theme()->name, want_font != NULL ? want_font : term_font_name(),
+              prompt_themes[nysh.prompt_theme].name);
+    vfs_mkdir_p(NYSH_HOME "/.config", NULL);
+    vfs_write_file(SETTINGS_FILE, NULL, text, strlen(text), 0);
+}
+
 /* -- input ------------------------------------------------------------------------------------------- */
 
+static void s_event_inner(window_t *w, const gui_event_t *e);
+
 static void s_event(window_t *w, const gui_event_t *e)
+{
+    s_event_inner(w, e);
+    if (e->type == GUI_MOUSE_DOWN) {
+        settings_save();
+    }
+}
+
+static void s_event_inner(window_t *w, const gui_event_t *e)
 {
     set_t *s = S(w);
     if (s == NULL) {
@@ -252,6 +341,7 @@ static void s_event(window_t *w, const gui_event_t *e)
         for (int i = 0; i < theme_count; i++) {
             if (rect_contains(theme_rect(i), e->x, e->y)) {
                 term_request_theme(theme_list[i]->name);
+                want_theme = theme_list[i]->name;
                 kick();
                 gui_redraw(w);
                 return;
@@ -260,6 +350,7 @@ static void s_event(window_t *w, const gui_event_t *e)
         for (int i = 0; i < font_count && i < 3; i++) {
             if (rect_contains(font_rect(i), e->x, e->y)) {
                 term_request_font(font_list[i]->name);
+                want_font = font_list[i]->name;
                 kick();
                 /* A new size clears the screen: Ctrl+L brings the prompt back. */
                 const input_event_t l = { .key = 0x0C, .pressed = 1, .source = INPUT_SOURCE_KEYBOARD, .tsc = rdtsc() };

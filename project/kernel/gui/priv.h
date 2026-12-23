@@ -100,6 +100,9 @@ void icon_logo(canvas_t *c, int x, int y, int size, uint32_t color);
 
 /* Settings' switches. */
 extern int ui_magnify, ui_animate;
+/* ~/.config/desktop: read before the wallpaper is first painted. */
+extern int ui_wallpaper_start;
+void       settings_load(void);
 
 int gui_started(void);
 

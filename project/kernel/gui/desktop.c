@@ -652,7 +652,7 @@ void desktop_init(void)
 {
     wall       = surface_new(scr_w, scr_h);
     wall_glass = surface_new((scr_w + 7) / 8, (scr_h + 7) / 8);
-    if (wall == NULL || wall_glass == NULL || !wallpaper_render(0)) {
+    if (wall == NULL || wall_glass == NULL || !wallpaper_render(ui_wallpaper_start)) {
         serial_puts("[gui]   no memory for the wallpaper\n");
     }
     gfx_shadow_make(&icon_shadow, 16, 16);

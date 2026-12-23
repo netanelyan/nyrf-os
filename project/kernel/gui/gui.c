@@ -521,6 +521,7 @@ void gui_init(const boot_info_t *bi)
     text_init();
     cursors_init();
     wm_init();
+    settings_load();
     desktop_init();
     mouse_x = scr_w / 2;
     mouse_y = scr_h / 2;

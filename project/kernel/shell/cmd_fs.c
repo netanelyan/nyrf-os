@@ -7,6 +7,7 @@
  * Every path is relative to the shell's working directory (nysh_cwd()). */
 
 #include <kernel/nysh.h>
+#include <kernel/disk.h>
 #include <kernel/fmt.h>
 #include <kernel/heap.h>
 #include <kernel/rtc.h>
@@ -637,7 +638,27 @@ static int cmd_df(int argc, char **argv)
     human_size(size, sizeof(size), bytes);
     term_printf("  " C_BOLD "/" C_RESET C_GREY "   ramfs  " C_RESET "%s" C_GREY " held in RAM, " C_RESET "%lu"
                 C_GREY " files and directories" C_RESET "\n", size, nodes);
-    term_printf("  " C_GREY "everything here lasts until the machine is switched off" C_RESET "\n");
+    if (persist_available()) {
+        term_printf("  " C_BOLD "~" C_RESET C_GREY "   kept on disk: " C_RESET "%s\n", persist_status());
+    } else {
+        term_printf("  " C_GREY "everything here lasts until the machine is switched off" C_RESET "\n");
+    }
+    return 0;
+}
+
+static int cmd_sync(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    if (!persist_available()) {
+        term_puts(C_GREY "no disk keeps the home directory: nothing to save to" C_RESET "\n");
+        return 1;
+    }
+    if (persist_sync() != 0) {
+        term_printf(C_RED "sync: %s" C_RESET "\n", persist_status());
+        return 1;
+    }
+    term_printf(C_GREEN G_CHECK C_RESET " %s\n", persist_status());
     return 0;
 }
 
@@ -841,6 +862,7 @@ const command_t cmds_fs[] = {
     { "stat",   "path...",           "what a file is, how big, when changed",  "files", cmd_stat, complete_files, 0 },
     { "du",     "[path]",            "how much a directory holds",             "files", cmd_du, complete_dirs, 0 },
     { "df",     "",                  "how much the filesystem holds",          "files", cmd_df, NULL, 0 },
+    { "sync",   "",                  "save the home directory to disk now",    "files", cmd_sync, NULL, 0 },
     { "source", "file",              "run a file's lines as commands",         "files", cmd_source, complete_files, 0 },
 };
 const int cmds_fs_count = (int)(sizeof(cmds_fs) / sizeof(cmds_fs[0]));
