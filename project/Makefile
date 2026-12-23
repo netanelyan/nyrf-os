@@ -216,10 +216,25 @@ $(KERNEL): $(KERNEL_OBJ) kernel/link.ld
 # -- ESP layout, shared by both image targets -------------------------------
 
 .PHONY: esp
-esp: $(EFI_APP) $(KERNEL)
+# -- the initial filesystem ---------------------------------------------------
+#
+# Everything under rootfs/ becomes the system's starting files: a ustar
+# archive the bootloader loads whole and the kernel unpacks into its RAM
+# filesystem (kernel/fs/tar.c). ustar because it is the simplest format that
+# keeps directories; owner and group are left out because they mean nothing
+# to the kernel, and so the archive does not change with whoever builds it.
+INITRD       := $(BUILD)/initrd.tar
+ROOTFS_FILES := $(shell find rootfs -type f 2>/dev/null)
+
+$(INITRD): $(ROOTFS_FILES)
+	@mkdir -p $(BUILD)
+	tar --format=ustar --owner=0 --group=0 -cf $@ -C rootfs .
+
+esp: $(EFI_APP) $(KERNEL) $(INITRD)
 	@mkdir -p $(ESP)/EFI/BOOT
 	cp $(EFI_APP) $(ESP)/EFI/BOOT/BOOTX64.EFI
 	cp $(KERNEL) $(ESP)/kernel.elf
+	cp $(INITRD) $(ESP)/initrd.tar
 
 # -- GPT disk image with a FAT32 ESP, built without root ---------------------
 #
@@ -247,6 +262,7 @@ $(IMAGE): esp
 	mmd -i $(BUILD)/part.img ::/EFI ::/EFI/BOOT
 	mcopy -i $(BUILD)/part.img $(EFI_APP) ::/EFI/BOOT/BOOTX64.EFI
 	mcopy -i $(BUILD)/part.img $(KERNEL) ::/kernel.elf
+	mcopy -i $(BUILD)/part.img $(INITRD) ::/initrd.tar
 	dd if=$(BUILD)/part.img of=$(IMAGE) bs=1M seek=1 conv=notrunc status=none
 	@echo "built $(IMAGE)"
 

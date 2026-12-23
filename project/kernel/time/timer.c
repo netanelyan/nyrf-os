@@ -463,3 +463,26 @@ void timer_self_test(void)
     }
     timer_stats_report("idle");
 }
+
+/* Days since 1970-01-01 of a date: Howard Hinnant's days_from_civil, which
+ * counts years from March so that the leap day is the last day of a year. */
+static int64_t days_from_civil(int64_t y, unsigned m, unsigned d)
+{
+    y -= m <= 2;
+    const int64_t  era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = (unsigned)(y - era * 400);
+    const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + (int64_t)doe - 719468;
+}
+
+uint64_t timer_unix_time(void)
+{
+    if (tsc_hz == 0) {
+        return 0; /* before timer_init(): no clock yet */
+    }
+    const rtc_time_t *t    = &info.boot_rtc;
+    const int64_t     days = days_from_civil(t->year, t->month, t->day);
+    const uint64_t    boot = (uint64_t)days * 86400 + t->hour * 3600u + t->minute * 60u + t->second;
+    return boot + timer_cycles_to_ns(rdtsc() - tsc_at_rtc) / 1000000000ULL;
+}

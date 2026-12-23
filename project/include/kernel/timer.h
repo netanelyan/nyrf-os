@@ -100,6 +100,10 @@ const timer_info_t *timer_info(void);
 /* The wall clock: the RTC read once at timer_init(), plus the TSC since. */
 void timer_walltime(rtc_time_t *out);
 
+/* The same as seconds since 1970-01-01 UTC, for file times. 0 before
+ * timer_init(). */
+uint64_t timer_unix_time(void);
+
 /* The reference clock, for checking the calibration over a long stretch:
  * bench reads it at both ends. The HPET's whole counter; 0 and 0 ns without
  * an HPET. */

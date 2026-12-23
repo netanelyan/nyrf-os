@@ -341,7 +341,15 @@ static UINT64 find_rsdp(void)
  * and then open a path on it. Following the chain rather than enumerating
  * disks is what lets the image boot from a USB stick, a virtual disk or
  * QEMU's vvfat with no change and no hardcoded device. */
+static EFI_FILE_PROTOCOL *open_esp_file(EFI_HANDLE image_handle, CHAR16 *path, int required);
+
 static EFI_FILE_PROTOCOL *open_kernel(EFI_HANDLE image_handle)
+{
+    return open_esp_file(image_handle, KERNEL_PATH, 1);
+}
+
+/* Opens a file on the ESP: fatally if required, else NULL when absent. */
+static EFI_FILE_PROTOCOL *open_esp_file(EFI_HANDLE image_handle, CHAR16 *path, int required)
 {
     EFI_GUID   li_guid = EFI_LOADED_IMAGE_PROTOCOL_GUID;
     EFI_GUID   fs_guid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
@@ -366,16 +374,76 @@ static EFI_FILE_PROTOCOL *open_kernel(EFI_HANDLE image_handle)
         fatal("OpenVolume", status);
     }
 
-    EFI_FILE_PROTOCOL *kernel = NULL;
-    status = root->Open(root, &kernel, KERNEL_PATH, EFI_FILE_MODE_READ, 0);
+    EFI_FILE_PROTOCOL *file = NULL;
+    status = root->Open(root, &file, path, EFI_FILE_MODE_READ, 0);
     if (EFI_ERROR(status)) {
-        fatal("kernel.elf not found on the ESP", status);
+        if (required) {
+            fatal("kernel.elf not found on the ESP", status);
+        }
+        root->Close(root);
+        return NULL;
     }
 
     /* The root directory handle is not needed once the file is open; the file
      * handle does not depend on it staying open. */
     root->Close(root);
-    return kernel;
+    return file;
+}
+
+/* -- stage 4b: the initial filesystem -------------------------------------- */
+
+#define INITRD_PATH ((CHAR16 *)u"\\initrd.tar")
+
+/* Reads \initrd.tar whole into EfiLoaderData pages, for the kernel to unpack
+ * into its RAM filesystem. Optional: without one the kernel starts with an
+ * empty filesystem, so every failure here is reported and skipped, never
+ * fatal. The size comes from seeking to the end - SetPosition with all ones
+ * is UEFI's "end of file" - and reading where that left the position. */
+static void load_initrd(EFI_HANDLE image_handle, UINT64 *ptr, UINT64 *size)
+{
+    *ptr  = 0;
+    *size = 0;
+    EFI_FILE_PROTOCOL *file = open_esp_file(image_handle, INITRD_PATH, 0);
+    if (file == NULL) {
+        serial_puts("[boot]  no initrd.tar on the ESP\n");
+        return;
+    }
+
+    UINT64 length = 0;
+    if (EFI_ERROR(file->SetPosition(file, 0xFFFFFFFFFFFFFFFFULL)) || EFI_ERROR(file->GetPosition(file, &length)) ||
+        EFI_ERROR(file->SetPosition(file, 0)) || length == 0) {
+        serial_puts("[boot]  initrd.tar: could not find its size; skipped\n");
+        file->Close(file);
+        return;
+    }
+
+    EFI_PHYSICAL_ADDRESS base  = 0;
+    const UINTN          pages = (UINTN)((length + 4095) / 4096);
+    if (EFI_ERROR(BS->AllocatePages(AllocateAnyPages, EfiLoaderData, pages, &base))) {
+        serial_puts("[boot]  initrd.tar: no memory for it; skipped\n");
+        file->Close(file);
+        return;
+    }
+
+    /* Read may return less than asked for, so it loops - as read_at() in
+     * elf.c does. */
+    UINT64 done = 0;
+    while (done < length) {
+        UINTN chunk = (UINTN)(length - done);
+        if (EFI_ERROR(file->Read(file, &chunk, (VOID *)(UINTN)(base + done))) || chunk == 0) {
+            break;
+        }
+        done += chunk;
+    }
+    file->Close(file);
+    if (done != length) {
+        serial_puts("[boot]  initrd.tar: short read; skipped\n");
+        BS->FreePages(base, pages);
+        return;
+    }
+    *ptr  = (UINT64)base;
+    *size = length;
+    serial_printf("[boot]  initrd.tar: %u bytes at %x\n", length, (UINT64)base);
 }
 
 /* -- entry point ---------------------------------------------------------- */
@@ -487,6 +555,12 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_tab
     bi->stride       = info->PixelsPerScanLine;
     bi->pixel_format = fmt;
     bi->rsdp         = rsdp;
+    /* Through locals: the struct is packed, and the address of a packed
+     * member is not one a compiler will promise is aligned. */
+    UINT64 initrd_ptr = 0, initrd_size = 0;
+    load_initrd(image_handle, &initrd_ptr, &initrd_size);
+    bi->initrd_ptr  = initrd_ptr;
+    bi->initrd_size = initrd_size;
     /* The mmap_* fields are deliberately left for the loop below: the map is
      * about to be re-read, and filling them now would record a buffer state
      * that ExitBootServices is going to invalidate. */

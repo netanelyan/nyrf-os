@@ -13,6 +13,8 @@
 #include <kernel/stats.h>
 #include <kernel/string.h>
 #include <kernel/terminal.h>
+#include <kernel/heap.h>
+#include <kernel/vfs.h>
 
 nysh_state_t nysh;
 
@@ -24,7 +26,9 @@ static const struct {
 } tables[] = {
     { cmds_shell, &cmds_shell_count },   { cmds_look, &cmds_look_count },
     { cmds_system, &cmds_system_count }, { cmds_sched, &cmds_sched_count },
-    { cmds_text, &cmds_text_count },     { cmds_fun, &cmds_fun_count },
+    { cmds_fs, &cmds_fs_count },         { cmds_edit, &cmds_edit_count },
+    { cmds_text, &cmds_text_count },
+    { cmds_fun, &cmds_fun_count },
 };
 
 #define TABLE_COUNT ((int)(sizeof(tables) / sizeof(tables[0])))
@@ -170,6 +174,48 @@ void history_add(const char *line, int status)
     history[slot].number  = history_total;
 }
 
+/* History in a file, ~/.nysh_history, a line per command, as zsh keeps it. */
+#define HISTORY_FILE NYSH_HOME "/.nysh_history"
+
+static void history_load(void)
+{
+    char    *data;
+    uint64_t len;
+    if (vfs_read_file(HISTORY_FILE, NULL, &data, &len) != VFS_OK) {
+        return;
+    }
+    uint64_t pos = 0;
+    while (pos < len) {
+        char line[HISTORY_LINE];
+        int  n = 0;
+        while (pos < len && data[pos] != '\n') {
+            if (n + 1 < (int)sizeof(line)) {
+                line[n++] = data[pos];
+            }
+            pos++;
+        }
+        pos++;
+        line[n] = '\0';
+        if (n > 0) {
+            history_add(line, 0);
+        }
+    }
+    kfree(data);
+}
+
+static void history_save(const char *line)
+{
+    if (line[0] == '\0' || line[0] == ' ') {
+        return;
+    }
+    char   entry[HISTORY_LINE + 1];
+    size_t n = strlen(line);
+    n        = n < HISTORY_LINE - 1 ? n : HISTORY_LINE - 1;
+    memcpy(entry, line, n);
+    entry[n++] = '\n';
+    vfs_write_file(HISTORY_FILE, NULL, entry, n, 1);
+}
+
 /* -- aliases and variables ------------------------------------------------------- */
 
 #define ALIAS_MAX 32
@@ -273,10 +319,163 @@ int var_get(const char *name, char *out, size_t cap)
         ksnprintf(out, cap, "root");
     } else if (strcmp(name, "HOST") == 0) {
         ksnprintf(out, cap, "nyrf");
+    } else if (strcmp(name, "PWD") == 0) {
+        ksnprintf(out, cap, "%s", nysh_cwd());
+    } else if (strcmp(name, "HOME") == 0) {
+        ksnprintf(out, cap, "%s", NYSH_HOME);
     } else {
         return 0;
     }
     return 1;
+}
+
+/* -- the working directory --------------------------------------------------------- */
+
+static char cwd_path[VFS_PATH_MAX] = NYSH_HOME;
+
+const char *nysh_cwd(void)
+{
+    return cwd_path;
+}
+
+vfs_node_t *nysh_cwd_node(void)
+{
+    /* By path, every time: the directory may have been removed or moved
+     * since, and then the nearest one that still exists is where we are. */
+    vfs_node_t *n;
+    while (vfs_lookup(cwd_path, NULL, &n) != VFS_OK || n->type != VFS_DIR) {
+        char *slash = cwd_path;
+        for (char *c = cwd_path; *c != '\0'; c++) {
+            if (*c == '/') {
+                slash = c;
+            }
+        }
+        if (slash == cwd_path) {
+            ksnprintf(cwd_path, sizeof(cwd_path), "/");
+            return vfs_root();
+        }
+        *slash = '\0';
+    }
+    return n;
+}
+
+int nysh_chdir(const char *path)
+{
+    char        target[VFS_PATH_MAX];
+    vfs_node_t *n;
+    /* ~ and ~/x, as every shell has them. */
+    if (path[0] == '~' && (path[1] == '\0' || path[1] == '/')) {
+        ksnprintf(target, sizeof(target), "%s%s", NYSH_HOME, path + 1);
+        path = target;
+    }
+    int r = vfs_lookup(path, nysh_cwd_node(), &n);
+    if (r == VFS_OK && n->type != VFS_DIR) {
+        r = VFS_ENOTDIR;
+    }
+    if (r == VFS_OK) {
+        vfs_path(n, cwd_path, sizeof(cwd_path));
+    }
+    return r;
+}
+
+void nysh_display_path(const char *abs, char *out, size_t cap)
+{
+    const size_t home = sizeof(NYSH_HOME) - 1;
+    if (strncmp(abs, NYSH_HOME, home) == 0 && (abs[home] == '\0' || abs[home] == '/')) {
+        ksnprintf(out, cap, "~%s", abs + home);
+    } else {
+        ksnprintf(out, cap, "%s", abs);
+    }
+}
+
+int nysh_source(const char *path)
+{
+    char    *data;
+    uint64_t len;
+    if (vfs_read_file(path, nysh_cwd_node(), &data, &len) != VFS_OK) {
+        return -1;
+    }
+    /* Line by line, comments and blank lines skipped; a line longer than
+     * the editor takes is cut, as typing it would be. */
+    int      status = 0;
+    uint64_t pos    = 0;
+    while (pos < len && !nysh_interrupted()) {
+        char line[NYSH_LINE_MAX];
+        int  n = 0;
+        while (pos < len && data[pos] != '\n') {
+            if (n + 1 < (int)sizeof(line) && data[pos] != '\r') {
+                line[n++] = data[pos];
+            }
+            pos++;
+        }
+        pos++;
+        line[n] = '\0';
+        const char *s = line;
+        while (*s == ' ' || *s == '\t') {
+            s++;
+        }
+        if (*s != '\0' && *s != '#') {
+            status = nysh_exec(s);
+        }
+    }
+    kfree(data);
+    return status;
+}
+
+/* -- files as input -------------------------------------------------------------------- */
+
+static char        *input_files_data;
+static nysh_input_t input_saved;
+
+int nysh_input_files(int argc, char **argv, int from, const char *who)
+{
+    if (from >= argc) {
+        return 0;
+    }
+    /* All of them into one buffer, as cat would join them. */
+    uint64_t total = 0;
+    char    *parts[NYSH_ARGV_MAX];
+    uint64_t sizes[NYSH_ARGV_MAX];
+    int      n = 0;
+    for (int i = from; i < argc && n < NYSH_ARGV_MAX; i++) {
+        const int r = vfs_read_file(argv[i], nysh_cwd_node(), &parts[n], &sizes[n]);
+        if (r != VFS_OK) {
+            term_printf(C_RED "%s: %s: %s" C_RESET "\n", who, argv[i], vfs_strerror(r));
+            for (int k = 0; k < n; k++) {
+                kfree(parts[k]);
+            }
+            return 2;
+        }
+        total += sizes[n++];
+    }
+    char *all = kmalloc((size_t)total + 1);
+    if (all == NULL) {
+        for (int k = 0; k < n; k++) {
+            kfree(parts[k]);
+        }
+        term_printf(C_RED "%s: out of memory" C_RESET "\n", who);
+        return 2;
+    }
+    uint64_t o = 0;
+    for (int k = 0; k < n; k++) {
+        memcpy(all + o, parts[k], (size_t)sizes[k]);
+        o += sizes[k];
+        kfree(parts[k]);
+    }
+    all[o]           = '\0';
+    input_files_data = all;
+    input_saved      = nysh_stdin;
+    nysh_stdin       = (nysh_input_t){ .data = all, .len = o, .truncated = 0 };
+    return 0;
+}
+
+void nysh_input_release(void)
+{
+    if (input_files_data != NULL) {
+        kfree(input_files_data);
+        input_files_data = NULL;
+        nysh_stdin       = input_saved;
+    }
 }
 
 /* -- waiting for keys, with the status bar and the blink kept going --------------- */
@@ -798,6 +997,14 @@ static int tokenize(const char *cmd, char **argv, char *scratch, size_t cap)
         }
         argv[argc++] = scratch + o;
 
+        /* ~ at the start of a word is the home directory. */
+        if (*p == '~' && (p[1] == '/' || p[1] == ' ' || p[1] == '\t' || p[1] == '\0')) {
+            for (const char *h = NYSH_HOME; *h != '\0' && o + 1 < cap; h++) {
+                scratch[o++] = *h;
+            }
+            p++;
+        }
+
         char quote = 0;
         while (*p != '\0' && (quote || (*p != ' ' && *p != '\t'))) {
             if (quote == 0 && (*p == '\'' || *p == '"')) {
@@ -952,10 +1159,107 @@ static void first_word(const char *s, char *out, size_t cap)
     out[n] = '\0';
 }
 
+/* Takes "> file", ">> file" and "< file" out of a stage - outside quotes
+ * and $( ) - into out/in, blanking them in place. 0, or -1 for a
+ * redirection with no file after it. A ~ at the start of the file name is
+ * the home directory. */
+static int take_redirects(char *stage, char *out, size_t out_cap, int *append, char *in, size_t in_cap)
+{
+    char quote = 0;
+    for (char *p = stage; *p != '\0'; p++) {
+        int sl;
+        if (quote) {
+            quote = *p == quote ? 0 : quote;
+            continue;
+        }
+        if (*p == '\'' || *p == '"') {
+            quote = *p;
+            continue;
+        }
+        if ((sl = nysh_subst_len(p, NYSH_LINE_MAX)) > 0) {
+            p += sl - 1;
+            continue;
+        }
+        if (*p != '>' && *p != '<') {
+            continue;
+        }
+        char  *start  = p;
+        char  *target = *p == '>' ? out : in;
+        size_t cap    = *p == '>' ? out_cap : in_cap;
+        if (*p == '>') {
+            *append = p[1] == '>';
+            p += *append ? 2 : 1;
+        } else {
+            p++;
+        }
+        while (*p == ' ' || *p == '\t') {
+            p++;
+        }
+        size_t n = 0;
+        if (*p == '~' && (p[1] == '/' || p[1] == ' ' || p[1] == '\0')) {
+            n = (size_t)ksnprintf(target, cap, "%s", NYSH_HOME);
+            p++;
+        }
+        char q = 0;
+        while (*p != '\0' && (q || (*p != ' ' && *p != '\t' && *p != '>' && *p != '<'))) {
+            if (!q && (*p == '\'' || *p == '"')) {
+                q = *p++;
+                continue;
+            }
+            if (q && *p == q) {
+                q = 0;
+                p++;
+                continue;
+            }
+            if (n + 1 < cap) {
+                target[n++] = *p;
+            }
+            p++;
+        }
+        target[n] = '\0';
+        if (n == 0) {
+            return -1;
+        }
+        for (char *c = start; c < p; c++) {
+            *c = ' ';
+        }
+        p--; /* the loop's p++ */
+    }
+    return 0;
+}
+
+/* Writes what a command printed to a file, as text: the colours a terminal
+ * would show are escape sequences a file should not keep. */
+static void write_redirect(const char *path, const char *data, size_t len, int append)
+{
+    char *text = kmalloc(len + 1);
+    if (text == NULL) {
+        term_puts(C_RED "nysh: out of memory for the redirection" C_RESET "\n");
+        return;
+    }
+    size_t      o   = 0;
+    size_t      pos = 0;
+    const char *line;
+    int         n;
+    while ((n = text_next_line(data, len, &pos, &line)) >= 0) {
+        o += (size_t)text_strip(line, n, text + o, (int)(len + 1 - o), NULL);
+        if (o < len) {
+            text[o++] = '\n';
+        }
+    }
+    const int r = vfs_write_file(path, nysh_cwd_node(), text, o, append);
+    if (r != VFS_OK) {
+        term_printf(C_RED "nysh: %s: %s" C_RESET "\n", path, vfs_strerror(r));
+    }
+    kfree(text);
+}
+
 /* a | b | c. Every stage but the last has its output captured, and the next
  * reads it as nysh_stdin; the status is the last stage's, as in sh. There is
  * no stderr, so the stages are checked first: an unknown command, or one
- * that takes over the screen, is reported rather than piped into silence. */
+ * that takes over the screen, is reported rather than piped into silence.
+ * "< file" feeds the first stage a file, and "> file" or ">> file" sends
+ * the last one's output to one. */
 static int run_pipeline(char *cmd)
 {
     /* Split in place: cmd is run_sequence()'s own copy of this part of the
@@ -983,7 +1287,42 @@ static int run_pipeline(char *cmd)
             stages[n++] = p + 1;
         }
     }
-    if (n == 1) {
+    /* Redirections are looked for only if a > or < is there at all: the
+     * paths live in static buffers - a whole path on the stack of every
+     * nested command would be too much - and a nested command that has
+     * none must not clear the ones of the command it runs inside, as in
+     * `time help > f`. Static is safe because a pipe or redirection inside
+     * one is refused below. */
+    static char out_path[VFS_PATH_MAX], in_path[VFS_PATH_MAX];
+    int         maybe = 0;
+    for (int i = 0; i < n; i++) {
+        maybe |= strchr(stages[i], '>') != NULL || strchr(stages[i], '<') != NULL;
+    }
+    int append = 0;
+    if (maybe) {
+        if (pipe_running) {
+            term_puts(C_RED "nysh: a redirection cannot run inside a pipe" C_RESET "\n");
+            return 1;
+        }
+        out_path[0] = in_path[0] = '\0';
+        for (int i = 0; i < n; i++) {
+            const int had_in = in_path[0] != '\0';
+            if (take_redirects(stages[i], out_path, sizeof(out_path), &append, in_path, sizeof(in_path)) < 0) {
+                term_puts(C_RED "nysh: a redirection needs a file name after it" C_RESET "\n");
+                return 2;
+            }
+            if ((out_path[0] != '\0' && i + 1 < n) || (in_path[0] != '\0' && i > 0 && !had_in)) {
+                term_puts(C_RED "nysh: < belongs before a pipe's first command, > after its last" C_RESET "\n");
+                return 2;
+            }
+        }
+    }
+    /* Locals from here on: the static buffers may hold a previous line's. */
+    const char *out_file   = maybe && out_path[0] != '\0' ? out_path : NULL;
+    const char *in_file    = maybe && in_path[0] != '\0' ? in_path : NULL;
+    const int   redirected = out_file != NULL || in_file != NULL;
+
+    if (n == 1 && !redirected) {
         return run_simple(cmd, 0);
     }
     if (pipe_running) {
@@ -1007,7 +1346,7 @@ static int run_pipeline(char *cmd)
         if (c == NULL) {
             return run_simple(stages[i], 0); /* reports it, with did-you-mean */
         }
-        if ((c->flags & CMD_FULLSCREEN) && i + 1 < n) {
+        if ((c->flags & CMD_FULLSCREEN) && (i + 1 < n || out_file != NULL)) {
             term_printf(C_RED "nysh: " C_BOLD "%s" C_NOBOLD " is full-screen; its output cannot be piped"
                         C_RESET "\n", word);
             return 1;
@@ -1016,10 +1355,24 @@ static int run_pipeline(char *cmd)
 
     int          status = 0;
     nysh_input_t in     = { 0 };
-    pipe_running        = 1;
+    char        *file_in = NULL;
+    if (in_file != NULL) {
+        uint64_t  len;
+        const int r = vfs_read_file(in_file, nysh_cwd_node(), &file_in, &len);
+        if (r != VFS_OK) {
+            term_printf(C_RED "nysh: %s: %s" C_RESET "\n", in_file, vfs_strerror(r));
+            return 1;
+        }
+        in = (nysh_input_t){ .data = file_in, .len = (size_t)len, .truncated = 0 };
+    }
+
+    pipe_running = 1;
     for (int i = 0; i < n && !interrupt_seen; i++) {
         nysh_stdin = in;
-        if (i + 1 < n) {
+        if (i + 1 < n || out_file != NULL) {
+            /* A stage's output into the buffer the next one does not read
+             * from: the last stage of a redirected pipe too, whose output
+             * then goes to the file. */
             char *out = pipe_buf[i % 2];
             int   truncated;
             term_capture_begin(out, PIPE_SIZE);
@@ -1032,6 +1385,12 @@ static int run_pipeline(char *cmd)
     }
     nysh_stdin   = (nysh_input_t){ 0 };
     pipe_running = 0;
+    if (out_file != NULL && !interrupt_seen) {
+        write_redirect(out_file, in.data, in.len, append);
+    }
+    if (file_in != NULL) {
+        kfree(file_in);
+    }
     if (in.truncated) {
         term_printf(C_YELLOW "nysh: the pipe held only the first %d KiB" C_RESET "\n", PIPE_SIZE / 1024);
     }
@@ -1291,6 +1650,14 @@ void shell_main(void *arg)
     status_last_ticks = timer_ticks();
     status_last_idle  = sched_idle_ticks();
 
+    /* Start where a shell starts: at home, with the system's settings and
+     * then the user's - /etc/nyshrc and ~/.nyshrc, the way zsh reads its
+     * own - and last session's history, so the arrow keys remember. */
+    nysh_chdir(NYSH_HOME);
+    nysh_source("/etc/nyshrc");
+    nysh_source(NYSH_HOME "/.nyshrc");
+    history_load();
+
     term_puts("\x1b]0;shell\x07");
     banner();
     nysh_status_update();
@@ -1312,5 +1679,6 @@ void shell_main(void *arg)
         }
         const int status = nysh_run_line(line);
         history_add(line, status);
+        history_save(line);
     }
 }

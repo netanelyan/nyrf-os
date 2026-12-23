@@ -632,6 +632,14 @@ static int is_word_break(char c)
     return c == ' ' || c == ';' || c == '&' || c == '|';
 }
 
+/* The word being completed, for completers that look at it (paths). */
+static const char *completing_word = "";
+
+const char *nysh_completing_word(void)
+{
+    return completing_word;
+}
+
 static void gather_candidates(int word_start, const char *prefix, int plen)
 {
     memset(&comp, 0, sizeof(comp));
@@ -689,9 +697,15 @@ static void gather_candidates(int word_start, const char *prefix, int plen)
             name     = first;
         }
         const command_t *c = nysh_command_find(name);
+        completing_word    = prefix;
         if (c != NULL && c->complete != NULL) {
             c->complete(nwords, words, &all);
+        } else if (c != NULL) {
+            /* No completer of its own: what an argument most often is, a
+             * file - as in zsh. */
+            nysh_complete_path(prefix, &all);
         }
+        completing_word = "";
     }
 
     for (int i = 0; i < all.count; i++) {
@@ -733,7 +747,9 @@ static void complete(int dir)
         return;
     }
     if (comp.count == 1) {
-        replace_word(start, comp.item[0], 1);
+        /* No space after a directory: the next Tab goes on into it. */
+        const size_t l = strlen(comp.item[0]);
+        replace_word(start, comp.item[0], l == 0 || comp.item[0][l - 1] != '/');
         return;
     }
 

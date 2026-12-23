@@ -1,0 +1,7 @@
+# /etc/nyshrc - read by every nysh at start-up, before ~/.nyshrc.
+# One command per line, exactly as typed at the prompt; # starts a comment.
+
+alias l='ls -l'
+alias ..='cd ..'
+alias ...='cd ../..'
+alias md='mkdir -p'

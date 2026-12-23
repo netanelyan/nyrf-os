@@ -1,0 +1,2 @@
+nyrf OS - a kernel built from scratch: our own UEFI bootloader, page
+tables, scheduler, clock, terminal, shell and filesystem.

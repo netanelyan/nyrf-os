@@ -68,6 +68,9 @@
 #define G_PL_SLANT_L    "\xEE\x82\xBA" /* U+E0BA  lower-right triangle */
 #define G_BRANCH        "\xEE\x82\xA0" /* U+E0A0 */
 #define G_LOCK          "\xEE\x82\xA2" /* U+E0A2 */
+#define G_FOLDER        "\xEE\x9C\x80" /* U+E700, drawn by glyph.c */
+#define G_FILE          "\xEE\x9C\x81" /* U+E701 */
+#define G_FILE_TEXT     "\xEE\x9C\x82" /* U+E702 */
 #define G_CHEVRON       "\xE2\x9D\xAF" /* ❯ */
 #define G_ARROW         "\xE2\x9E\x9C" /* ➜ */
 #define G_CHECK         "\xE2\x9C\x94" /* ✔ */
@@ -123,6 +126,11 @@ void completion_add(completion_t *c, const char *item, const char *desc);
  * another command, such as time and watch. */
 void complete_runnable(int argi, char **argv, completion_t *out);
 
+/* Paths: the word being completed (for a completer to read), and the files
+ * and directories it could become. */
+const char *nysh_completing_word(void);
+void        nysh_complete_path(const char *partial, completion_t *out);
+
 typedef struct {
     const char *name;
     const char *usage;
@@ -168,6 +176,34 @@ int text_find(const char *s, int n, const char *pat, int from, int icase);
 
 /* Runs a full-screen pager over a buffer; returns when q is pressed. */
 void nysh_page(const char *title, const char *data, size_t len);
+
+/* -- files -------------------------------------------------------------------------
+ *
+ * The shell's working directory, as an absolute path, and its node. Relative
+ * paths in every command are relative to it. nysh_display_path() shows a
+ * path the way the prompt does: the home directory as ~. */
+#define NYSH_HOME "/home/root"
+
+const char      *nysh_cwd(void);
+struct vfs_node *nysh_cwd_node(void);
+int              nysh_chdir(const char *path); /* VFS_OK, or a VFS_E* */
+void             nysh_display_path(const char *abs, char *out, size_t cap);
+
+/* Runs a file's lines as commands: ~/.nyshrc at start-up, and `source`.
+ * Returns the last status, or -1 if the file could not be read. */
+int nysh_source(const char *path);
+
+/* For the text commands, which read a pipe or files: the files named in
+ * argv[from..] become nysh_stdin, concatenated, until nysh_input_release().
+ * Returns 0, or 2 after saying what could not be read. With no files named,
+ * nysh_stdin is left as it is. */
+int  nysh_input_files(int argc, char **argv, int from, const char *who);
+void nysh_input_release(void);
+
+extern const command_t cmds_fs[];
+extern const command_t cmds_edit[];
+extern const int       cmds_edit_count;
+extern const int       cmds_fs_count;
 
 extern const command_t cmds_text[];
 extern const int       cmds_text_count;

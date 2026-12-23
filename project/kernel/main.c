@@ -43,6 +43,7 @@
 #include <kernel/input.h>
 #include <kernel/shell.h>
 #include <kernel/terminal.h>
+#include <kernel/vfs.h>
 
 /* Deliberate fault, to prove the exception path actually runs.
  *
@@ -249,6 +250,9 @@ void kernel_main(boot_info_t *bi_phys)
 #endif
     sched_self_test();
     serial_printf("[kern]  self-tests took %u ms\n", timer_cycles_to_ns(rdtsc() - tests_tsc) / 1000000);
+
+    /* The filesystem: "/" in RAM, filled from the bootloader's initrd. */
+    vfs_init(bi->initrd_ptr, bi->initrd_size);
 
     /* Device interrupts go through the IO APIC, which the MADT located. */
     ioapic_init();

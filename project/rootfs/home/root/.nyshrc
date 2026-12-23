@@ -1,0 +1,8 @@
+# ~/.nyshrc - your own start-up commands, read after /etc/nyshrc.
+# Edit it with:  edit ~/.nyshrc
+
+# The look: try `theme` and `prompt` to see what there is.
+# theme catppuccin
+# prompt round
+
+alias notes='cd ~/notes && ls'

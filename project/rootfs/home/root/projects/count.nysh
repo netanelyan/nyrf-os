@@ -1,0 +1,4 @@
+# count.nysh - a script: run it with `source projects/count.nysh`
+echo counting files under $HOME:
+find ~ | wc
+echo and the time is $(date)

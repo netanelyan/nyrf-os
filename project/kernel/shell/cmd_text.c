@@ -803,15 +803,84 @@ static void complete_watch(int argi, char **argv, completion_t *out)
 
 /* -- the table ------------------------------------------------------------------------ */
 
+/* -- files as well as pipes -------------------------------------------------------- */
+
+/* The text commands read their input from a pipe, or from files named after
+ * their own arguments. These say where the files start, and the wrapper
+ * gives the command its arguments alone, with the files as its input. */
+static int with_files(int (*fn)(int, char **), int argc, char **argv, int first, const char *who)
+{
+    if (first >= argc) {
+        return fn(argc, argv);
+    }
+    if (nysh_input_files(argc, argv, first, who) != 0) {
+        return 2;
+    }
+    const int st = fn(first, argv);
+    nysh_input_release();
+    return st;
+}
+
+/* After the options and the pattern. */
+static int grep_files(int argc, char **argv)
+{
+    int i = 1;
+    while (i < argc && argv[i][0] == '-' && argv[i][1] != '\0') {
+        i++;
+    }
+    return with_files(cmd_grep, argc, argv, i + 1, "grep");
+}
+
+/* After [n], -n or -n n. */
+static int count_first_file(int argc, char **argv)
+{
+    if (argc > 1 && strcmp(argv[1], "-n") == 0) {
+        return 3;
+    }
+    if (argc > 1 && (argv[1][0] == '-' || (argv[1][0] >= '0' && argv[1][0] <= '9'))) {
+        int numeric = 1;
+        for (const char *c = argv[1] + (argv[1][0] == '-'); *c != '\0'; c++) {
+            numeric &= *c >= '0' && *c <= '9';
+        }
+        return numeric ? 2 : 1;
+    }
+    return 1;
+}
+
+static int head_files(int argc, char **argv)
+{
+    return with_files(cmd_head, argc, argv, count_first_file(argc, argv), "head");
+}
+
+static int tail_files(int argc, char **argv)
+{
+    return with_files(cmd_tail, argc, argv, count_first_file(argc, argv), "tail");
+}
+
+static int wc_files(int argc, char **argv)   { return with_files(cmd_wc, argc, argv, 1, "wc"); }
+static int nl_files(int argc, char **argv)   { return with_files(cmd_nl, argc, argv, 1, "nl"); }
+static int less_files(int argc, char **argv) { return with_files(cmd_less, argc, argv, 1, "less"); }
+
+static int sort_files(int argc, char **argv)
+{
+    int i = 1;
+    while (i < argc && argv[i][0] == '-') {
+        i++;
+    }
+    return with_files(cmd_sort, argc, argv, i, "sort");
+}
+
+/* -- the table ------------------------------------------------------------------------ */
+
 const command_t cmds_text[] = {
-    { "grep",  "[-vcni] pattern",    "lines that match, matches highlighted",  "text", cmd_grep, NULL, 0 },
-    { "head",  "[n]",                "the first n lines (10)",                 "text", cmd_head, NULL, 0 },
-    { "tail",  "[n]",                "the last n lines (10)",                  "text", cmd_tail, NULL, 0 },
-    { "wc",    "",                   "count lines, words and characters",      "text", cmd_wc, NULL, 0 },
-    { "nl",    "",                   "number the lines",                       "text", cmd_nl, NULL, 0 },
-    { "sort",  "[-nr]",              "sort lines: -n by number, -r reversed",  "text", cmd_sort, NULL, 0 },
-    { "less",  "",                   "page through it, with / to search",      "text", cmd_less, NULL, CMD_FULLSCREEN },
-    { "watch", "[-n ms] command...", "rerun a command, full screen",           "text", cmd_watch, complete_watch,
+    { "grep",  "[-vcni] pat [file...]", "lines that match, matches highlighted", "text", grep_files, NULL, 0 },
+    { "head",  "[n] [file...]",         "the first n lines (10)",                "text", head_files, NULL, 0 },
+    { "tail",  "[n] [file...]",         "the last n lines (10)",                 "text", tail_files, NULL, 0 },
+    { "wc",    "[file...]",             "count lines, words and characters",     "text", wc_files, NULL, 0 },
+    { "nl",    "[file...]",             "number the lines",                      "text", nl_files, NULL, 0 },
+    { "sort",  "[-nr] [file...]",       "sort lines: -n by number, -r reversed", "text", sort_files, NULL, 0 },
+    { "less",  "[file]",                "page through it, with / to search",     "text", less_files, NULL, CMD_FULLSCREEN },
+    { "watch", "[-n ms] command...",    "rerun a command, full screen",          "text", cmd_watch, complete_watch,
       CMD_FULLSCREEN },
 };
 const int cmds_text_count = (int)(sizeof(cmds_text) / sizeof(cmds_text[0]));

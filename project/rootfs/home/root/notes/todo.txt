@@ -1,0 +1,7 @@
+[x] boot from our own bootloader
+[x] page tables of our own
+[x] a calibrated clock and a scheduler
+[x] a terminal worth using
+[x] files
+[ ] a desktop
+[ ] the game

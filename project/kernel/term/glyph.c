@@ -233,6 +233,26 @@ static int sample(uint32_t cp, const frame_t *f, int px, int py)
     case 0x279C: { static const int p[] = { 80, 400, 520, 400, 520, 200, 940, 500, 520, 800, 520, 600, 80, 600 };
                    return em_polygon(f, px, py, p, 7); } /* ➜ */
     case 0x26A1: return em_polygon(f, px, py, bolt, 7);  /* ⚡ */
+
+    /* File icons for ls and the file manager, in nyrf's own private-use
+     * range: a folder with its tab, a page with a turned corner, and the
+     * same page with lines of text. */
+    case 0xE700: { static const int p[] = { 40, 250, 400, 250, 480, 350, 960, 350, 960, 860, 40, 860 };
+                   return em_polygon(f, px, py, p, 6); }
+    case 0xE701:
+    case 0xE702: {
+        static const int p[] = { 180, 100, 620, 100, 840, 320, 840, 920, 180, 920 };
+        if (!em_polygon(f, px, py, p, 5)) {
+            return 0;
+        }
+        if (cp == 0xE701) {
+            return 1;
+        }
+        /* Lines of text cut out of the page. */
+        const int x = (px - f->ex) * 1000 / f->em, y = (py - f->ey) * 1000 / f->em;
+        const int in_line = (y >= 460 && y < 540) || (y >= 640 && y < 720);
+        return !(in_line && x >= 320 && x < 700);
+    }
     default:
         break;
     }
@@ -305,6 +325,7 @@ int glyph_is_shape(uint32_t cp, int w, int h)
     case 0x25CF: case 0x2B24: case 0x25CB: case 0x25B6: case 0x25C0: case 0x25B8:
     case 0x25C2: case 0x276F: case 0x276E: case 0x2717: case 0x2718: case 0x2714:
     case 0x2605: case 0x26A1: case 0x279C:
+    case 0xE700: case 0xE701: case 0xE702:
         return 1;
     default:
         return 0;

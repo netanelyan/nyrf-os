@@ -5,8 +5,8 @@
  * finished prompt is rewritten to when transient prompts are on. Everything
  * is built from the same information:
  *
- *   who and where   root@nyrf, in ~ (there is no filesystem; it is where a
- *                   shell would say you are)
+ *   who and where   root@nyrf, and the working directory, with the home
+ *                   directory as ~ and a long path cut to its last two parts
  *   how it went     the last command's exit status, and how long it took
  *                   when that was long enough to notice
  *   what is going   tasks, CPU load, the time
@@ -21,6 +21,7 @@
 #include <kernel/string.h>
 #include <kernel/terminal.h>
 #include <kernel/theme.h>
+#include <kernel/vfs.h>
 
 const prompt_theme_info_t prompt_themes[] = {
     { "powerline", "segments joined by arrows: who, where, how it went" },
@@ -54,6 +55,7 @@ typedef struct {
     int      slow;
     char     took[24];
     char     clock[16];
+    char     cwd[48];
     int      tasks;
 } info_t;
 
@@ -70,6 +72,21 @@ static void gather(info_t *in)
 
     static task_info_t tasks[SCHED_SNAPSHOT_MAX];
     in->tasks = sched_snapshot(tasks, SCHED_SNAPSHOT_MAX);
+
+    /* The directory, ~ for home; a long one as its last two parts. */
+    char shown[VFS_PATH_MAX];
+    nysh_display_path(nysh_cwd(), shown, sizeof(shown));
+    if (strlen(shown) < sizeof(in->cwd)) {
+        ksnprintf(in->cwd, sizeof(in->cwd), "%s", shown);
+    } else {
+        int slashes = 0;
+        const char *tail = shown + strlen(shown);
+        while (tail > shown && slashes < 2) {
+            tail--;
+            slashes += *tail == '/';
+        }
+        ksnprintf(in->cwd, sizeof(in->cwd), G_ELLIPSIS "%s", tail);
+    }
 }
 
 static void finish(prompt_t *p)
@@ -91,7 +108,7 @@ static void theme_segments(prompt_t *p, const info_t *in, int style)
     pl_t l;
     pl_init(&l, p->left, sizeof(p->left), style);
     pl_seg(&l, ANSI_BLUE, PL_AUTO, C_BOLD " " G_DIAMOND " root@nyrf " C_NOBOLD);
-    pl_seg(&l, PL_SURFACE2, PL_FG, " " G_HOME " ~ ");
+    pl_seg(&l, PL_SURFACE2, PL_FG, " " G_FOLDER " %s ", in->cwd);
     if (in->ok) {
         pl_seg(&l, ANSI_GREEN, PL_AUTO, " " G_CHECK " ");
     } else {
@@ -115,7 +132,7 @@ static void theme_segments(prompt_t *p, const info_t *in, int style)
 static void theme_lean(prompt_t *p, const info_t *in)
 {
     char   left[256], right[128];
-    size_t n = (size_t)ksnprintf(left, sizeof(left), C_BOLD C_BLUE G_HOME " ~" C_RESET);
+    size_t n = (size_t)ksnprintf(left, sizeof(left), C_BOLD C_BLUE G_FOLDER " %s" C_RESET, in->cwd);
     if (!in->ok) {
         n += (size_t)ksnprintf(left + n, sizeof(left) - n, C_RED "  " G_CROSS " %d" C_RESET, in->status);
     }
@@ -142,8 +159,8 @@ static void theme_lean(prompt_t *p, const info_t *in)
 
 static void theme_arrow(prompt_t *p, const info_t *in)
 {
-    ksnprintf(p->left, sizeof(p->left), "%s" G_ARROW "  " C_RESET C_BOLD C_CYAN "~" C_RESET " ",
-              in->ok ? C_BOLD C_GREEN : C_BOLD C_RED);
+    ksnprintf(p->left, sizeof(p->left), "%s" G_ARROW "  " C_RESET C_BOLD C_CYAN "%s" C_RESET " ",
+              in->ok ? C_BOLD C_GREEN : C_BOLD C_RED, in->cwd);
     if (in->slow) {
         ksnprintf(p->right, sizeof(p->right), C_YELLOW "%s" C_RESET, in->took);
     }
@@ -156,7 +173,7 @@ static void theme_rainbow(prompt_t *p, const info_t *in)
     pl_init(&l, p->left, sizeof(p->left), PL_SLANT);
     pl_seg(&l, ANSI_MAGENTA, PL_AUTO, " %s ", in->clock);
     pl_seg(&l, ANSI_BLUE, PL_AUTO, C_BOLD " root " C_NOBOLD);
-    pl_seg(&l, ANSI_CYAN, PL_AUTO, " " G_HOME " ~ ");
+    pl_seg(&l, ANSI_CYAN, PL_AUTO, " " G_FOLDER " %s ", in->cwd);
     if (in->ok) {
         pl_seg(&l, ANSI_GREEN, PL_AUTO, " " G_CHECK " ");
     } else {
@@ -179,8 +196,8 @@ static void theme_classic(prompt_t *p, const info_t *in)
 {
     /* The $ goes red after a failure. */
     ksnprintf(p->left, sizeof(p->left),
-              C_BOLD C_GREEN "root@nyrf" C_RESET ":" C_BOLD C_BLUE "~" C_RESET "%s$" C_RESET " ",
-              in->ok ? "" : C_RED);
+              C_BOLD C_GREEN "root@nyrf" C_RESET ":" C_BOLD C_BLUE "%s" C_RESET "%s$" C_RESET " ",
+              in->cwd, in->ok ? "" : C_RED);
     ksnprintf(p->transient, sizeof(p->transient), "%s", p->left);
 }
 

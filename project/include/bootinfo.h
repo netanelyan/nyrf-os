@@ -27,15 +27,17 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* "NYRFOS01" read as little-endian ASCII. The kernel refuses to draw if this
+/* "NYRFOS02" read as little-endian ASCII - 02 since the initrd fields were
+ * added, so that a bootloader and a kernel from either side of that change
+ * refuse each other cleanly instead of misreading the struct. The kernel refuses to draw if this
  * does not match, which turns a wrong pointer into a clean stop instead of a
  * random pattern on screen.
  *
- * Reading it back: the bytes are 4E 59 52 46 4F 53 30 31 in memory, and
+ * Reading it back: the bytes are 4E 59 52 46 4F 53 30 32 in memory, and
  * little-endian means the first byte is the least significant - so the
- * constant is written in the reverse order, 0x3130534F4652594E. It shows up
+ * constant is written in the reverse order, 0x3230534F4652594E. It shows up
  * the right way round in a hex dump, which is where you would be looking. */
-#define NYRF_BOOTINFO_MAGIC 0x3130534F4652594EULL
+#define NYRF_BOOTINFO_MAGIC 0x3230534F4652594EULL
 
 /* Normalised pixel layout, so the kernel never has to include uefi.h.
  * The bootloader collapses the firmware's several PixelFormat values into
@@ -83,6 +85,14 @@ typedef struct {
      * published neither ACPI table GUID. Same reasoning as the memory map:
      * unused today, unobtainable later. */
     uint64_t rsdp;
+
+    /* The initial filesystem: \initrd.tar from the ESP, a ustar archive the
+     * kernel unpacks into its RAM filesystem at boot (kernel/fs/tar.c).
+     * EfiLoaderData, like the memory map, so it survives the firmware. Both
+     * zero if the ESP has no initrd - the kernel then starts with an empty
+     * filesystem. */
+    uint64_t initrd_ptr;
+    uint64_t initrd_size;
 } __attribute__((packed)) boot_info_t;
 
 /* The two halves are built by two compiler invocations with two different
@@ -98,10 +108,11 @@ typedef struct {
  * that keeps every existing offset valid. A failure here is not a nuisance to
  * silence; it means the two halves have stopped agreeing on what they are
  * passing each other. */
-_Static_assert(sizeof(boot_info_t) == 72, "boot_info_t layout changed");
+_Static_assert(sizeof(boot_info_t) == 88, "boot_info_t layout changed");
 _Static_assert(offsetof(boot_info_t, fb_base) == 8, "fb_base moved");
 _Static_assert(offsetof(boot_info_t, stride) == 32, "stride moved");
 _Static_assert(offsetof(boot_info_t, mmap_ptr) == 40, "mmap_ptr moved");
 _Static_assert(offsetof(boot_info_t, rsdp) == 64, "rsdp moved");
+_Static_assert(offsetof(boot_info_t, initrd_ptr) == 72, "initrd_ptr moved");
 
 #endif /* NYRF_BOOTINFO_H */
