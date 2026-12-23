@@ -33,6 +33,13 @@
 /* Line status bit 5: the transmit holding register is empty, i.e. it is safe
  * to write another byte. Polling this is the entire flow control scheme. */
 #define LSR_TX_EMPTY 0x20
+/* Line status bit 0: at least one received byte is waiting. */
+#define LSR_RX_READY 0x01
+
+/* Interrupt enable bit 0: "received data available". It also covers the
+ * FIFO's character timeout, which fires when bytes sit below the trigger
+ * level for four character times. */
+#define IER_RX_AVAILABLE 0x01
 
 /* Port I/O lives in its own address space, unreachable from C - a pointer
  * cannot name it - so these two instructions have to be written by hand.
@@ -98,15 +105,34 @@ void serial_init(void)
  * The newline translation is here rather than in the callers so that no format
  * string anywhere needs to care: a terminal wants CR LF, and a bare LF would
  * produce the staircase effect in the QEMU log. */
-void serial_putc(char c)
+/* Where output goes once the kernel has a background writer (see
+ * kernel/dev/serial_tx.c): NULL means straight to the UART, which is all the
+ * bootloader ever uses. */
+static void (*sink)(const char *s, size_t n);
+
+void serial_set_sink(void (*fn)(const char *s, size_t n))
+{
+    sink = fn;
+}
+
+static void putc_direct(char c)
 {
     if (c == '\n') {
-        serial_putc('\r');
+        putc_direct('\r');
     }
     while ((inb(COM1 + UART_LINE_STATUS) & LSR_TX_EMPTY) == 0) {
         /* wait for the transmit holding register to drain */
     }
     outb(COM1 + UART_DATA, (uint8_t)c);
+}
+
+void serial_putc(char c)
+{
+    if (sink != NULL) {
+        sink(&c, 1);
+        return;
+    }
+    putc_direct(c);
 }
 
 void serial_puts(const char *s)
@@ -204,4 +230,78 @@ void serial_printf(const char *fmt, ...)
     }
 
     va_end(ap);
+}
+
+/* -- receiving -------------------------------------------------------------
+ *
+ * Kernel only; see serial.h. Interrupt-driven rather than polled, because a
+ * task polling the line status would burn exactly the CPU time the scheduler
+ * exists to hand out. */
+
+void serial_rx_enable(void)
+{
+    /* FIFO on with a trigger level of one byte (bits 7:6 = 00). serial_init()
+     * chose 14, which is right for throughput and wrong for a terminal: a
+     * single keystroke would sit in the FIFO until the character timeout
+     * fired, adding about four character times to every key. Not cleared
+     * this time - anything already received is kept. */
+    outb(COM1 + UART_FIFO_CTRL, 0x01);
+    outb(COM1 + UART_INT_ENABLE, IER_RX_AVAILABLE);
+}
+
+int serial_rx_byte(void)
+{
+    if (inb(COM1 + UART_LINE_STATUS) & LSR_RX_READY) {
+        return inb(COM1 + UART_DATA);
+    }
+    return -1;
+}
+
+/* -- writing in bursts -------------------------------------------------------
+ *
+ * serial_putc() checks the line status before every byte. With the FIFO on,
+ * "transmitter empty" means sixteen bytes of room, so a burst needs one check
+ * per sixteen bytes instead of one per byte. On real hardware that saves
+ * little; under a hypervisor, where every port access is a trip out of the
+ * virtual machine, it halves the cost of every line of output. */
+void serial_write_direct(const char *s, size_t n)
+{
+    size_t i = 0;
+    while (i < n) {
+        while ((inb(COM1 + UART_LINE_STATUS) & LSR_TX_EMPTY) == 0) {
+            /* wait for the FIFO to drain */
+        }
+        int room = 16;
+        while (room > 0 && i < n) {
+            if (s[i] == '\n') {
+                if (room < 2) {
+                    break;
+                }
+                outb(COM1 + UART_DATA, '\r');
+                room--;
+            }
+            outb(COM1 + UART_DATA, (uint8_t)s[i++]);
+            room--;
+        }
+    }
+}
+
+void serial_write(const char *s, size_t n)
+{
+    if (sink != NULL) {
+        sink(s, n);
+        return;
+    }
+    serial_write_direct(s, n);
+}
+
+int serial_tx_room(void)
+{
+    /* Sixteen bytes of room when the FIFO has drained, none otherwise. */
+    return (inb(COM1 + UART_LINE_STATUS) & LSR_TX_EMPTY) ? 16 : 0;
+}
+
+void serial_tx_byte(uint8_t b)
+{
+    outb(COM1 + UART_DATA, b);
 }

@@ -1,5 +1,6 @@
-; CPU exception entry stubs for vectors 0..31, plus one shared stub for
-; everything above them.
+; Interrupt entry stubs: one per vector, all 256 of them. Vectors 0..31 are
+; CPU exceptions and end in exception_dispatch; 32..255 are interrupts, end in
+; irq_dispatch, and are where the scheduler switches tasks.
 ;
 ; Why this cannot be C. A handler entered by the CPU is not a function call:
 ; nothing has saved the caller's registers, the return is iret rather than ret,
@@ -31,12 +32,13 @@ section .text
 
 ; kernel/arch/x86_64/idt.c
 extern exception_dispatch
+extern irq_dispatch
 
 ; -- the two stub shapes ----------------------------------------------------
 ;
 ; The push of the vector is deliberately last, so that it ends up adjacent to
 ; the error code and the pair reads as two consecutive fields in
-; exception_frame_t. See idt.h for the full layout.
+; interrupt_frame_t. See idt.h for the full layout.
 
 %macro ISR_NOERRCODE 1
 global isr%1
@@ -87,23 +89,29 @@ ISR_NOERRCODE 29                ; #VC  VMM communication
 ISR_NOERRCODE 30                ; #SX  security exception
 ISR_NOERRCODE 31                ;      reserved
 
-; Vectors 32..255 all share this one. It pushes 0xFF rather than a real vector
-; number, because a shared stub genuinely cannot tell which vector reached it -
-; the reason each exception above has its own. Nothing should reach this until
-; the APIC is wired up; if it fires now, something is very wrong and saying so
-; is more useful than saying which.
-global isr_unhandled
-isr_unhandled:
+; Vectors 32..255: hardware and software interrupts. None of them carries a
+; CPU error code, so every one is the no-error shape, generated rather than
+; written out 224 times. %[v] splices the current value of v into the label,
+; giving irq32, irq33, ... irq255.
+;
+; Unlike the exceptions above, these used to share one stub that could not
+; tell which vector it was. Now that interrupts are dispatched to registered
+; handlers, the vector number is the whole point, so each gets its own.
+%assign v 32
+%rep 224
+irq%[v]:
     push 0                      ; dummy error code
-    push 0xFF                   ; "vector unknown", see idt.c
-    jmp isr_common
+    push v                      ; vector number
+    jmp irq_common
+%assign v v+1
+%endrep
 
 ; -- the common path --------------------------------------------------------
 ;
 ; On entry the stack holds, from higher addresses down: the CPU's frame (SS,
 ; RSP, RFLAGS, CS, RIP), the error code, and the vector. Pushing the fifteen
 ; general-purpose registers below that completes exactly the layout
-; exception_frame_t describes - which is why they are pushed in reverse field
+; interrupt_frame_t describes - which is why they are pushed in reverse field
 ; order, RAX first so it lands highest and R15 last so it lands lowest.
 ;
 ; RSP is 16-byte aligned at the call. The CPU aligns the stack before pushing
@@ -149,6 +157,90 @@ isr_common:
     cli
     hlt
     jmp .hang
+
+; -- the interrupt path, and the context switch -----------------------------
+;
+; Identical to isr_common on the way in, so the frame is the same
+; interrupt_frame_t. The difference is that this one returns - and what it
+; returns *to* is decided in C.
+;
+; irq_dispatch hands back a frame pointer in RAX. Most of the time it is the
+; one it was given, and the pops below unwind exactly what the pushes built.
+; When the scheduler has decided to switch, it is a different task's frame:
+; the one that task left on its own stack the last time it was interrupted.
+; Loading it into RSP is the switch. Everything after that line - fifteen
+; pops, two discards and an iretq - restores that other task's registers,
+; its RIP, its RFLAGS and its own stack pointer, as if it had never stopped.
+;
+; So a context switch here is one mov. There is no separate switch routine
+; and no second register-saving convention to keep in step with this one:
+; every task that is not running is, by construction, sitting inside an
+; interrupt frame, and every frame is resumed by this same code. That holds
+; for new tasks too, whose first frame sched_spawn fakes by hand.
+;
+; The interrupted task's own frame is left where it was built, on its stack,
+; and the scheduler keeps a pointer to it. That is why each task needs a
+; stack of its own: its saved state lives there.
+
+irq_common:
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push rbp
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+
+    cld                         ; see isr_common
+
+    ; RSP is 16-byte aligned here for the same reason as in isr_common.
+    mov rdi, rsp
+    call irq_dispatch
+
+    mov rsp, rax                ; the frame to resume - possibly another task's
+
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rbp
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+
+    add rsp, 16                 ; drop the vector and the error code
+    iretq                       ; RIP, CS, RFLAGS, RSP, SS - all five, always
+
+; The table idt.c fills gates 32..255 from, in vector order.
+;
+; Exported as an array rather than as 224 extern declarations in C, which is
+; how the 32 exception stubs are handled. Those are few enough to read
+; against the vector numbers; these are generated and identical, and the
+; ordering is guaranteed by the same %rep that generated them.
+section .rodata
+align 8
+global irq_stub_table
+irq_stub_table:
+%assign v 32
+%rep 224
+    dq irq%[v]
+%assign v v+1
+%endrep
 
 ; Tells the linker the stack need not be executable. Without it ld warns on
 ; every build.

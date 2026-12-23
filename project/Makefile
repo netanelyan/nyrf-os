@@ -1,10 +1,14 @@
-# nyrf OS build.
+# nyrf OS build - POC 2: clock, scheduler, terminal.
 #
 #   make            build BOOTX64.EFI, kernel.elf and the GPT disk image
-#   make run        boot the image in QEMU with OVMF and a serial log
+#   make run        boot the image in QEMU with OVMF; the serial line is a
+#                   second console for the shell
 #   make run-fat    same, but with QEMU's virtual FAT (no parted/mtools needed)
 #   make debug      boot halted with a GDB stub on :1234
-#   make check      ten headless runs, the boot consistency test
+#   make check      ten scripted runs under deterministic time, every
+#                   criterion judged - the POC 2 pass/fail test
+#   make check-hw   the same session with hardware virtualisation, for real
+#                   CPU numbers (ACCEL=whpx on Windows, kvm on Linux)
 #   make clean      remove build/
 #
 # Toolchains:
@@ -108,6 +112,7 @@ OVMF_CANDIDATES := /usr/share/OVMF/OVMF_CODE.fd \
                    /usr/share/qemu/edk2-x86_64-code.fd \
                    /opt/homebrew/share/qemu/edk2-x86_64-code.fd \
                    /ucrt64/share/qemu/edk2-x86_64-code.fd \
+                   /clang64/share/qemu/edk2-x86_64-code.fd \
                    /mingw64/share/qemu/edk2-x86_64-code.fd
 OVMF_CODE ?= $(firstword $(wildcard $(OVMF_CANDIDATES)))
 OVMF_VARS_CANDIDATES := /usr/share/OVMF/OVMF_VARS.fd \
@@ -115,6 +120,7 @@ OVMF_VARS_CANDIDATES := /usr/share/OVMF/OVMF_VARS.fd \
                         /usr/share/edk2-ovmf/x64/OVMF_VARS.fd \
                         /usr/share/qemu/edk2-i386-vars.fd \
                         /ucrt64/share/qemu/edk2-i386-vars.fd \
+                        /clang64/share/qemu/edk2-i386-vars.fd \
                         /mingw64/share/qemu/edk2-i386-vars.fd
 OVMF_VARS ?= $(firstword $(wildcard $(OVMF_VARS_CANDIDATES)))
 
@@ -129,13 +135,23 @@ QEMU_FLAGS := -machine q35 -m 512M -cpu qemu64 -net none \
 # there is no cygpath and the path is used unchanged.
 ESP_QEMU := $(or $(shell cygpath -w -s "$(CURDIR)/$(ESP)" 2>/dev/null),$(ESP))
 
+# fat:rw: also needs a temporary overlay file, which QEMU creates in TEMP. A
+# native Windows program launched through the MSYS2 runtime - by make, here -
+# can receive an empty TEMP, and QEMU then tries C:\ and fails with
+# "Permission denied". Handing it the MSYS2 /tmp explicitly avoids that.
+# Elsewhere there is no cygpath and this expands to nothing.
+TMP_WIN  := $(shell cygpath -w /tmp 2>/dev/null)
+QEMU_ENV := $(if $(TMP_WIN),env TEMP="$(TMP_WIN)" TMP="$(TMP_WIN)",)
+
+PYTHON ?= $(or $(shell command -v python3 2>/dev/null),python)
+
 # .PHONY marks targets that are actions rather than files, so make runs them
 # even if a file of that name ever appears in the directory.
 #
 # .DELETE_ON_ERROR removes a target whose recipe failed partway. Without it a
 # half-written disk image would be left behind looking newer than its sources,
 # and the next make would consider it up to date and boot it.
-.PHONY: all run run-fat debug check clean
+.PHONY: all run run-fat debug check check-hw clean
 .DELETE_ON_ERROR:
 
 all: $(IMAGE)
@@ -227,42 +243,50 @@ run: $(IMAGE) $(BUILD)/OVMF_VARS.fd
 
 # Skips parted and mtools by letting QEMU present build/esp as a FAT volume.
 run-fat: esp $(BUILD)/OVMF_VARS.fd
-	$(QEMU) $(QEMU_FLAGS) -drive 'format=raw,file=fat:rw:$(ESP_QEMU)' -serial stdio
+	$(QEMU_ENV) $(QEMU) $(QEMU_FLAGS) -drive 'format=raw,file=fat:rw:$(ESP_QEMU)' -serial stdio
 
 debug: $(IMAGE) $(BUILD)/OVMF_VARS.fd
 	@echo "connect with: gdb $(KERNEL) -ex 'target remote :1234'"
 	$(QEMU) $(QEMU_FLAGS) -drive format=raw,file=$(IMAGE) -serial stdio -s -S
 
-# Ten consecutive runs, ten successes. A single failure means the
-# code depends on timing - most likely in the memory map refresh loop.
+# Ten consecutive runs, ten successes - POC 1's consistency criterion, kept:
+# a single green run proves nothing about a system whose whole premise is
+# deterministic timing.
 #
-# This is the POC's consistency criterion, and the reason it is ten runs rather
-# than one: a firmware race shows up as an occasional failure, and a single
-# green run proves nothing about a system whose whole premise is deterministic
-# timing.
+# Each run is now a whole scripted session, driven by tools/check.py over two
+# TCP sockets: COM1, where it types commands and reads the shell's answers,
+# and the QEMU monitor, where it types on the emulated PS/2 keyboard and takes
+# the final screenshot. The session boots, types on the keyboard while three
+# CPU-bound tasks run, runs `bench`, and judges every criterion in README.md.
+# Logs land in build/check-N.log, the screenshot in build/screen.png.
 #
-# The recipe is one long shell command - hence the trailing backslashes, which
-# keep it in a single shell so that $$pass survives across the loop. $$ is an
-# escaped $, passed through to the shell rather than expanded by make.
-#
-# -display none makes it headless, and the serial log goes to a file per run.
-# `|| true` swallows the timeout's exit status so one hung run does not abort
-# the loop; the grep for the kernel's last line is the real verdict, and the
-# final `test` is what sets the exit code make reports.
-check: $(IMAGE) $(BUILD)/OVMF_VARS.fd
-	@pass=0; \
-	for i in 1 2 3 4 5 6 7 8 9 10; do \
-	  log=$(BUILD)/run-$$i.log; \
-	  timeout 30 $(QEMU) $(QEMU_FLAGS) -drive format=raw,file=$(IMAGE) \
-	    -display none -serial file:$$log >/dev/null 2>&1 || true; \
-	  if grep -q "test pattern drawn" $$log 2>/dev/null; then \
-	    pass=$$((pass+1)); echo "run $$i: PASS"; \
-	  else \
-	    echo "run $$i: FAIL (see $$log)"; \
-	  fi; \
-	done; \
-	echo "$$pass/10 passed"; \
-	test $$pass -eq 10
+# Why -icount. Without it the guest's clocks are the host's clocks, and a
+# desktop OS delivers timer events to the emulator late whenever it likes -
+# so a tick-jitter test would be measuring the host. -icount shift=0 makes
+# virtual time advance by exactly one nanosecond per guest instruction, and
+# sleep=off skips idle time instead of waiting it out. Every clock the kernel
+# can see - TSC, HPET, LAPIC timer - then runs on that one virtual timebase,
+# and any jitter or lost tick left in the numbers was put there by the kernel,
+# which is the thing under test.
+CHECK_RUNS  ?= 10
+CHECK_BENCH ?= 10
+# Quoted, because on Windows ESP_QEMU is a C:\... path and an unquoted
+# backslash means nothing to the shell but "escape the next character".
+CHECK_ARGS   = --qemu '$(QEMU)' --ovmf-code '$(OVMF_CODE)' --ovmf-vars '$(OVMF_VARS)' \
+               --esp '$(ESP_QEMU)' --runs $(CHECK_RUNS) --bench $(CHECK_BENCH) \
+               --logdir '$(BUILD)' --screenshot '$(BUILD)/screen.png'
+
+check: esp
+	$(PYTHON) tools/check.py $(CHECK_ARGS) --icount shift=0,sleep=off
+
+# The same session on the real CPU through the host's hypervisor: the numbers
+# only real silicon can give, such as what an interrupt and a switch cost.
+# The timing criteria are printed but not judged, because the host's own
+# scheduling is now inside every measurement - see README.md.
+ACCEL ?= $(if $(wildcard /dev/kvm),kvm,whpx)
+
+check-hw: esp
+	$(PYTHON) tools/check.py $(CHECK_ARGS) --accel $(ACCEL)
 
 clean:
 	rm -rf $(BUILD)

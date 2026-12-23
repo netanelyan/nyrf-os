@@ -6,6 +6,11 @@ boot flow as `poc1/`, but `serial` moved into `kernel/dev/`, headers moved into
 `include/`, and the entry stub moved under `kernel/arch/x86_64/`. `poc1/` is
 frozen as the proof snapshot; `project/` is the tree that grows from here.
 
+It has since grown POC 2: ACPI, the APICs, the calibrated clock, the
+scheduler, input, and the terminal and shell. [`README.md`](README.md) covers
+those, with the criteria and measurements; these notes cover the boot path and
+the foundations under them, and map the rest.
+
 ## The one idea to hold on to
 
 There are **two separate programs** in this directory, built by two different
@@ -41,12 +46,24 @@ project/
 └── kernel/                       the ELF kernel — runs after the jump
     ├── arch/x86_64/entry.asm     _start: stack setup, then call into C
     ├── arch/x86_64/gdt.c, tss.c  our own GDT and TSS (IST1 for #DF)
-    ├── arch/x86_64/idt.c, isr.asm  exception stubs + register dump
-    ├── main.c                    kernel_main: tables, memory, test pattern, halt
+    ├── arch/x86_64/idt.c, isr.asm  256 stubs; exceptions dumped, IRQs dispatched;
+    │                             the IRQ path is also the context switch
+    ├── arch/x86_64/lapic.c, ioapic.c, pic.c   the interrupt controllers
+    ├── main.c                    kernel_main: the boot sequence, then idle
     ├── mm/pmm.c                  physical memory manager (bitmap, 4 KiB pages)
-    ├── lib/string.c              memset/memcpy the compiler may emit calls to
+    ├── acpi/                     RSDP -> XSDT -> MADT, HPET
+    ├── time/                     calibration, the tick, latency histograms
+    ├── sched/                    the scheduler: 32 priorities, O(1) choice
+    ├── input/                    the input queue both keyboards and the mouse feed
+    ├── term/                     the terminal emulator, glyphs, themes, fonts
+    ├── shell/                    nysh: editor, prompts, plugins, commands
+    ├── lib/string.c, fmt.c       mem*/str* and a freestanding vsnprintf
     ├── dev/serial.c              16550 UART driver (compiled into BOTH halves)
+    ├── dev/serial_tx.c, serial_input.c   COM1 output ring; COM1 as a keyboard
+    ├── dev/hpet.c, pit.c, rtc.c  the clock hardware
+    ├── dev/ps2kbd.c, ps2mouse.c  the 8042's two ports
     └── link.ld                   fixed load address 0x100000, section layout
+tools/                            check.py (the make check harness), bdf2c.py
 ```
 
 ## Read them in this order
@@ -67,9 +84,10 @@ A packed struct, 72 bytes, carrying:
 
 - **framebuffer**: `fb_base`, `fb_size`, `width`, `height`, `stride`,
   `pixel_format`
-- **memory map**: `mmap_ptr`, `mmap_size`, `desc_size` — collected now, used by
-  the future physical memory manager
-- **ACPI**: `rsdp` — collected now, used by the future APIC timer
+- **memory map**: `mmap_ptr`, `mmap_size`, `desc_size` — what the physical
+  memory manager is built from
+- **ACPI**: `rsdp` — where `kernel/acpi/` starts looking for the APICs and
+  the HPET
 - **`magic`** = `"NYRFOS01"`. The kernel refuses to draw if it does not match,
   so a wrong pointer becomes a clean stop instead of garbage on screen.
 
@@ -154,22 +172,19 @@ single glance in GDB.
 Why a separate stack at all: the firmware stack lives in memory the kernel is
 free to reclaim.
 
-## `kernel/main.c` — the whole POC kernel
+## `kernel/main.c` — the boot sequence
 
-`serial_init`, verify magic, then one nested loop drawing a **graded** test
-pattern, then halt. The pattern is chosen to fail visibly:
+`serial_init`, verify magic, then everything in order with interrupts off:
+GDT, TSS and IDT, the physical memory manager, ACPI, the PIC masked and the
+APICs up, the clock calibrated, the terminal on the framebuffer, the
+scheduler, the input devices, the serial writer, the shell task. Then the
+LAPIC timer starts, and `sched_start()` enables interrupts for the first and
+only time; `kernel_main` itself becomes the idle task. The README's "Flow"
+section has the sequence with what each step does.
 
-- three vertical bars (R/G/B), each a dark→bright ramp → a swapped RGB/BGR
-  order shows up as red and blue trading places, and banding is visible too
-- a one-pixel white frame → if `stride` were confused with `width`, the frame
-  would run diagonally instead of square
-
-A single filled rectangle would have caught neither. `pack()` handles both byte
-orders so the kernel never needs `uefi.h`.
-
-Since the POC it also loads its own GDT, TSS and IDT and brings up the
-physical memory manager before drawing. Still no paging of its own and no
-scheduler.
+POC 1's graded test pattern is gone from here: the terminal owns the
+framebuffer from `term_init()` on, and `colors` and `glyphs` in the shell are
+its successors. Still no paging of its own.
 
 ## `kernel/mm/pmm.c` — physical memory manager
 
@@ -201,9 +216,16 @@ map is still live. That stops being true at the paging step.
 
 ## `kernel/dev/serial.c` — 16550 UART on COM1
 
-Polled, interrupt-free, `outb`/`inb` inline asm. `serial_init` sets divisor 1
-(115200 baud), 8N1, FIFOs on. Plus `serial_putc/puts/put_hex/put_dec` and a
-tiny `serial_printf` supporting `%s %x %u %c %%`.
+Polled, `outb`/`inb` inline asm. `serial_init` sets divisor 1 (115200 baud),
+8N1, FIFOs on. Plus `serial_putc/puts/put_hex/put_dec` and a tiny
+`serial_printf` supporting `%s %x %u %c %%`.
+
+In the kernel, once the scheduler runs, output goes through a sink instead:
+`kernel/dev/serial_tx.c` queues it in a ring that a writer task drains, so
+nothing waits for the wire (each byte is a VM exit under a hypervisor), and
+`serial_panic()` drains it directly on a fatal path. Receiving is
+`kernel/dev/serial_input.c`: COM1 on IRQ 4, VT100 sequences decoded into
+key codes, a second keyboard.
 
 **This file is compiled into both halves** — twice, two ABIs, two object
 suffixes (`.efi.o` and `.k.o`). It is the only output channel that survives
@@ -222,7 +244,7 @@ the log.
 
 ## `Makefile`
 
-Targets: `all`, `run`, `run-fat`, `debug`, `check`, `clean`.
+Targets: `all`, `run`, `run-fat`, `debug`, `check`, `check-hw`, `clean`.
 
 Two toolchain paths per half, selected by `TOOLCHAIN=gcc|clang|zig`:
 
@@ -245,16 +267,18 @@ Two toolchain paths per half, selected by `TOOLCHAIN=gcc|clang|zig`:
   presents an *empty* volume for a vvfat path containing non-ASCII characters,
   and the firmware then drops to the UEFI shell. The 8.3 short form is always
   ASCII.
-- **`make check` is the consistency test**: 10 headless runs, greps each log for
-  `"test pattern drawn"`, requires 10/10. A single failure means the code
-  depends on timing — most likely the memory-map refresh loop.
+- **`make check` is the consistency test**: ten headless sessions driven by
+  `tools/check.py` under `-icount`, deterministic time, each judged against
+  every criterion in the README; 10/10 required. `make check-hw` runs the same
+  session on the real CPU through WHPX or KVM.
 
 ---
 
 ## Where the next work goes
 
-Done: GDT/TSS/IDT, physical memory manager. Next, in order: our own page
-tables (built from `pmm_alloc_page`, after which boot-services memory can be
-reclaimed) → Local APIC timer. `kernel/dev/` is where the timer driver goes,
-and `boot_info_t` already carries the RSDP it needs. Neither requires touching
+Done: GDT/TSS/IDT, the physical memory manager, and POC 2 - the Local APIC
+timer and its calibration, the scheduler, input, the terminal and shell. Next:
+the double-buffered graphics layer of feature 5, which takes the framebuffer
+over from the terminal; and our own page tables (built from `pmm_alloc_page`,
+after which boot-services memory can be reclaimed). Neither requires touching
 the bootloader.

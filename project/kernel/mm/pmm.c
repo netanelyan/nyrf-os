@@ -72,6 +72,7 @@ static uint64_t  next_word;
  * that fails ends here: say why, on the one channel that works, then stop. */
 static void pmm_fatal(const char *why, uint64_t value)
 {
+    serial_panic(); /* the queued output, then this, straight to the wire */
     serial_printf("[pmm]   FATAL: %s (%x)\n", why, value);
     for (;;) {
         __asm__ __volatile__("cli; hlt");

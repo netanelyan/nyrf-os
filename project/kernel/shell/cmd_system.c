@@ -1,0 +1,304 @@
+/* The machine: time, memory, the CPU, and the fetch screen. */
+
+#include <kernel/nysh.h>
+#include <kernel/clock.h>
+#include <kernel/cpu.h>
+#include <kernel/fmt.h>
+#include <kernel/pmm.h>
+#include <kernel/sched.h>
+#include <kernel/string.h>
+#include <kernel/terminal.h>
+
+/* -- CPUID ------------------------------------------------------------------- */
+
+static void cpuid(uint32_t leaf, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d)
+{
+    __asm__ __volatile__("cpuid" : "=a"(*a), "=b"(*b), "=c"(*c), "=d"(*d) : "a"(leaf), "c"(0));
+}
+
+/* The vendor ("GenuineIntel") and, where the CPU has one, the brand string
+ * it reports in leaves 0x80000002-4, leading spaces trimmed. */
+static void cpu_names(char vendor[13], char brand[49])
+{
+    uint32_t a, b, c, d;
+    cpuid(0, &a, &b, &c, &d);
+    memcpy(vendor, &b, 4);
+    memcpy(vendor + 4, &d, 4);
+    memcpy(vendor + 8, &c, 4);
+    vendor[12] = '\0';
+
+    brand[0] = '\0';
+    cpuid(0x80000000, &a, &b, &c, &d);
+    if (a >= 0x80000004) {
+        uint32_t words[12];
+        for (uint32_t i = 0; i < 3; i++) {
+            cpuid(0x80000002 + i, &words[4 * i], &words[4 * i + 1], &words[4 * i + 2], &words[4 * i + 3]);
+        }
+        memcpy(brand, words, 48);
+        brand[48] = '\0';
+        int s = 0;
+        while (brand[s] == ' ') {
+            s++;
+        }
+        memmove(brand, brand + s, 49 - (size_t)s);
+    }
+}
+
+/* -- commands ------------------------------------------------------------------ */
+
+static int cmd_uptime(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    const uint64_t ns    = clock_now_ns();
+    const uint64_t secs  = ns / 1000000000ULL;
+    const uint64_t ticks = clock_ticks();
+    const uint64_t idle  = sched_idle_ticks();
+    term_printf(C_BOLD "up %lu:%02lu:%02lu" C_RESET C_GREY ".%03lu " G_MIDDOT " %lu ticks at %d Hz " G_MIDDOT
+                " %lu switches " G_MIDDOT " cpu busy %lu%% since boot" C_RESET "\n",
+                secs / 3600, (secs / 60) % 60, secs % 60, (ns / 1000000) % 1000, ticks, CLOCK_HZ,
+                sched_switch_count(), ticks ? 100 - idle * 100 / ticks : 0);
+    return 0;
+}
+
+static const char *const month_names[] = { "January", "February", "March",     "April",   "May",      "June",
+                                           "July",    "August",   "September", "October", "November", "December" };
+
+static int cmd_date(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    rtc_time_t t;
+    clock_walltime(&t);
+    term_printf(C_BOLD "%02u:%02u:%02u" C_RESET "  %u %s %u " C_GREY "UTC" C_RESET "\n", t.hour, t.minute,
+                t.second, t.day, month_names[(t.month + 11) % 12], t.year);
+    return 0;
+}
+
+static int cmd_clock(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    const clock_info_t *ci = clock_info();
+    char lines[6][192];
+
+    ksnprintf(lines[0], sizeof(lines[0]), C_GREY "reference  " C_RESET C_BOLD "%s" C_RESET " %lu.%03lu MHz",
+              ci->source, ci->source_hz / 1000000, (ci->source_hz / 1000) % 1000);
+    ksnprintf(lines[1], sizeof(lines[1]), C_GREY "TSC        " C_RESET C_BOLD "%lu.%03lu MHz" C_RESET C_GREY
+              "   median of %d windows of %d ms, spread %lu ppm" C_RESET,
+              ci->tsc_hz / 1000000, (ci->tsc_hz / 1000) % 1000, CLOCK_CALIBRATION_SAMPLES, CLOCK_CALIBRATION_MS,
+              (uint64_t)((ci->tsc_max_hz - ci->tsc_min_hz) * 1000000ULL / ci->tsc_hz));
+    ksnprintf(lines[2], sizeof(lines[2]), C_GREY "LAPIC      " C_RESET C_BOLD "%lu.%03lu MHz" C_RESET C_GREY
+              "   after /16, spread %lu ppm" C_RESET,
+              ci->lapic_hz / 1000000, (ci->lapic_hz / 1000) % 1000,
+              (uint64_t)((ci->lapic_max_hz - ci->lapic_min_hz) * 1000000ULL / ci->lapic_hz));
+    ksnprintf(lines[3], sizeof(lines[3]), C_GREY "tick       " C_RESET C_BOLD "%d Hz" C_RESET C_GREY
+              "   %u LAPIC counts " G_MIDDOT " %lu TSC cycles" C_RESET,
+              CLOCK_HZ, ci->lapic_count, ci->tick_cycles);
+    ksnprintf(lines[4], sizeof(lines[4]), C_GREY "ticks      " C_RESET "%lu" C_GREY " since start, " C_RESET
+              "%lu" C_GREY " taken, " C_RESET "%lu" C_GREY " caught up" C_RESET, clock_ticks(),
+              clock_delivered_ticks(), clock_caught_up_ticks());
+    ksnprintf(lines[5], sizeof(lines[5]), C_GREY "booted     " C_RESET "%04u-%02u-%02u %02u:%02u:%02u" C_GREY
+              " UTC, by the RTC" C_RESET, ci->boot_rtc.year, ci->boot_rtc.month, ci->boot_rtc.day,
+              ci->boot_rtc.hour, ci->boot_rtc.minute, ci->boot_rtc.second);
+
+    const char *l[6] = { lines[0], lines[1], lines[2], lines[3], lines[4], lines[5] };
+    term_puts("\n");
+    ui_box("clock", l, 6, 0, C_CYAN);
+    term_puts("\n");
+    return 0;
+}
+
+static int cmd_mem(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    const uint64_t total = pmm_tracked_count(), free_pages = pmm_free_count(), used = total - free_pages;
+    char   bar[512];
+    size_t bl = 0;
+    bar[0]    = '\0';
+    ui_bar(bar, sizeof(bar), &bl, (unsigned)(used * 1000 / (total ? total : 1)), 40, C_BLUE);
+    term_printf("  %s  " C_BOLD "%lu MiB" C_RESET C_GREY " used of %lu MiB " G_MIDDOT " %lu pages free" C_RESET "\n",
+                bar, used >> 8, total >> 8, free_pages);
+    return 0;
+}
+
+static int cmd_cpu(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    char     vendor[13], brand[49];
+    uint32_t a, b, c, d;
+    cpu_names(vendor, brand);
+    cpuid(1, &a, &b, &c, &d);
+
+    const unsigned family = ((a >> 8) & 0xF) + (((a >> 8) & 0xF) == 0xF ? ((a >> 20) & 0xFF) : 0);
+    const unsigned model  = ((a >> 4) & 0xF) | ((((a >> 8) & 0xF) >= 6) ? ((a >> 12) & 0xF0) : 0);
+
+    term_printf("  " C_GREY "brand    " C_RESET C_BOLD "%s" C_RESET "\n", brand[0] ? brand : "(none reported)");
+    term_printf("  " C_GREY "vendor   " C_RESET "%s" C_GREY "   family %u, model %u, stepping %u" C_RESET "\n",
+                vendor, family, model, a & 0xF);
+    term_printf("  " C_GREY "measured " C_RESET "%lu MHz" C_GREY " by the TSC" C_RESET "\n",
+                clock_info()->tsc_hz / 1000000);
+
+    static const struct { int reg; int bit; const char *name; } features[] = {
+        { 3, 4, "tsc" },   { 3, 9, "apic" },  { 3, 25, "sse" },   { 3, 26, "sse2" },  { 2, 0, "sse3" },
+        { 2, 19, "sse4.1" }, { 2, 20, "sse4.2" }, { 2, 21, "x2apic" }, { 2, 24, "tsc-deadline" },
+        { 2, 28, "avx" },  { 2, 31, "hypervisor" },
+    };
+    term_puts("  " C_GREY "features " C_RESET);
+    for (unsigned i = 0; i < sizeof(features) / sizeof(features[0]); i++) {
+        const uint32_t r  = features[i].reg == 3 ? d : c;
+        const int      on = (r >> features[i].bit) & 1;
+        term_printf("%s%s" C_RESET " ", on ? C_GREEN : C_GREY C_DIM, features[i].name);
+    }
+    term_puts("\n");
+    return 0;
+}
+
+static int cmd_reboot(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    term_puts(C_YELLOW G_BOLT C_RESET " rebooting\n");
+
+    /* The 8042 keyboard controller has a line to the CPU's reset pin - the
+     * PC/AT's way back out of protected mode - and command 0xFE pulses it. */
+    for (int i = 0; i < 100000 && (inb(0x64) & 0x02); i++) {
+        cpu_pause();
+    }
+    outb(0x64, 0xFE);
+
+    /* If that did nothing: a triple fault. With an empty IDT the breakpoint
+     * cannot be delivered, nor the fault that causes, and the CPU resets. */
+    struct {
+        uint16_t limit;
+        uint64_t base;
+    } __attribute__((packed)) no_idt = { 0, 0 };
+    __asm__ __volatile__("lidt %0\n\tint3" : : "m"(no_idt));
+    return 1;
+}
+
+/* -- fetch: the screenshot command --------------------------------------------- */
+
+static int cmd_fetch(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    const theme_t      *t  = term_theme();
+    const clock_info_t *ci = clock_info();
+    char vendor[13], brand[49];
+    cpu_names(vendor, brand);
+
+    task_info_t tasks[SCHED_MAX_TASKS];
+    const int   ntasks = sched_snapshot(tasks, SCHED_MAX_TASKS);
+    const uint64_t secs = clock_now_ns() / 1000000000ULL;
+    const uint64_t total = pmm_tracked_count(), used = total - pmm_free_count();
+    int sw, sh;
+    term_screen_size(&sw, &sh);
+
+    char l[14][192];
+    int  n = 0;
+    ksnprintf(l[n++], sizeof(l[0]), C_BOLD C_CYAN "root" C_RESET "@" C_BOLD C_MAGENTA "nyrf" C_RESET);
+    ksnprintf(l[n++], sizeof(l[0]), C_GREY G_H G_H G_H G_H G_H G_H G_H G_H G_H C_RESET);
+    ksnprintf(l[n++], sizeof(l[0]), C_BOLD C_CYAN "OS      " C_RESET "nyrf OS POC 2 x86_64");
+    ksnprintf(l[n++], sizeof(l[0]), C_BOLD C_CYAN "Kernel  " C_RESET "nyrf, %d priorities, %d Hz tick",
+              SCHED_PRIORITIES, CLOCK_HZ);
+    ksnprintf(l[n++], sizeof(l[0]), C_BOLD C_CYAN "Uptime  " C_RESET "%lu min %lu s", secs / 60, secs % 60);
+    ksnprintf(l[n++], sizeof(l[0]), C_BOLD C_CYAN "Shell   " C_RESET "nysh " NYSH_VERSION " + oh-my-nysh (%s)",
+              prompt_themes[nysh.prompt_theme].name);
+    ksnprintf(l[n++], sizeof(l[0]), C_BOLD C_CYAN "Terminal" C_RESET " %s, Spleen %s, %d" G_TIMES "%d", t->name,
+              term_font_name(), term_cols(), term_rows());
+    ksnprintf(l[n++], sizeof(l[0]), C_BOLD C_CYAN "Display " C_RESET "%d" G_TIMES "%d framebuffer", sw, sh);
+    ksnprintf(l[n++], sizeof(l[0]), C_BOLD C_CYAN "CPU     " C_RESET "%.40s", brand[0] ? brand : vendor);
+    ksnprintf(l[n++], sizeof(l[0]), C_BOLD C_CYAN "Clock   " C_RESET "%s " G_RIGHTARROW " TSC %lu MHz",
+              ci->source, ci->tsc_hz / 1000000);
+    ksnprintf(l[n++], sizeof(l[0]), C_BOLD C_CYAN "Memory  " C_RESET "%lu MiB / %lu MiB", used >> 8, total >> 8);
+    ksnprintf(l[n++], sizeof(l[0]), C_BOLD C_CYAN "Tasks   " C_RESET "%d", ntasks);
+    l[n][0] = '\0';
+    n++;
+    /* The palette, as the classic row of blocks. */
+    size_t len = 0;
+    l[n][0]    = '\0';
+    for (int i = 0; i < 8; i++) {
+        len += (size_t)ksnprintf(l[n] + len, sizeof(l[0]) - len, "\x1b[48;5;%dm   ", i + 8);
+    }
+    ksnprintf(l[n] + len, sizeof(l[0]) - len, C_RESET);
+    n++;
+
+    const char *side[14];
+    for (int i = 0; i < n; i++) {
+        side[i] = l[i];
+    }
+    term_puts("\n");
+    /* The logo at twice size: 46 x 10 pixels in 5 rows, with the info lines
+     * beside and below it. */
+    ui_pixels(nysh_logo, nysh_logo_rows, 2, t->ansi[ANSI_CYAN], t->ansi[ANSI_MAGENTA], 2, side, n);
+    term_puts("\n");
+    return 0;
+}
+
+/* -- cal ---------------------------------------------------------------------- */
+
+static int day_of_week(int y, int m, int d)
+{
+    /* Sakamoto's method: 0 = Sunday. */
+    static const int t[] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
+    if (m < 3) {
+        y--;
+    }
+    return (y + y / 4 - y / 100 + y / 400 + t[m - 1] + d) % 7;
+}
+
+static int days_in_month(int y, int m)
+{
+    static const int days[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    const int leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    return days[m - 1] + (m == 2 && leap);
+}
+
+static int cmd_cal(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    rtc_time_t now;
+    clock_walltime(&now);
+    const int y = now.year, m = now.month;
+
+    char title[40];
+    ksnprintf(title, sizeof(title), "%s %d", month_names[m - 1], y);
+    term_printf("\n  " C_BOLD "%*s%s" C_RESET "\n", (20 - (int)strlen(title)) / 2, "", title);
+    term_puts("  " C_GREY "Su Mo Tu We Th Fr Sa" C_RESET "\n  ");
+
+    const int first = day_of_week(y, m, 1);
+    for (int i = 0; i < first; i++) {
+        term_puts("   ");
+    }
+    for (int d = 1; d <= days_in_month(y, m); d++) {
+        const int dow = (first + d - 1) % 7;
+        if (d == now.day) {
+            term_printf("\x1b[7;1m%2d" C_RESET " ", d);
+        } else if (dow == 5 || dow == 6) {
+            term_printf(C_CYAN "%2d" C_RESET " ", d); /* Friday and Saturday: the weekend here */
+        } else {
+            term_printf("%2d ", d);
+        }
+        if (dow == 6 && d != days_in_month(y, m)) {
+            term_puts("\n  ");
+        }
+    }
+    term_puts("\n\n");
+    return 0;
+}
+
+const command_t cmds_system[] = {
+    { "fetch",  "",  "the system at a glance, with the logo",     "system", cmd_fetch, NULL, 0 },
+    { "uptime", "",  "time since boot, ticks, switches, load",     "system", cmd_uptime, NULL, 0 },
+    { "date",   "",  "the wall clock (RTC at boot + uptime)",      "system", cmd_date, NULL, 0 },
+    { "cal",    "",  "this month, today marked",                   "system", cmd_cal, NULL, 0 },
+    { "clock",  "",  "time sources and calibration",               "system", cmd_clock, NULL, 0 },
+    { "cpu",    "",  "what CPUID says, and the measured clock",    "system", cmd_cpu, NULL, 0 },
+    { "mem",    "",  "physical memory in use",                     "system", cmd_mem, NULL, 0 },
+    { "reboot", "",  "reset the machine",                          "system", cmd_reboot, NULL, 0 },
+};
+const int cmds_system_count = (int)(sizeof(cmds_system) / sizeof(cmds_system[0]));

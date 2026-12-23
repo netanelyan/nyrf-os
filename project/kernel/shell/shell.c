@@ -1,0 +1,1316 @@
+/* nysh: the main loop and everything that turns a line into commands. See
+ * include/kernel/nysh.h for how the shell is split up, and
+ * include/kernel/shell.h for its place in the kernel. */
+
+#include <kernel/shell.h>
+#include <kernel/nysh.h>
+#include <kernel/clock.h>
+#include <kernel/cpu.h>
+#include <kernel/fmt.h>
+#include <kernel/input.h>
+#include <kernel/sched.h>
+#include <kernel/serial.h>
+#include <kernel/stats.h>
+#include <kernel/string.h>
+#include <kernel/terminal.h>
+
+nysh_state_t nysh;
+
+/* -- the command table ---------------------------------------------------------- */
+
+static const struct {
+    const command_t *table;
+    const int       *count;
+} tables[] = {
+    { cmds_shell, &cmds_shell_count },   { cmds_look, &cmds_look_count },
+    { cmds_system, &cmds_system_count }, { cmds_sched, &cmds_sched_count },
+    { cmds_text, &cmds_text_count },     { cmds_fun, &cmds_fun_count },
+};
+
+#define TABLE_COUNT ((int)(sizeof(tables) / sizeof(tables[0])))
+
+int nysh_command_count(void)
+{
+    int n = 0;
+    for (int t = 0; t < TABLE_COUNT; t++) {
+        n += *tables[t].count;
+    }
+    return n;
+}
+
+const command_t *nysh_command_at(int i)
+{
+    for (int t = 0; t < TABLE_COUNT; t++) {
+        if (i < *tables[t].count) {
+            return &tables[t].table[i];
+        }
+        i -= *tables[t].count;
+    }
+    return NULL;
+}
+
+const command_t *nysh_command_find(const char *name)
+{
+    for (int i = 0; i < nysh_command_count(); i++) {
+        if (strcmp(nysh_command_at(i)->name, name) == 0) {
+            return nysh_command_at(i);
+        }
+    }
+    return NULL;
+}
+
+int nysh_is_runnable(const char *word, size_t len)
+{
+    char w[64];
+    if (len == 0 || len >= sizeof(w)) {
+        return 0;
+    }
+    memcpy(w, word, len);
+    w[len] = '\0';
+    return nysh_command_find(w) != NULL || alias_lookup(w) != NULL;
+}
+
+/* -- plugins ----------------------------------------------------------------------- */
+
+const plugin_info_t plugin_info[PLUGIN_COUNT] = {
+    [PLUGIN_HIGHLIGHT] = { "syntax-highlighting", "colour the command line as you type" },
+    [PLUGIN_SUGGEST]   = { "autosuggestions", "suggest from history in grey; Right accepts" },
+    [PLUGIN_TRANSIENT] = { "transient-prompt", "shrink finished prompts to keep history tidy" },
+    [PLUGIN_RPROMPT]   = { "right-prompt", "time and status against the right edge" },
+    [PLUGIN_CORRECT]   = { "correction", "suggest a command for typos" },
+};
+
+static uint8_t plugins_on[PLUGIN_COUNT] = { 1, 1, 1, 1, 1 };
+
+int plugin_enabled(int id)
+{
+    return id >= 0 && id < PLUGIN_COUNT && plugins_on[id];
+}
+
+void plugin_set(int id, int on)
+{
+    if (id >= 0 && id < PLUGIN_COUNT) {
+        plugins_on[id] = (uint8_t)(on != 0);
+    }
+}
+
+int plugin_by_name(const char *name)
+{
+    for (int i = 0; i < PLUGIN_COUNT; i++) {
+        if (strcmp(plugin_info[i].name, name) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* -- history ------------------------------------------------------------------------- */
+
+#define HISTORY_MAX  128
+#define HISTORY_LINE 256
+
+static struct {
+    char     line[HISTORY_LINE];
+    int      status;
+    uint64_t number;
+} history[HISTORY_MAX];
+static uint64_t history_total; /* entries ever added; the newest is number history_total */
+
+int history_count(void)
+{
+    return history_total < HISTORY_MAX ? (int)history_total : HISTORY_MAX;
+}
+
+static int history_slot(int back)
+{
+    return (int)((history_total - (uint64_t)back) % HISTORY_MAX);
+}
+
+const char *history_get(int back)
+{
+    return (back >= 1 && back <= history_count()) ? history[history_slot(back)].line : NULL;
+}
+
+int history_status(int back)
+{
+    return (back >= 1 && back <= history_count()) ? history[history_slot(back)].status : 0;
+}
+
+uint64_t history_number(int back)
+{
+    return (back >= 1 && back <= history_count()) ? history[history_slot(back)].number : 0;
+}
+
+const char *history_by_number(uint64_t n)
+{
+    if (n == 0 || n > history_total || history_total - n >= (uint64_t)history_count()) {
+        return NULL;
+    }
+    return history_get((int)(history_total - n + 1));
+}
+
+void history_add(const char *line, int status)
+{
+    if (line[0] == '\0' || line[0] == ' ') {
+        return; /* a leading space keeps a line out of history, as in zsh */
+    }
+    if (history_count() > 0 && strcmp(history_get(1), line) == 0) {
+        history[history_slot(1)].status = status;
+        return;
+    }
+    history_total++;
+    const int slot = (int)(history_total % HISTORY_MAX);
+    size_t    n    = strlen(line);
+    if (n >= HISTORY_LINE) {
+        n = HISTORY_LINE - 1;
+    }
+    memcpy(history[slot].line, line, n);
+    history[slot].line[n] = '\0';
+    history[slot].status  = status;
+    history[slot].number  = history_total;
+}
+
+/* -- aliases and variables ------------------------------------------------------- */
+
+#define ALIAS_MAX 32
+#define NAME_MAX  24
+#define VALUE_MAX 96
+
+typedef struct {
+    char name[NAME_MAX];
+    char value[VALUE_MAX];
+} pair_t;
+
+static pair_t aliases[ALIAS_MAX];
+static int    aliases_n;
+static pair_t vars[ALIAS_MAX];
+static int    vars_n;
+
+static int pair_set(pair_t *set, int *n, const char *name, const char *value)
+{
+    if (strlen(name) >= NAME_MAX || strlen(value) >= VALUE_MAX || name[0] == '\0') {
+        return 0;
+    }
+    int i = 0;
+    while (i < *n && strcmp(set[i].name, name) != 0) {
+        i++;
+    }
+    if (i == *n) {
+        if (*n == ALIAS_MAX) {
+            return 0;
+        }
+        (*n)++;
+    }
+    memcpy(set[i].name, name, strlen(name) + 1);
+    memcpy(set[i].value, value, strlen(value) + 1);
+    return 1;
+}
+
+static int pair_unset(pair_t *set, int *n, const char *name)
+{
+    for (int i = 0; i < *n; i++) {
+        if (strcmp(set[i].name, name) == 0) {
+            set[i] = set[--(*n)];
+            return 1;
+        }
+    }
+    return 0;
+}
+
+const char *alias_lookup(const char *name)
+{
+    for (int i = 0; i < aliases_n; i++) {
+        if (strcmp(aliases[i].name, name) == 0) {
+            return aliases[i].value;
+        }
+    }
+    return NULL;
+}
+
+int  alias_set(const char *name, const char *value) { return pair_set(aliases, &aliases_n, name, value); }
+int  alias_unset(const char *name) { return pair_unset(aliases, &aliases_n, name); }
+int  alias_count(void) { return aliases_n; }
+void alias_at(int i, const char **name, const char **value)
+{
+    *name  = aliases[i].name;
+    *value = aliases[i].value;
+}
+
+int  var_set(const char *name, const char *value) { return pair_set(vars, &vars_n, name, value); }
+int  var_count(void) { return vars_n; }
+void var_at(int i, const char **name, const char **value)
+{
+    *name  = vars[i].name;
+    *value = vars[i].value;
+}
+
+int var_get(const char *name, char *out, size_t cap)
+{
+    for (int i = 0; i < vars_n; i++) {
+        if (strcmp(vars[i].name, name) == 0) {
+            ksnprintf(out, cap, "%s", vars[i].value);
+            return 1;
+        }
+    }
+    /* The built-in ones, computed when read. */
+    if (strcmp(name, "?") == 0) {
+        ksnprintf(out, cap, "%d", nysh.last_status);
+    } else if (strcmp(name, "THEME") == 0) {
+        ksnprintf(out, cap, "%s", term_theme()->name);
+    } else if (strcmp(name, "FONT") == 0) {
+        ksnprintf(out, cap, "%s", term_font_name());
+    } else if (strcmp(name, "PROMPT") == 0) {
+        ksnprintf(out, cap, "%s", prompt_themes[nysh.prompt_theme].name);
+    } else if (strcmp(name, "COLUMNS") == 0) {
+        ksnprintf(out, cap, "%d", term_cols());
+    } else if (strcmp(name, "LINES") == 0) {
+        ksnprintf(out, cap, "%d", term_rows());
+    } else if (strcmp(name, "UPTIME") == 0) {
+        ksnprintf(out, cap, "%lu", clock_ticks() / CLOCK_HZ);
+    } else if (strcmp(name, "SHELL") == 0) {
+        ksnprintf(out, cap, "nysh");
+    } else if (strcmp(name, "USER") == 0) {
+        ksnprintf(out, cap, "root");
+    } else if (strcmp(name, "HOST") == 0) {
+        ksnprintf(out, cap, "nyrf");
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
+/* -- waiting for keys, with the status bar and the blink kept going --------------- */
+
+#define BLINK_MS  530
+#define STATUS_MS 1000
+
+static uint64_t next_blink_tick;
+static uint64_t next_status_tick;
+static uint64_t last_irq_tsc;
+
+/* Type-ahead: keys that arrived while a command was checking for Ctrl+C,
+ * kept for whoever reads keys next. */
+#define AHEAD_MAX 64
+
+static uint16_t ahead[AHEAD_MAX];
+static int      ahead_first, ahead_count;
+static int      interrupt_seen;
+
+static void ahead_push(uint16_t k)
+{
+    if (ahead_count < AHEAD_MAX) {
+        ahead[(ahead_first + ahead_count++) % AHEAD_MAX] = k;
+    }
+}
+
+/* -- the mouse ----------------------------------------------------------------------
+ *
+ * Handled here, in the shell task, because the terminal has one writer. The
+ * wheel scrolls back - or, while a full-screen program runs, sends it arrow
+ * keys, the "alternate scroll" every terminal does, so less and top scroll
+ * with it. Dragging selects; a double click selects a word, a triple click
+ * the line; letting go copies. The middle or right button pastes. */
+
+static char     clipboard[4096];
+static size_t   clipboard_len;
+static uint8_t  mouse_held;
+static int      drag_row, drag_col, dragging;
+static uint64_t click_tick;
+static int      click_row, click_col, clicks;
+
+static char     toast_text[80];
+static uint64_t toast_until;
+
+void nysh_toast(const char *text)
+{
+    ksnprintf(toast_text, sizeof(toast_text), "%s", text);
+    toast_until = clock_ticks() + clock_ms_to_ticks(2500);
+    nysh_status_update();
+}
+
+const char *nysh_clipboard(size_t *len)
+{
+    *len = clipboard_len;
+    return clipboard;
+}
+
+static void copy_selection(void)
+{
+    clipboard_len = term_select_text(clipboard, sizeof(clipboard));
+    if (clipboard_len > 0) {
+        int chars = 0;
+        for (size_t i = 0; i < clipboard_len; i++) {
+            chars += ((unsigned char)clipboard[i] & 0xC0) != 0x80;
+        }
+        char msg[48];
+        ksnprintf(msg, sizeof(msg), G_CHECK " copied %d character%s", chars, chars == 1 ? "" : "s");
+        nysh_toast(msg);
+    }
+}
+
+/* A mouse event. Returns a key for whoever is reading keys, or 0 when the
+ * event was the terminal's own business. */
+static uint16_t mouse_event(const input_event_t *ev)
+{
+    const int     x = MOUSE_X(ev->data), y = MOUSE_Y(ev->data), wheel = MOUSE_WHEEL(ev->data);
+    const uint8_t now = ev->pressed, was = mouse_held;
+    mouse_held        = now;
+    term_pointer(x, y);
+
+    if (wheel != 0) {
+        if (term_alt_screen()) {
+            const uint16_t k = wheel < 0 ? KEY_UP : KEY_DOWN;
+            for (int i = 1; i < 3 * (wheel < 0 ? -wheel : wheel); i++) {
+                ahead_push(k);
+            }
+            return k;
+        }
+        term_scroll_view(-3 * wheel); /* up, negative, goes back */
+        return 0;
+    }
+
+    int       row, col;
+    const int inside = term_cell_at(x, y, &row, &col);
+
+    if ((now & MOUSE_LEFT) && !(was & MOUSE_LEFT)) {
+        if (!inside) {
+            return 0;
+        }
+        const uint64_t t = clock_ticks();
+        clicks = t - click_tick < clock_ms_to_ticks(400) && row == click_row && col == click_col ? clicks + 1 : 1;
+        click_tick = t;
+        click_row  = row;
+        click_col  = col;
+        dragging   = 0;
+        if (clicks == 2) {
+            int from, to;
+            term_word_at(row, col, &from, &to);
+            term_select(row, from, row, to);
+            copy_selection();
+        } else if (clicks >= 3) {
+            term_select(row, 0, row, term_cols() - 1);
+            copy_selection();
+        } else {
+            term_select_clear();
+            drag_row = row;
+            drag_col = col;
+            dragging = 1;
+        }
+        return 0;
+    }
+    if ((now & MOUSE_LEFT) && dragging) {
+        if (row != drag_row || col != drag_col || term_selecting()) {
+            term_select(drag_row, drag_col, row, col);
+        }
+        return 0;
+    }
+    if (!(now & MOUSE_LEFT) && (was & MOUSE_LEFT)) {
+        if (dragging && term_selecting()) {
+            copy_selection();
+        }
+        dragging = 0;
+        return 0;
+    }
+    const uint8_t pressed = now & ~was;
+    if ((pressed & (MOUSE_MIDDLE | MOUSE_RIGHT)) && clipboard_len > 0) {
+        return KEY_PASTE;
+    }
+    return 0;
+}
+
+/* One event from the queue: Ctrl+C returns 1 and, as a terminal does on an
+ * interrupt, throws away what was typed ahead; anything else is kept. */
+static int take_event(const input_event_t *ev)
+{
+    if (ev->key == KEY_MOUSE) {
+        const uint16_t k = mouse_event(ev);
+        if (k != 0) {
+            ahead_push(k);
+        }
+        term_flush(); /* the pointer moves even while a command runs */
+        return 0;
+    }
+    if (!ev->pressed) {
+        return 0;
+    }
+    if (ev->key == 0x03) {
+        ahead_count    = 0;
+        interrupt_seen = 1;
+        return 1;
+    }
+    if (ahead_count < AHEAD_MAX) {
+        ahead[(ahead_first + ahead_count++) % AHEAD_MAX] = ev->key;
+    }
+    return 0;
+}
+
+int nysh_interrupted(void)
+{
+    if (interrupt_seen) {
+        return 1;
+    }
+    input_event_t ev;
+    while (input_read(&ev, 0)) {
+        if (take_event(&ev)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int nysh_sleep_ms(uint64_t ms)
+{
+    /* One tick more than the conversion gives: the tick in progress is
+     * already partly gone, and the promise is at least `ms`. */
+    return nysh_sleep_until(clock_ticks() + clock_ms_to_ticks(ms) + 1);
+}
+
+int nysh_sleep_until(uint64_t deadline)
+{
+    term_flush();
+    for (uint64_t now; (now = clock_ticks()) < deadline;) {
+        input_event_t ev;
+        if (input_read(&ev, deadline - now) && take_event(&ev)) {
+            return 1;
+        }
+        if (interrupt_seen) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void nysh_interrupt_clear(void)
+{
+    interrupt_seen = 0;
+}
+
+uint16_t nysh_getkey(int64_t timeout_ms)
+{
+    const uint64_t start    = clock_ticks();
+    const uint64_t deadline = timeout_ms < 0 ? ~0ULL : start + clock_ms_to_ticks((uint64_t)timeout_ms);
+
+    for (;;) {
+        term_flush(); /* nothing written may stay undrawn while we wait */
+        if (ahead_count > 0) {
+            const uint16_t k = ahead[ahead_first];
+            ahead_first      = (ahead_first + 1) % AHEAD_MAX;
+            ahead_count--;
+            term_cursor_wake();
+            return k;
+        }
+        const uint64_t now = clock_ticks();
+        if (now >= next_status_tick) {
+            nysh_status_update();
+            next_status_tick = now + clock_ms_to_ticks(STATUS_MS);
+        }
+        if (now >= next_blink_tick) {
+            term_blink();
+            next_blink_tick = now + clock_ms_to_ticks(BLINK_MS);
+        }
+        if (now >= deadline) {
+            return 0;
+        }
+
+        uint64_t until = next_blink_tick < next_status_tick ? next_blink_tick : next_status_tick;
+        until          = until < deadline ? until : deadline;
+        const uint64_t t = clock_ticks();
+
+        input_event_t ev;
+        if (!input_read(&ev, until > t ? until - t : 1)) {
+            continue;
+        }
+        if (ev.key == KEY_MOUSE) {
+            const uint16_t k = mouse_event(&ev);
+            if (k != 0) {
+                return k;
+            }
+            continue;
+        }
+        if (!ev.pressed) {
+            continue;
+        }
+        /* Typing hides the pointer, which would sit over the text being
+         * typed; moving the mouse brings it back. */
+        term_pointer(-1, -1);
+
+        /* Interrupt-to-shell latency, once per interrupt: several bytes in one
+         * serial interrupt share a timestamp, and only the first measures the
+         * wake-up rather than the shell's own work. */
+        if (ev.tsc != last_irq_tsc) {
+            hist_record(&stat_input_latency, rdtsc() - ev.tsc);
+            last_irq_tsc = ev.tsc;
+        }
+        term_cursor_wake();
+        next_blink_tick = clock_ticks() + clock_ms_to_ticks(BLINK_MS);
+        return ev.key;
+    }
+}
+
+/* -- the status bar ------------------------------------------------------------------- */
+
+#define LOAD_HISTORY 10
+
+static uint64_t load_history[LOAD_HISTORY];
+static uint64_t status_last_ticks, status_last_idle;
+static uint64_t status_worst_ns;
+
+static void status_right(pl_t *r, char *right, size_t cap, int level, int ntasks, uint64_t load);
+
+void nysh_status_update(void)
+{
+    const uint64_t now  = clock_ticks();
+    const uint64_t idle = sched_idle_ticks();
+    const uint64_t dt   = now - status_last_ticks;
+    const uint64_t di   = idle - status_last_idle;
+
+    if (dt >= CLOCK_HZ / 2) {
+        uint64_t load = dt ? 1000 - (di * 1000 / dt > 1000 ? 1000 : di * 1000 / dt) : 0;
+        for (int i = 0; i + 1 < LOAD_HISTORY; i++) {
+            load_history[i] = load_history[i + 1];
+        }
+        load_history[LOAD_HISTORY - 1] = load;
+        status_last_ticks = now;
+        status_last_idle  = idle;
+    }
+    const uint64_t load = load_history[LOAD_HISTORY - 1];
+
+    /* Static, like the buffers below: the bar is redrawn from inside
+     * nysh_getkey(), on top of whatever command is waiting for a key, and
+     * never from inside itself. */
+    static task_info_t tasks[SCHED_MAX_TASKS];
+    const int          ntasks = sched_snapshot(tasks, SCHED_MAX_TASKS);
+    const uint64_t     secs   = now / CLOCK_HZ;
+
+    /* The bar is built at the richest level that fits, dropping detail as
+     * the screen narrows - with the 16x32 font there are only 78 columns:
+     *   0  everything
+     *   1  no CPU history, just the percentage
+     *   2  no task count either
+     *   3  no title on the left */
+    const int cols = term_cols();
+    static char left[512], right[640];
+    for (int level = 0; level <= 3; level++) {
+        pl_t l, r;
+        pl_init(&l, left, sizeof(left), PL_ARROW);
+        pl_seg(&l, ANSI_BLUE, PL_AUTO, C_BOLD " " G_DIAMOND " nysh " C_NOBOLD);
+        pl_seg(&l, PL_SURFACE2, PL_FG, " " G_UP " %lu:%02lu:%02lu ", secs / 3600, (secs / 60) % 60, secs % 60);
+        if (now < toast_until) {
+            pl_seg(&l, ANSI_GREEN, PL_AUTO, " %s ", toast_text); /* a passing note wins */
+        } else if (level < 3) {
+            pl_seg(&l, PL_SURFACE, PL_FG, " %s ", term_title());
+        }
+        pl_end(&l);
+
+        status_right(&r, right, sizeof(right), level, ntasks, load);
+        if (ui_width(left) + ui_width(right) + 1 <= cols || level == 3) {
+            break;
+        }
+    }
+    term_status(left, right);
+}
+
+/* The right-hand half of the status bar, at a level of detail (see above). */
+static void status_right(pl_t *r, char *right, size_t cap, int level, int ntasks, uint64_t load)
+{
+    rtc_time_t wall;
+    clock_walltime(&wall);
+
+    /* The CPU history, each bar in the colour of its own load. */
+    static char spark[320];
+    size_t sl = 0;
+    spark[0]  = '\0';
+    for (int i = 0; i < LOAD_HISTORY; i++) {
+        const uint64_t v     = load_history[i];
+        const char    *color = v >= 800 ? "\x1b[91m" : v >= 400 ? "\x1b[93m" : "\x1b[92m";
+        for (const char *c = color; *c != '\0'; c++) {
+            spark[sl++] = *c;
+        }
+        spark[sl] = '\0';
+        ui_put_cp(spark, sizeof(spark), &sl, 0x2581 + (v * 8 / 1000 > 7 ? 7 : (unsigned)(v * 8 / 1000)));
+    }
+
+    /* The tick: the worst error since the bar was last drawn, its segment
+     * green, yellow or red by how far the tick strayed. Taken once per real
+     * update, not once per level tried. */
+    if (level == 0) {
+        status_worst_ns = clock_cycles_to_ns(clock_take_window_max());
+    }
+    const uint64_t worst = status_worst_ns;
+    char           jitter[24];
+    ui_duration(jitter, sizeof(jitter), worst);
+    const int tick_bg = worst < 50000 ? ANSI_GREEN : worst < 500000 ? ANSI_YELLOW : ANSI_RED;
+
+    pl_init(r, right, cap, PL_ARROW);
+    if (level < 2) {
+        pl_rseg(r, PL_SURFACE, PL_FG, " " G_TRIGRAM " %d ", ntasks);
+    }
+    if (level < 1) {
+        pl_rseg(r, PL_SURFACE2, PL_FG, " cpu %s\x1b[39m %3lu%% ", spark, load / 10);
+    } else {
+        pl_rseg(r, PL_SURFACE2, PL_FG, " cpu %lu%% ", load / 10);
+    }
+    pl_rseg(r, tick_bg, PL_AUTO, " " G_PLUSMINUS "%s ", jitter);
+    pl_rseg(r, ANSI_CYAN, PL_AUTO, C_BOLD " %02u:%02u:%02u " C_NOBOLD, wall.hour, wall.minute,
+            wall.second);
+}
+
+/* -- running a line --------------------------------------------------------------- */
+
+/* -- $( ... ) and $(( ... )) --------------------------------------------------- */
+
+int nysh_subst_len(const char *p, int n)
+{
+    if (n < 2 || p[0] != '$' || p[1] != '(') {
+        return 0;
+    }
+    int  depth = 0;
+    char quote = 0;
+    for (int i = 1; i < n && p[i] != '\0'; i++) {
+        const char c = p[i];
+        if (quote) {
+            quote = c == quote ? 0 : quote;
+        } else if (c == '\'' || c == '"') {
+            quote = c;
+        } else if (c == '(') {
+            depth++;
+        } else if (c == ')' && --depth == 0) {
+            return i + 1;
+        }
+    }
+    return 0;
+}
+
+/* Substitutions nest - $(echo $(uptime)) - but not deeply: each level is a
+ * whole command line on the stack. */
+#define SUBST_DEPTH 2
+#define SUBST_SIZE  4096
+
+static char subst_buf[SUBST_DEPTH][SUBST_SIZE];
+static int  subst_depth;
+static int  expand_failed; /* set by tokenize(): the command must not run */
+
+static int tokenize(const char *cmd, char **argv, char *scratch, size_t cap);
+
+/* $(( inner )) into text: its length, or -1 after saying what was wrong. As
+ * in sh, the expression is expanded first - $N and $( ) in it become what
+ * they stand for - and then evaluated. Not inlined, so these buffers are on
+ * the stack only while there is arithmetic to do (see run_alias()). */
+__attribute__((noinline)) static int arith_expand(const char *inner, char *text, size_t cap)
+{
+    static int arith_depth;
+    if (arith_depth == 4) {
+        term_puts(C_RED "nysh: $(( )) nested too deep" C_RESET "\n");
+        return -1;
+    }
+    char  expanded[NYSH_LINE_MAX];
+    char *words[NYSH_ARGV_MAX + 1];
+    arith_depth++;
+    const int nw = tokenize(inner, words, expanded, sizeof(expanded));
+    arith_depth--;
+    if (expand_failed) {
+        return -1;
+    }
+    char   expr[NYSH_LINE_MAX];
+    size_t el = 0;
+    expr[0]   = '\0';
+    for (int i = 0; i < nw && el + 1 < sizeof(expr); i++) {
+        el += (size_t)ksnprintf(expr + el, sizeof(expr) - el, "%s%s", i > 0 ? " " : "", words[i]);
+    }
+    int64_t     v;
+    const char *err = nysh_arith(expr, &v);
+    if (err != NULL) {
+        term_printf(C_RED "nysh: $((%s)): %s" C_RESET "\n", inner, err);
+        return -1;
+    }
+    return ksnprintf(text, cap, "%ld", v);
+}
+
+/* Appends what the substitution at p (len bytes) expands to. */
+static void substitute(const char *p, int len, char *scratch, size_t *o, size_t cap)
+{
+    const int arith = len >= 5 && p[2] == '(' && p[len - 2] == ')';
+    char      inner[NYSH_LINE_MAX];
+    const int skip = arith ? 3 : 2;
+    int       n    = len - skip - (arith ? 2 : 1);
+    n              = n < 0 ? 0 : n < (int)sizeof(inner) - 1 ? n : (int)sizeof(inner) - 1;
+    memcpy(inner, p + skip, (size_t)n);
+    inner[n] = '\0';
+
+    static char text[SUBST_SIZE];
+    int         tl = 0;
+    if (arith) {
+        tl = arith_expand(inner, text, sizeof(text));
+        if (tl < 0) {
+            expand_failed = 1;
+            return;
+        }
+    } else {
+        if (subst_depth == SUBST_DEPTH) {
+            term_puts(C_RED "nysh: $( ) nested too deep" C_RESET "\n");
+            expand_failed = 1;
+            return;
+        }
+        char *buf = subst_buf[subst_depth++];
+        term_capture_begin(buf, SUBST_SIZE);
+        const int    st  = nysh_exec(inner);
+        const size_t got = term_capture_end(NULL);
+        subst_depth--;
+        nysh.last_status = st;
+
+        /* What the command printed, as text: colours off, lines joined by
+         * spaces, the trailing newline gone - as sh does. Into text[] only
+         * now, after the inner command, which may itself have used it. */
+        size_t      pos = 0;
+        const char *line;
+        int         ln;
+        while ((ln = text_next_line(buf, got, &pos, &line)) >= 0 && tl < (int)sizeof(text) - 2) {
+            if (tl > 0) {
+                text[tl++] = ' ';
+            }
+            tl += text_strip(line, ln, text + tl, (int)sizeof(text) - tl, NULL);
+        }
+        while (tl > 0 && (text[tl - 1] == ' ' || text[tl - 1] == '\t')) {
+            tl--;
+        }
+    }
+    for (int i = 0; i < tl && *o + 1 < cap; i++) {
+        scratch[(*o)++] = text[i];
+    }
+}
+
+/* Splits `cmd` into words in place: whitespace separates, quotes group and are
+ * removed, $NAME is replaced by its value, $( ) by a command's output and
+ * $(( )) by a number. Expanded text goes into `scratch`, which must outlive
+ * argv. */
+static int tokenize(const char *cmd, char **argv, char *scratch, size_t cap)
+{
+    int    argc = 0;
+    size_t o    = 0;
+    const char *p = cmd;
+
+    while (*p != '\0' && argc < NYSH_ARGV_MAX) {
+        while (*p == ' ' || *p == '\t') {
+            p++;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        argv[argc++] = scratch + o;
+
+        char quote = 0;
+        while (*p != '\0' && (quote || (*p != ' ' && *p != '\t'))) {
+            if (quote == 0 && (*p == '\'' || *p == '"')) {
+                quote = *p++;
+                continue;
+            }
+            if (*p == quote) {
+                quote = 0;
+                p++;
+                continue;
+            }
+            if (*p == '$' && p[1] == '(' && quote != '\'') {
+                const int sl = nysh_subst_len(p, NYSH_LINE_MAX);
+                if (sl > 0) {
+                    substitute(p, sl, scratch, &o, cap);
+                    p += sl;
+                    continue;
+                }
+            }
+            if (*p == '$' && quote != '\'' && (p[1] == '?' || (p[1] >= 'A' && p[1] <= 'Z') ||
+                                                (p[1] >= 'a' && p[1] <= 'z') || p[1] == '_')) {
+                char name[NAME_MAX];
+                int  n = 0;
+                p++;
+                if (*p == '?') {
+                    name[n++] = *p++;
+                } else {
+                    while (n < NAME_MAX - 1 && ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
+                                                (*p >= '0' && *p <= '9') || *p == '_')) {
+                        name[n++] = *p++;
+                    }
+                }
+                name[n] = '\0';
+                char value[VALUE_MAX];
+                if (var_get(name, value, sizeof(value))) {
+                    for (const char *v = value; *v != '\0' && o + 1 < cap; v++) {
+                        scratch[o++] = *v;
+                    }
+                }
+                continue;
+            }
+            if (o + 1 < cap) {
+                scratch[o++] = *p;
+            }
+            p++;
+        }
+        if (o + 1 < cap) {
+            scratch[o++] = '\0';
+        }
+    }
+    return argc;
+}
+
+static void suggest_correction(const char *word)
+{
+    const char *best  = NULL;
+    int         bestd = 3;
+    for (int i = 0; i < nysh_command_count(); i++) {
+        const int d = ui_distance(word, nysh_command_at(i)->name);
+        if (d < bestd) {
+            bestd = d;
+            best  = nysh_command_at(i)->name;
+        }
+    }
+    if (best != NULL) {
+        term_printf(C_GREY "  did you mean " C_RESET C_BOLD C_GREEN "%s" C_RESET C_GREY "?" C_RESET "\n",
+                    best);
+    }
+}
+
+static int run_simple(const char *cmd, int depth);
+
+/* The alias's text with the arguments after it, run again. A function of
+ * its own, and not inlined, so its line buffer is on the stack only when an
+ * alias is being expanded: a compiler reserves room for every local of a
+ * function on entry, and run_simple() is entered once per level of every
+ * nested command - time, repeat, $( ), watch. */
+__attribute__((noinline)) static int run_alias(const char *expansion, int argc, char **argv, int depth)
+{
+    char   line[NYSH_LINE_MAX];
+    size_t n = (size_t)ksnprintf(line, sizeof(line), "%s", expansion);
+    for (int i = 1; i < argc && n + 1 < sizeof(line); i++) {
+        n += (size_t)ksnprintf(line + n, sizeof(line) - n, " '%s'", argv[i]);
+    }
+    return run_simple(line, depth + 1);
+}
+
+static int run_simple(const char *cmd, int depth)
+{
+    char  scratch[NYSH_LINE_MAX * 2];
+    char *argv[NYSH_ARGV_MAX + 1];
+    expand_failed = 0;
+    int   argc    = tokenize(cmd, argv, scratch, sizeof(scratch));
+
+    if (expand_failed) {
+        return 1;
+    }
+    if (interrupt_seen) {
+        return NYSH_INTERRUPTED; /* Ctrl+C during a $( ) */
+    }
+    if (argc == 0) {
+        return nysh.last_status;
+    }
+
+    /* Aliases expand the first word, once per level, at most four levels
+     * deep - enough for an alias of an alias, and a stop for a loop. */
+    const char *expansion = alias_lookup(argv[0]);
+    if (expansion != NULL && depth < 4) {
+        return run_alias(expansion, argc, argv, depth);
+    }
+
+    const command_t *c = nysh_command_find(argv[0]);
+    if (c == NULL) {
+        term_printf(C_RED "nysh: command not found: " C_BOLD "%s" C_RESET "\n", argv[0]);
+        if (plugin_enabled(PLUGIN_CORRECT)) {
+            suggest_correction(argv[0]);
+        }
+        return 127;
+    }
+    if ((c->flags & CMD_FULLSCREEN) && term_capturing()) {
+        /* In a $( ), or under watch: it would take over a screen no one
+         * can see, and wait there for keys. */
+        term_printf(C_RED "nysh: " C_BOLD "%s" C_NOBOLD " is full-screen; it cannot run where its output"
+                    " is captured" C_RESET "\n", argv[0]);
+        return 1;
+    }
+    argv[argc] = NULL;
+    return c->fn(argc, argv);
+}
+
+/* -- pipes ------------------------------------------------------------------------ */
+
+#define PIPE_SIZE   (64 * 1024)
+#define PIPE_STAGES 8
+
+nysh_input_t nysh_stdin;
+
+/* Two buffers, used in turn: a stage reads one while writing the other. */
+static char pipe_buf[2][PIPE_SIZE];
+static int  pipe_running;
+
+/* The first word of a stage, for checking it before anything runs. */
+static void first_word(const char *s, char *out, size_t cap)
+{
+    while (*s == ' ' || *s == '\t') {
+        s++;
+    }
+    size_t n = 0;
+    while (*s != '\0' && *s != ' ' && *s != '\t' && n + 1 < cap) {
+        out[n++] = *s++;
+    }
+    out[n] = '\0';
+}
+
+/* a | b | c. Every stage but the last has its output captured, and the next
+ * reads it as nysh_stdin; the status is the last stage's, as in sh. There is
+ * no stderr, so the stages are checked first: an unknown command, or one
+ * that takes over the screen, is reported rather than piped into silence. */
+static int run_pipeline(char *cmd)
+{
+    /* Split in place: cmd is run_sequence()'s own copy of this part of the
+     * line, and a second copy here would be another 512 bytes on a stack
+     * that every nested command adds to. */
+    char *stages[PIPE_STAGES];
+    int   n = 0;
+
+    stages[n++] = cmd;
+    char quote  = 0;
+    for (char *p = cmd; *p != '\0'; p++) {
+        int sl;
+        if (quote) {
+            quote = *p == quote ? 0 : quote;
+        } else if (*p == '\'' || *p == '"') {
+            quote = *p;
+        } else if ((sl = nysh_subst_len(p, NYSH_LINE_MAX)) > 0) {
+            p += sl - 1;
+        } else if (*p == '|') {
+            if (n == PIPE_STAGES) {
+                term_printf(C_RED "nysh: at most %d commands in a pipe" C_RESET "\n", PIPE_STAGES);
+                return 1;
+            }
+            *p          = '\0';
+            stages[n++] = p + 1;
+        }
+    }
+    if (n == 1) {
+        return run_simple(cmd, 0);
+    }
+    if (pipe_running) {
+        /* From a stage of a pipe, as in  ps | time 'help | wc': the buffers
+         * are in use. */
+        term_puts(C_RED "nysh: a pipe cannot run inside another pipe" C_RESET "\n");
+        return 1;
+    }
+
+    for (int i = 0; i < n; i++) {
+        char word[64];
+        first_word(stages[i], word, sizeof(word));
+        if (word[0] == '\0') {
+            term_puts(C_RED "nysh: a pipe needs a command on each side" C_RESET "\n");
+            return 2;
+        }
+        if (alias_lookup(word) != NULL) {
+            continue;
+        }
+        const command_t *c = nysh_command_find(word);
+        if (c == NULL) {
+            return run_simple(stages[i], 0); /* reports it, with did-you-mean */
+        }
+        if ((c->flags & CMD_FULLSCREEN) && i + 1 < n) {
+            term_printf(C_RED "nysh: " C_BOLD "%s" C_NOBOLD " is full-screen; its output cannot be piped"
+                        C_RESET "\n", word);
+            return 1;
+        }
+    }
+
+    int          status = 0;
+    nysh_input_t in     = { 0 };
+    pipe_running        = 1;
+    for (int i = 0; i < n && !interrupt_seen; i++) {
+        nysh_stdin = in;
+        if (i + 1 < n) {
+            char *out = pipe_buf[i % 2];
+            int   truncated;
+            term_capture_begin(out, PIPE_SIZE);
+            status = run_simple(stages[i], 0);
+            const size_t len = term_capture_end(&truncated);
+            in = (nysh_input_t){ .data = out, .len = len, .truncated = truncated | in.truncated };
+        } else {
+            status = run_simple(stages[i], 0);
+        }
+    }
+    nysh_stdin   = (nysh_input_t){ 0 };
+    pipe_running = 0;
+    if (in.truncated) {
+        term_printf(C_YELLOW "nysh: the pipe held only the first %d KiB" C_RESET "\n", PIPE_SIZE / 1024);
+    }
+    return status;
+}
+
+/* Runs a line of commands joined by ; && ||, outside quotes. */
+static int run_sequence(const char *line)
+{
+    char cmd[NYSH_LINE_MAX];
+    int  status = nysh.last_status;
+    int  skip   = 0; /* set when && or || decided the next command must not run */
+    const char *p = line;
+
+    while (*p != '\0') {
+        size_t n     = 0;
+        char   quote = 0;
+        int    op    = 0; /* 0 end, ';', '&', '|' */
+        while (*p != '\0') {
+            int sl;
+            if (quote) {
+                if (*p == quote) {
+                    quote = 0;
+                }
+            } else if (*p == '\'' || *p == '"') {
+                quote = *p;
+            } else if ((sl = nysh_subst_len(p, NYSH_LINE_MAX)) > 0) {
+                for (int k = 0; k < sl; k++) {
+                    if (n + 1 < sizeof(cmd)) {
+                        cmd[n++] = *p;
+                    }
+                    p++;
+                }
+                continue;
+            } else if (*p == ';') {
+                op = ';';
+                p++;
+                break;
+            } else if ((p[0] == '&' && p[1] == '&') || (p[0] == '|' && p[1] == '|')) {
+                op = p[0];
+                p += 2;
+                break;
+            } else if (*p == '#' && (n == 0 || cmd[n - 1] == ' ')) {
+                while (*p != '\0') {
+                    p++; /* a comment runs to the end of the line */
+                }
+                break;
+            }
+            if (n + 1 < sizeof(cmd)) {
+                cmd[n++] = *p;
+            }
+            p++;
+        }
+        cmd[n] = '\0';
+
+        if (!skip) {
+            status           = run_pipeline(cmd);
+            nysh.last_status = status;
+        }
+        skip = (op == '&' && status != 0) || (op == '|' && status == 0);
+        if (op == 0 || interrupt_seen) {
+            break; /* Ctrl+C ends the whole line, as in sh */
+        }
+    }
+    return status;
+}
+
+/* !! is the last command, !n command number n, !word the latest starting
+ * with word. Returns 0 if a reference could not be resolved. */
+static int expand_history(const char *in, char *out, size_t cap, int *changed)
+{
+    size_t o = 0;
+    *changed = 0;
+    for (const char *p = in; *p != '\0';) {
+        if (p[0] == '!' && p[1] != '\0' && p[1] != ' ' && p[1] != '=') {
+            const char *ref = NULL;
+            const char *q   = p + 1;
+            if (*q == '!') {
+                ref = history_get(1);
+                q++;
+            } else if (*q >= '0' && *q <= '9') {
+                uint64_t n = 0;
+                while (*q >= '0' && *q <= '9') {
+                    n = n * 10 + (uint64_t)(*q++ - '0');
+                }
+                ref = history_by_number(n);
+            } else {
+                const char *start = q;
+                while (*q != '\0' && *q != ' ') {
+                    q++;
+                }
+                for (int b = 1; b <= history_count() && ref == NULL; b++) {
+                    if (strncmp(history_get(b), start, (size_t)(q - start)) == 0) {
+                        ref = history_get(b);
+                    }
+                }
+            }
+            if (ref == NULL) {
+                return 0;
+            }
+            for (const char *r = ref; *r != '\0' && o + 1 < cap; r++) {
+                out[o++] = *r;
+            }
+            *changed = 1;
+            p = q;
+            continue;
+        }
+        if (o + 1 < cap) {
+            out[o++] = *p;
+        }
+        p++;
+    }
+    out[o] = '\0';
+    return 1;
+}
+
+#define NOTIFY_NS (5 * 1000000000ULL)
+
+static int last_was_fullscreen(const char *line)
+{
+    char word[64];
+    first_word(line, word, sizeof(word));
+    const command_t *c = nysh_command_find(word);
+    return c != NULL && (c->flags & CMD_FULLSCREEN);
+}
+
+/* How deep commands may run commands: time repeat 3 'echo $(help | wc)' is
+ * three. Each level is a whole line's worth of buffers on the shell's 16 KiB
+ * stack - about 2.3 KiB - and that case peaks at 11.9 KiB; without a limit,
+ * time time time ... would run off the end. */
+#define EXEC_DEPTH 3
+
+static int exec_line(const char *line);
+
+int nysh_exec(const char *line)
+{
+    static int depth;
+    if (depth == EXEC_DEPTH) {
+        term_printf(C_RED "nysh: commands nested more than %d deep" C_RESET "\n", EXEC_DEPTH);
+        return 1;
+    }
+    depth++;
+    const int st = exec_line(line);
+    depth--;
+    return st;
+}
+
+static int exec_line(const char *line)
+{
+    /* A pipe inside a pipe - watch 'ps | grep shell' - would capture into
+     * the buffer the outer one is reading from: the inner line runs with
+     * the outer stdin set aside. */
+    const nysh_input_t saved = nysh_stdin;
+    const int          st    = run_sequence(line);
+    nysh_stdin               = saved;
+    return st;
+}
+
+int nysh_run_line(const char *line)
+{
+    char expanded[NYSH_LINE_MAX];
+    int  changed;
+
+    if (!expand_history(line, expanded, sizeof(expanded), &changed)) {
+        term_puts(C_RED "nysh: event not found" C_RESET "\n");
+        nysh.last_status = 1;
+        return 1;
+    }
+    if (changed) {
+        term_printf(C_GREY "%s" C_RESET "\n", expanded);
+    }
+
+    /* OSC 133 marks the output and its exit status for anything watching the
+     * serial line - tools/check.py uses them to find each command's output.
+     * The terminal itself ignores them. */
+    term_puts("\x1b]133;C\x07");
+
+    nysh_interrupt_clear();
+    const uint64_t t0     = rdtsc();
+    const int      status = run_sequence(expanded);
+    nysh.last_duration_ns = clock_cycles_to_ns(rdtsc() - t0);
+    nysh.commands_run++;
+
+    /* A command that took a while says so when it ends, in the status bar -
+     * oh-my-zsh's bgnotify - for whoever looked away. Full-screen programs
+     * ran for as long as they were looked at, so they do not count. */
+    if (nysh.last_duration_ns >= NOTIFY_NS && !last_was_fullscreen(expanded)) {
+        char took[24], msg[80], word[24];
+        ui_duration(took, sizeof(took), nysh.last_duration_ns);
+        first_word(expanded, word, sizeof(word));
+        ksnprintf(msg, sizeof(msg), "%s %s finished in %s", status == 0 ? G_CHECK : G_CROSS, word, took);
+        nysh_toast(msg);
+    }
+
+    term_printf("\x1b]133;D;%d\x07", status);
+    term_flush();
+    return status;
+}
+
+/* -- start-up --------------------------------------------------------------------- */
+
+static void default_aliases(void)
+{
+    /* The oh-my-zsh habit of short names for common things. */
+    alias_set("c", "clear");
+    alias_set("h", "history");
+    alias_set("ll", "ps");
+    alias_set("la", "ps");
+    alias_set("neofetch", "fetch");
+    alias_set("htop", "top");
+    alias_set("cls", "clear");
+    alias_set("please", "echo you are already root");
+}
+
+/* The logo, as pixels: "NYRF" in a 5x5 face. ui_pixels() draws it two pixel
+ * rows per text row with half blocks, coloured down a gradient. */
+const char *const nysh_logo[] = {
+    "#...#.#...#.####..#####",
+    "##..#.#...#.#...#.#....",
+    "##..#..#.#..#...#.#....",
+    "#.#.#...#...####..####.",
+    "#..##...#...#.#...#....",
+    "#..##...#...#..#..#....",
+    "#...#...#...#...#.#....",
+};
+const int nysh_logo_rows = 7;
+
+static void banner(void)
+{
+    const theme_t *t = term_theme();
+    char           lines[3][160];
+
+    const clock_info_t *ci = clock_info();
+    ksnprintf(lines[0], sizeof(lines[0]), C_BOLD "nyrf OS" C_RESET C_GREY "  POC 2 " G_MIDDOT " x86_64 " G_MIDDOT
+              " nysh " NYSH_VERSION C_RESET);
+    ksnprintf(lines[1], sizeof(lines[1]), C_GREY "%s %lu MHz " G_RIGHTARROW " TSC %lu MHz " G_MIDDOT
+              " %d Hz tick " G_MIDDOT " %d priorities" C_RESET,
+              ci->source, ci->source_hz / 1000000, ci->tsc_hz / 1000000, CLOCK_HZ, SCHED_PRIORITIES);
+    ksnprintf(lines[2], sizeof(lines[2]), C_GREY "oh-my-nysh: theme " C_RESET C_CYAN "%s" C_RESET C_GREY
+              ", prompt " C_RESET C_CYAN "%s" C_RESET, t->name, prompt_themes[nysh.prompt_theme].name);
+    const char *side[3] = { lines[0], lines[1], lines[2] };
+
+    term_puts("\n");
+    ui_pixels(nysh_logo, nysh_logo_rows, 1, t->ansi[ANSI_CYAN], t->ansi[ANSI_MAGENTA], 2, side, 3);
+    term_puts("\n  " C_GREY "Try " C_RESET C_BOLD "help" C_RESET C_GREY ", " C_RESET C_BOLD "fetch"
+              C_RESET C_GREY ", " C_RESET C_BOLD "top" C_RESET C_GREY ", " C_RESET C_BOLD "theme"
+              C_RESET C_GREY " or " C_RESET C_BOLD "bench" C_RESET C_GREY
+              ". Tab completes; " G_UP " searches history." C_RESET "\n\n");
+}
+
+void shell_main(void *arg)
+{
+    (void)arg;
+
+    default_aliases();
+    nysh.prompt_theme = 0;
+    status_last_ticks = clock_ticks();
+    status_last_idle  = sched_idle_ticks();
+
+    term_puts("\x1b]0;shell\x07");
+    banner();
+    nysh_status_update();
+    next_status_tick = clock_ticks() + clock_ms_to_ticks(STATUS_MS);
+    next_blink_tick  = clock_ticks() + clock_ms_to_ticks(BLINK_MS);
+
+    serial_printf("[shell] ready %u ms after power-on (by the TSC)\n",
+                  clock_cycles_to_ns(rdtsc()) / 1000000);
+
+    char line[NYSH_LINE_MAX];
+    for (;;) {
+        const int n = editor_read(line, sizeof(line));
+        if (n < 0) {
+            nysh.last_status = 130; /* Ctrl+C, as a shell reports it */
+            continue;
+        }
+        if (n == 0) {
+            continue;
+        }
+        const int status = nysh_run_line(line);
+        history_add(line, status);
+    }
+}

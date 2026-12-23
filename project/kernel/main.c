@@ -1,38 +1,49 @@
-/* nyrf OS kernel - the whole POC kernel.
+/* nyrf OS kernel - POC 2: clock, scheduler, terminal.
  *
- * It receives boot_info_t, draws one static test pattern straight into the
- * framebuffer and halts. No descriptor tables, no paging, no allocator, no
- * scheduler: those all live above a kernel that has already booted, which is
- * precisely what this POC is trying to prove is possible.
+ * POC 1 proved the handoff: our bootloader, our kernel, pixels on the screen.
+ * The project tree then added descriptor tables and a physical memory
+ * manager. POC 2 builds the layer the whole project is judged on, on top of
+ * those:
  *
- * The pattern is graded on purpose (section 3.4):
- *   - three vertical bars, one per colour channel, each a dark-to-bright ramp.
- *     A swapped RGB/BGR order shows up immediately as red and blue trading
- *     places.
- *   - a one pixel white frame around the screen. If stride were confused with
- *     width, the frame would run diagonally instead of square.
- * A single filled rectangle would have caught neither mistake.
+ *   clock      the HPET as a ruler, the TSC and the LAPIC timer calibrated
+ *              against it, and a 1 kHz tick whose every interval is measured
+ *   scheduler  preemptive, 32 priority levels, next task chosen in constant
+ *              time, switches made by swapping one interrupt frame for another
+ *   terminal   a text console in the framebuffer, keyboard and serial input,
+ *              and a shell that exposes the other two and measures them
  *
- * Serial logging is linked in as well. After ExitBootServices it is the only
- * output channel left, and without it a black screen cannot be told apart from
- * a kernel that was never reached.
+ * The order below is dictated by dependencies, and each step says what it
+ * needs. The short version: tables, then memory, then ACPI (to find the
+ * hardware), then the interrupt controllers, then the clock (which needs the
+ * APIC), then the screen, then the scheduler and its first tasks - and
+ * interrupts are enabled exactly once, at the very end.
  *
- * What is worth noticing is how little this file is allowed to assume. There
- * is no firmware to call, no memory it did not receive an address for, no libc
- * and no allocator. Every number it works from arrived in the struct.
+ * Interrupts stay disabled from _start until sched_start(). Everything before
+ * it runs as straight-line polled code, which is what makes calibration
+ * honest - nothing can interrupt a measurement window - and means no handler
+ * can fire before the thing it touches exists.
  */
 
 #include <bootinfo.h>
 #include <kernel/serial.h>
 
 #include <stddef.h>
-#include <kernel/gdt.h>     /* next to the serial.h include */
+#include <kernel/acpi.h>
+#include <kernel/apic.h>
+#include <kernel/clock.h>
+#include <kernel/cpu.h>
+#include <kernel/gdt.h>
 #include <kernel/idt.h>
+#include <kernel/input.h>
+#include <kernel/pic.h>
 #include <kernel/pmm.h>
+#include <kernel/sched.h>
+#include <kernel/shell.h>
+#include <kernel/terminal.h>
 
 /* Deliberate fault, to prove the exception path actually runs.
  *
- *   0   off - normal boot, draws the test pattern and halts
+ *   0   off - normal boot
  *   1   divide by zero              -> #DE, vector 0,  no error code
  *   2   write to an unmapped address -> #PF, vector 14, error code and CR2
  *
@@ -54,64 +65,38 @@
 #define NYRF_TEST_FAULT 0
 #endif
 
-/* Packs one pixel for whatever byte order the firmware reported.
- *
- * The framebuffer is written 32 bits at a time, so the question is which byte
- * of that word each channel lands in. Both layouts put green in the middle and
- * leave the top byte unused; they differ only in whether red or blue occupies
- * the low byte.
- *
- * Reading the RGBX branch: the name is the *byte* order in memory, and x86 is
- * little-endian, so byte 0 is the low 8 bits of the word. Red therefore goes
- * unshifted and blue at bit 16 - which looks backwards against the name until
- * you remember the endianness. BGRX is the same statement with r and b
- * exchanged.
- *
- * Branchless and inline because it runs once per pixel: at 1024x768 that is
- * three quarters of a million calls, and this is the innermost thing in the
- * only loop the POC has. */
-static inline uint32_t pack(uint32_t format, uint8_t r, uint8_t g, uint8_t b)
+__attribute__((noreturn)) static void boot_fatal(const char *why)
 {
-    return (format == NYRF_PIXEL_RGBX)
-               ? ((uint32_t)b << 16) | ((uint32_t)g << 8) | r
-               : ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
+    serial_panic(); /* the queued output, then this, straight to the wire */
+    serial_printf("[kern]  FATAL: %s\n", why);
+    cpu_halt_forever();
 }
 
-/* Called from _start with bi already in RDI. Never returns. */
+/* Called from _start with bi already in RDI. Never returns: the code at the
+ * bottom of this function becomes the idle task. */
 void kernel_main(boot_info_t *bi)
 {
+    /* The TSC counts from power-on, so this is how long the firmware and the
+     * bootloader took - in cycles, since the TSC's rate is not known until
+     * clock_init() has measured it. */
+    const uint64_t entry_tsc = rdtsc();
+
     /* Re-initialised rather than inherited: the kernel cannot assume the
      * bootloader left the UART in any particular state, and serial_init is
      * cheap and idempotent. */
     serial_init();
-    serial_puts("\n[kern]  nyrf OS kernel reached\n");
+    serial_puts("\n[kern]  nyrf OS kernel reached (POC 2)\n");
 
-    /* Roadmap step 1: replace the firmware's GDT with our own, so that the
-     * segment registers point at descriptors this kernel owns rather than at
-     * ones sitting in memory the kernel is free to reclaim. Precondition for
-     * an IDT, and through that for every interrupt.
-     *
-     * Placed before the BootInfo check on purpose: it depends on nothing in
-     * bi, and it is worth doing even on the path where the kernel is about to
-     * refuse to draw - a fault in that state should land somewhere defined. */
-    gdt_init();             /* first thing after the kernel announces itself */
-
-    /* Roadmap step 2: our own interrupt table, so that a fault becomes a
-     * register dump on the serial line instead of a triple fault and a silent
-     * reset. Immediately after the GDT because it depends on it twice - gates
-     * name a code selector from it, and the TSS descriptor lives in it.
-     *
-     * Interrupts stay masked. This installs handlers for the 32 CPU
-     * exceptions; hardware IRQs need the APIC and come later. */
+    /* Our own GDT and IDT first, so that any fault from here on is a register
+     * dump rather than a silent reset. They depend on nothing in bi. */
+    gdt_init();
     idt_init();
 
 #if NYRF_TEST_FAULT == 1
     /* The div has to be written in asm. In C, dividing by zero is undefined
      * behaviour, so the compiler may assume the divisor is never zero - and
      * clang does: even through volatile, it turns 1 / x into a compare and a
-     * cmov (1 / x is 1 for x == 1, -1 for x == -1, else 0) and emits no
-     * divide instruction at all. The kernel then carries on and the handler
-     * never runs. */
+     * cmov and emits no divide instruction at all. */
     serial_puts("[kern]  provoking a divide by zero\n");
     __asm__ __volatile__("xorl %%ecx, %%ecx\n\t"
                          "movl $1, %%eax\n\t"
@@ -119,120 +104,86 @@ void kernel_main(boot_info_t *bi)
                          "divl %%ecx"
                          ::: "eax", "ecx", "edx");
 #elif NYRF_TEST_FAULT == 2
-    /* 2^46: canonical, so the CPU will try to translate it rather than
-     * rejecting the address outright as a #GP, and far beyond anything the
-     * firmware mapped - so the translation fails and we get the #PF we want,
-     * with this address in CR2. */
     serial_puts("[kern]  provoking a write to an unmapped address\n");
     *(volatile uint32_t *)0x0000400000000000ULL = 0xDEADBEEF;
 #endif
 
-    /* The first thing worth proving about the handoff, and the reason magic
-     * exists at all: that the pointer in RDI really is our struct. Everything
-     * after this line treats bi as authoritative, so a wrong pointer caught
-     * here is a clean stop, while one caught later is a wild write into video
-     * memory - or into something that is not video memory. */
+    /* Everything after this line trusts bi, so this is the moment to check
+     * that it is ours. */
     if (bi == NULL || bi->magic != NYRF_BOOTINFO_MAGIC) {
-        serial_puts("[kern]  bad BootInfo magic, refusing to draw\n");
-        for (;;) {
-            __asm__ __volatile__("hlt");
-        }
+        boot_fatal("bad BootInfo magic");
     }
 
-    /* Roadmap step 3: take ownership of RAM. After the magic check rather
-     * than with the descriptor tables above, because unlike them it reads bi
-     * - and it trusts mmap_ptr enough to write a bitmap wherever the map says
-     * there is free memory.
-     *
-     * The self-test runs on every boot: three allocations and three frees,
-     * well under a millisecond, and make check then covers the allocator for
-     * free. */
     pmm_init(bi);
     pmm_self_test();
 
-    serial_printf("[kern]  fb=%x %ux%u stride=%u\n",
-                  bi->fb_base, (uint64_t)bi->width,
-                  (uint64_t)bi->height, (uint64_t)bi->stride);
-
-    /* volatile because these writes have no reader the compiler can see: it
-     * would be entitled to notice that nothing ever loads from fb and delete
-     * the entire loop. volatile says the writes are the point.
+    /* -- finding the hardware ---------------------------------------------
      *
-     * The rest are copied into locals out of the packed struct. Reading a
-     * packed member is not free - the compiler cannot assume alignment - and
-     * these are read in the innermost loop. */
-    volatile uint32_t *fb     = (volatile uint32_t *)(uintptr_t)bi->fb_base;
-    const uint32_t     fmt    = bi->pixel_format;
-    const uint32_t     width  = bi->width;
-    const uint32_t     height = bi->height;
-    const uint32_t     stride = bi->stride;
-    const uint32_t     bar    = width / 3;
-    const uint32_t     white  = pack(fmt, 255, 255, 255);
-
-    for (uint32_t y = 0; y < height; y++) {
-        /* Row start uses stride, never width - that is the trap the frame
-         * around the screen is there to expose.
-         *
-         * The cast to uint64_t before multiplying matters: at large
-         * resolutions y * stride overflows 32 bits well before the bottom of
-         * the screen, and the result would wrap to a row near the top. */
-        volatile uint32_t *row = fb + (uint64_t)y * stride;
-
-        for (uint32_t x = 0; x < width; x++) {
-            /* Which third of the screen this pixel is in, and how far into
-             * that third. Integer division, so the last bar absorbs the
-             * remainder when width is not a multiple of three - channel can
-             * come out as 3 for the final pixels, which the default branch
-             * below folds into blue.
-             *
-             * The bar != 0 guards are for a hypothetical screen under three
-             * pixels wide. Not a real machine, but the division would be by
-             * zero and this is the only place in the kernel that could
-             * fault. */
-            uint32_t channel = (bar != 0) ? (x / bar) : 0;
-            uint32_t offset  = (bar != 0) ? (x % bar) : x;
-
-            /* Dark to bright inside each bar, so banding is visible too.
-             *
-             * 32 to 255 across the width of a bar: offset/bar is the fraction
-             * of the way across, times 223 is the range, plus 32 is the floor.
-             * The floor is deliberate - starting at 0 would make the left edge
-             * of each bar indistinguishable from a black screen, and a black
-             * screen is exactly the failure this pattern has to be
-             * distinguishable from. */
-            uint8_t level = (uint8_t)(32 + (offset * 223) / (bar != 0 ? bar : width));
-
-            switch (channel) {
-            case 0:  row[x] = pack(fmt, level, 0, 0); break;
-            case 1:  row[x] = pack(fmt, 0, level, 0); break;
-            default: row[x] = pack(fmt, 0, 0, level); break;
-            }
-        }
-
-        /* The frame, drawn over the bars rather than around them. Top and
-         * bottom rows are solid white; every other row gets just its two end
-         * pixels.
-         *
-         * Because each row is drawn immediately after being filled, this needs
-         * no second pass over the screen. */
-        if (y == 0 || y == height - 1) {
-            for (uint32_t x = 0; x < width; x++) {
-                row[x] = white;
-            }
-        } else {
-            row[0]         = white;
-            row[width - 1] = white;
-        }
+     * The RSDP the bootloader collected leads to the MADT (where the APICs
+     * are, and how the ISA IRQs are wired to them) and the HPET table. */
+    if (!acpi_init(bi->rsdp)) {
+        boot_fatal("no usable ACPI tables");
+    }
+    acpi_madt_info_t madt;
+    if (!acpi_parse_madt(&madt)) {
+        boot_fatal("no MADT: cannot find the interrupt controllers");
     }
 
-    /* The string make check greps for. Ten runs have to reach this line. */
-    serial_puts("[kern]  test pattern drawn, halting\n");
+    /* -- interrupt controllers --------------------------------------------
+     *
+     * The 8259 out, the local APIC and IO APIC in. In that order, so there is
+     * never a moment with two controllers able to deliver the same IRQ. */
+    pic_disable();
+    lapic_init(madt.lapic_phys);
+    ioapic_init(&madt);
 
-    /* Halt forever. Interrupts are still masked from _start and there is no
-     * IDT, so there is nothing to wake up for - and nothing this kernel could
-     * usefully do next. The loop is around hlt because an NMI would resume
-     * execution past it. */
+    /* -- the clock --------------------------------------------------------
+     *
+     * Calibration polls the HPET with interrupts off for about 50 ms. */
+    clock_init();
+    serial_printf("[kern]  kernel entered %u ms after power-on (by the TSC)\n",
+                  clock_cycles_to_ns(entry_tsc) / 1000000);
+
+    /* -- the screen -------------------------------------------------------
+     *
+     * From here the framebuffer belongs to the terminal. Nothing draws on it
+     * until the shell runs, but clearing it now means the firmware's last
+     * frame is gone before anything else can appear. */
+    term_init(bi);
+
+    /* -- the scheduler and its first tasks --------------------------------
+     *
+     * sched_init() turns this very context into the idle task. Then the
+     * input devices claim their vectors and unmask their pins - safe because
+     * interrupts are still off at the CPU - and the shell is created. */
+    sched_init();
+    ps2kbd_init();
+    ps2mouse_init((int)bi->width, (int)bi->height);
+    serial_input_init();
+
+    /* From here, serial output is queued and written by a task of its own,
+     * so nothing that prints - the shell above all - waits for the wire. */
+    serial_tx_start();
+
+    if (sched_spawn("shell", PRIO_SHELL, shell_main, NULL) < 0) {
+        boot_fatal("could not create the shell");
+    }
+
+    /* Last, so the first tick interval is not inflated by the setup above:
+     * the periodic timer is armed immediately before interrupts open. */
+    clock_start();
+
+    serial_puts("[kern]  POC 2 up, entering the scheduler\n");
+    sched_start();
+
+    /* The idle task. Runs whenever no other task is ready, and does nothing
+     * but wait for the next interrupt.
+     *
+     * sti and hlt as a pair is the one race-free way to sleep: sti takes
+     * effect only after the following instruction, so an interrupt cannot
+     * slip in between enabling and halting and leave the CPU asleep with
+     * work to do. */
     for (;;) {
-        __asm__ __volatile__("hlt");
+        __asm__ __volatile__("sti; hlt");
     }
 }

@@ -6,3 +6,4 @@ build/
 *.log
 *.fd
 ~$*.docx
+__pycache__/

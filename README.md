@@ -20,6 +20,7 @@ organising constraint is what makes this one its own thing.
 | Path                  | Contents                                              |
 | --------------------- | ----------------------------------------------------- |
 | [`poc1/`](poc1/)      | **POC 1** — UEFI boot, ELF kernel handoff, framebuffer |
+| [`project/`](project/) | the OS source tree, and **POC 2** in it — calibrated clock, preemptive scheduler, terminal |
 | [`docs/`](docs/)      | project initiation and research/POC documents          |
 
 ## POC 1
@@ -44,6 +45,30 @@ memory manager and a scheduler are complex but predictable; the UEFI handoff is
 where we depend on firmware behaviour we do not control. If it fails, we want
 to know in week two, not in month six.
 
+## POC 2
+
+The second proof of concept is the OS source tree itself,
+[`project/`](project/), built on its descriptor tables and memory manager.
+It finds the hardware
+through ACPI, calibrates the TSC and the LAPIC timer against the HPET, and
+runs a 1 kHz tick that timestamps every interval. A preemptive scheduler on
+top chooses the next task in constant time and switches by swapping one
+interrupt frame for another. A terminal emulator drawn on the framebuffer, and
+nysh, a shell with oh-my-zsh's comforts built in, drive and measure both. The
+shell is fed by the PS/2 keyboard and mouse and by the serial line.
+
+```sh
+cd project
+make TOOLCHAIN=zig run-fat     # boot to the shell
+make TOOLCHAIN=zig check       # ten scripted runs, every criterion judged
+```
+
+This is the point at which the project's metric, timing consistency, can be
+measured at all. `bench` puts three tasks that never yield on the CPU, runs a
+periodic real-time task alongside them, and reports tick jitter, wake-up
+latency and the kernel's own interrupts-off bound. The README in `project/`
+has the criteria and the measured results.
+
 ## Roadmap
 
 POC 1 stops at a kernel that has booted and drawn one frame. In order after it:
@@ -53,7 +78,10 @@ POC 1 stops at a kernel that has booted and drawn one frame. In order after it:
 3. the Local APIC timer and its calibration
 
 The third brings us to the point where we can start measuring the metric the
-whole project is judged on: timing consistency.
+whole project is judged on: timing consistency. The first two are done in
+`project/`. The third is POC 2, also in `project/`, together with a first
+scheduler and a terminal.
 
-Beyond that: a framebuffer graphics driver, a USB HID input path for keyboard
-and gamepad, and the deterministic scheduler itself.
+Beyond that: our own page tables, a framebuffer graphics driver, a USB HID
+input path for keyboard and gamepad, and the deterministic scheduling policy
+itself, on top of POC 2's mechanism.
