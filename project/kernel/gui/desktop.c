@@ -436,6 +436,7 @@ rect_t desktop_dock_icon(const app_t *app)
 /* -- the dock ------------------------------------------------------------------------------------ */
 
 static int      dock_hover = -1;
+static surface_t *dock_bg; /* the dock's glass, made by dock_rebuild() */
 static int      dock_scale[DOCK_MAX]; /* 1024 = at rest */
 static uint64_t dock_bounce[DOCK_MAX];
 static shadow_t icon_shadow;
@@ -477,7 +478,11 @@ static void dock_paint(canvas_t *c, uint64_t now)
     }
     const rect_t d = dock_rect();
     gfx_shadow(c, d, &icon_shadow, 6, 120);
-    desktop_glass(c, d, DOCK_RADIUS, gfx_rgba(0x14151b, 120));
+    if (dock_bg != NULL && dock_bg->w == d.w && dock_bg->h == d.h) {
+        gfx_blit(c, d.x, d.y, dock_bg, rect_make(0, 0, d.w, d.h), 255);
+    } else {
+        desktop_glass(c, d, DOCK_RADIUS, gfx_rgba(0x14151b, 120));
+    }
     gfx_rrect_stroke(c, d.x, d.y, d.w, d.h, DOCK_RADIUS, gfx_rgba(0xFFFFFF, 40));
 
     if (dock_n > PINNED) {
@@ -812,14 +817,89 @@ void desktop_paint_above(canvas_t *c)
     launcher_paint(c);
 }
 
+/* The dock's glass shows what is behind it - a window dragged under it,
+ * not only the wallpaper - so it is made again whenever the scene changes
+ * near it: the layers under the dock painted into a buffer, an eighth of
+ * them blurred, then the tint and the rounded corners. The rest of the
+ * time it is one blit. */
+#define DOCK_REACH 24 /* how far around the dock the blur gathers from */
+
+static volatile int dock_dirty = 1;
+static surface_t   *dock_under, *dock_small;
+
 void desktop_scene_changed(rect_t r)
 {
-    (void)r;
+    if (!rect_empty(rect_intersect(r, rect_inset(dock_rect(), -DOCK_REACH)))) {
+        dock_dirty = 1;
+    }
+}
+
+static void dock_rebuild(void)
+{
+    const rect_t d = dock_rect();
+    const rect_t a = rect_intersect(rect_inset(d, -DOCK_REACH), rect_make(0, 0, scr_w, scr_h));
+    if (dock_under == NULL || dock_under->w < a.w || dock_under->h < a.h) {
+        surface_free(dock_under);
+        surface_free(dock_small);
+        dock_under = surface_new(a.w + 64, a.h + 8);
+        dock_small = surface_new((a.w + 64) / 4 + 2, (a.h + 8) / 4 + 2);
+    }
+    if (dock_bg == NULL || dock_bg->w != d.w || dock_bg->h != d.h) {
+        surface_free(dock_bg);
+        dock_bg = surface_new(d.w, d.h);
+    }
+    if (dock_under == NULL || dock_small == NULL || dock_bg == NULL) {
+        return;
+    }
+    /* What is under the dock, the area around it included. */
+    canvas_t u = canvas_of(dock_under);
+    u.ox       = -a.x;
+    u.oy       = -a.y;
+    u.clip     = rect_make(0, 0, a.w, a.h);
+    desktop_paint_below(&u);
+    wm_paint(&u);
+
+    /* A quarter the size, then blurred: a wide blur for little work. */
+    const int sw = a.w / 4, sh = a.h / 4;
+    for (int y = 0; y < sh; y++) {
+        for (int x = 0; x < sw; x++) {
+            uint32_t sum[3] = { 0 };
+            for (int k = 0; k < 16; k++) {
+                const uint32_t p = dock_under->px[(size_t)(y * 4 + k / 4) * (size_t)dock_under->stride + (size_t)(x * 4 + k % 4)];
+                sum[0] += (p >> 16) & 0xFF;
+                sum[1] += (p >> 8) & 0xFF;
+                sum[2] += p & 0xFF;
+            }
+            dock_small->px[(size_t)y * (size_t)dock_small->stride + (size_t)x] =
+                0xFF000000u | ((sum[0] / 16) << 16) | ((sum[1] / 16) << 8) | (sum[2] / 16);
+        }
+    }
+    gfx_blur(dock_small, rect_make(0, 0, sw, sh), 2, 3);
+
+    /* The dock: the blur scaled back up, tinted, its corners cut round. */
+    const uint32_t tint = gfx_rgba(0x14151b, 120);
+    for (int j = 0; j < d.h; j++) {
+        uint32_t *o = dock_bg->px + (size_t)j * (size_t)dock_bg->stride;
+        for (int i = 0; i < d.w; i++) {
+            const uint32_t cov = gfx_rrect_cov(i, j, d.w, d.h, DOCK_RADIUS);
+            if (cov == 0) {
+                o[i] = 0;
+                continue;
+            }
+            const int32_t sx = (d.x + i - a.x) * 64 - 128, sy = (d.y + j - a.y) * 64 - 128;
+            const uint32_t px = gfx_over(gfx_sample(dock_small, sx, sy), tint);
+            o[i]              = cov == 255 ? px | 0xFF000000u : gfx_mul(px | 0xFF000000u, cov);
+        }
+    }
+    dock_dirty = 0;
 }
 
 void desktop_prepare(void)
 {
     dock_refresh();
+    if (dock_dirty) {
+        dock_rebuild();
+    }
 }
 
 int desktop_mouse(int x, int y, uint8_t buttons, uint8_t down, uint8_t up, int wheel)
