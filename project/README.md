@@ -10,13 +10,15 @@ kernel. This tree builds the rest on top of that handoff:
 - **POC 2's layer, the one the whole project is judged on:** a calibrated
   clock, a preemptive scheduler that switches in bounded time, and a terminal
   and shell to drive both and watch them work.
+- **A system to use:** files, a desktop with windows and apps of its own, and
+  a home directory that is still there after a reboot.
 
 Everything in this folder is self-contained: build and run it from here.
 [`STRUCTURE.md`](STRUCTURE.md) is a file-by-file guide, starting from the boot
 path. [`../ARCHITECTURE.md`](../ARCHITECTURE.md) has the diagrams.
 
-![nyrf OS running: the shell after `bench`, with the live status bar at the
-bottom](pocproof.png)
+![nyrf OS: the desktop, with the terminal snapped to the left half running
+`fetch` and Monitor on the right](desktop.png)
 
 ## What it does
 
@@ -41,10 +43,14 @@ The bootloader is POC 1's. The kernel, in order:
    move in each, and takes the median.
 6. **Starts a 1 kHz tick** from the LAPIC timer, and timestamps every tick.
 7. **Starts the scheduler.** `kernel_main` becomes a task named `main`.
-8. **Brings up the devices a person uses:** the terminal on the framebuffer,
-   the PS/2 keyboard and mouse, and COM1, which mirrors the screen and is a
-   second keyboard.
-9. **Hands over to the shell**, nysh, and `main` ends.
+8. **Mounts the filesystem:** a ramfs at `/`, filled from the initrd the
+   bootloader loaded; then, if a disk keeps one, the home directory as it was
+   left.
+9. **Brings up the devices a person uses:** the terminal, the PS/2 keyboard
+   and mouse, and COM1, which mirrors the screen and is a second keyboard.
+10. **Starts the desktop**, which takes the screen and puts the terminal in a
+    window on it.
+11. **Hands over to the shell**, nysh, and `main` ends.
 
 Every layer from step 1 to the scheduler proves itself with a self-test on
 every boot. Together they take about two seconds: a second of ticks, and a
@@ -76,10 +82,14 @@ _start (low)                      boot page tables, jump to the higher half, own
   -> timer_self_test              a second of ticks against the HPET
   -> sched_init, sched_self_test  this context becomes "main"; fairness,
                                   periods, deadline misses, switch cost
+  -> vfs_init                     ramfs at /, the initrd unpacked into it
+  -> persist_init                 AHCI; /home/root restored from its disk, if any
   -> ioapic_init                  every pin masked until a driver opens it
   -> term_init                    the framebuffer becomes a 105x31 grid of 12x24 cells
   -> ps2kbd_init, ps2mouse_init, serial_input_init   IRQ 1, 12 and 4
   -> serial_tx_start              serial output through a ring and a writer task
+  -> gui_init                     fonts, wallpaper, the terminal into a window;
+                                  the "desktop" task
   -> sched_create("shell"), sched_exit()
 idle: frees ended tasks; hlt
 ```
@@ -319,9 +329,80 @@ status, rather than guessing from prompt text.
 | look | `theme`, `font`, `prompt`, `plugin`, `colors`, `glyphs`, `cursor`, `pattern` (POC 1's test pattern) |
 | system | `fetch` (with the logo), `uptime`, `date`, `cal`, `clock`, `cpu`, `mem`, `reboot` |
 | scheduler | `ps`, `top` (a live monitor), `spin`, `rt`, `kill`, `stats`, `bench`, `sleep` |
+| files | `ls` (icons, colours, `-l`), `cd`, `pwd`, `cat`, `mkdir`, `rm`, `cp`, `mv`, `tree`, `find`, `stat`, `du`, `df`, `sync`, `source`, `edit` (a full-screen editor) |
+| desktop | `desktop on` or `off`, `open` (an app, a folder, a file: `open .`), `wallpaper`, `notify` |
 | fun | `banner` (big text drawn from the font), `life` (Conway's Game of Life in Braille), `bigclock` (the time, a screen tall) |
 
 `help` lists them with a line each, and `help <command>` gives the details.
+Output redirects to files (`>`, `>>`, `<`), `~` is the home directory, Tab
+completes paths, and `~/.nyshrc` runs at start-up.
+
+## Files
+
+[`kernel/fs/`](kernel/fs/) is a small VFS: a node type, a table of operations
+per filesystem, mounts, and a recursive lock that sleeps rather than spins.
+`/` is a ramfs. The bootloader loads `initrd.tar` from the ESP alongside the
+kernel - [`rootfs/`](rootfs/) at build time, as a ustar archive - and the
+kernel unpacks it into `/`: the shell's start-up files, a home directory with
+notes and sample code, and the desktop's fonts.
+
+**Keeping the home directory.** With `make run` the machine has a second
+disk, `home.img`, and [`kernel/dev/ahci.c`](kernel/dev/ahci.c) finds it on
+the SATA controller. What goes on it is not a filesystem but a snapshot:
+`/home/root` as a ustar archive, written whole
+([`kernel/fs/persist.c`](kernel/fs/persist.c)). A home directory is
+kilobytes, so writing it all is quicker than keeping a filesystem's
+structures straight, and it cannot be left half-changed. There are two slots:
+a new snapshot goes into the older one, and only then does the superblock,
+which names the current slot and its checksum, change. A task saves two
+seconds after the last change; `sync` saves at once, and `reboot` saves
+first. Only a disk that is blank, or already says `NYRFHOME`, is ever
+written; the disk booted from has a partition table, and is left alone.
+Delete `home.img` for a home directory as the initrd has it.
+
+## The desktop
+
+[`kernel/gui/`](kernel/gui/) puts a desktop on the framebuffer: windows with
+rounded corners and soft shadows, a frosted top bar with the clock and the
+processor's load, a dock that magnifies under the pointer, notifications, and
+a launcher - Super on its own, or Ctrl+Space - that finds apps and files as
+you type.
+
+**Compositing.** One task, `desktop`, owns the screen. It keeps a back buffer
+and a list of damaged rectangles, and redraws each by painting the scene's
+layers clipped to it: wallpaper, windows from the bottom up with their
+shadows, the top bar, the dock, popups, the pointer. Under an opaque window
+nothing is painted, so typing in the terminal recomposes its cells, not the
+wallpaper behind them. The result is copied to the framebuffer.
+
+**Drawing** ([`kernel/gfx/`](kernel/gfx/)) is integer arithmetic throughout,
+since the kernel is built without the FPU's registers: premultiplied ARGB,
+anti-aliased rounded rectangles, dithered gradients, a box blur, nine-slice
+shadows, and a path rasterizer - signed-area accumulation, exact across and
+16 times down - that draws both the icons and the text. Text is
+[Inter](https://rsms.me/inter/), read from `/usr/share/fonts` at runtime by a
+TrueType engine of our own: `glyf` outlines and composites, GPOS kerning,
+glyphs placed to a quarter pixel and cached.
+
+**Windows** move by their title bar, resize from any edge, maximize with a
+double click or the green button, snap to a half of the screen when dragged
+to its edge (or with Super and the arrows), and minimize into the dock.
+Alt+Tab switches, Alt+F4 closes. Opening, closing and minimizing animate.
+
+**The apps:** Terminal; Files (places, crumbs, a grid or a list, double
+click to open); Text, an editor with highlighting for C, shell and Markdown
+that shares the terminal's clipboard; Monitor (load over the last minute,
+every task's share, the timer's health); Settings (wallpaper, accent colour,
+the terminal's theme, size and prompt - kept in `~/.config/desktop`);
+Calculator; About.
+
+**The terminal in a window.** The terminal emulator draws into any block of
+pixels and reports what it changed, so its window's content is drawn by the
+shell's own task and the desktop composes it like any other. The keyboard and
+mouse go to the desktop, which handles its shortcuts and hands the terminal
+what is the terminal's. COM1 still goes straight to the shell, so a script on
+the serial line drives it whatever has the focus - which is how `make check`
+still works. `desktop off` returns to the plain full-screen terminal.
 
 ## What is measured
 
@@ -382,6 +463,14 @@ a calibration error that a 10 ms window cannot.
 | `kernel/shell/editor.c`, `prompt.c` | the line editor; prompt themes |
 | `kernel/shell/ui.c` | drawing helpers: bars, sparklines, Braille, boxes, Powerline segments |
 | `kernel/shell/cmd_*.c` | the commands, one file per group |
+| `kernel/fs/vfs.c`, `ramfs.c`, `tar.c` | the VFS, the RAM filesystem at `/`, the initrd's unpacker |
+| `kernel/fs/persist.c` | the home directory's snapshots on a disk |
+| `kernel/dev/ahci.c` | PCI configuration, and SATA disks through AHCI |
+| `kernel/gfx/gfx.c`, `raster.c`, `ttf.c` | surfaces and drawing; paths; TrueType and text |
+| `kernel/gui/gui.c`, `wm.c`, `desktop.c` | the compositor; windows; wallpaper, top bar, dock, toasts |
+| `kernel/gui/launcher.c`, `icons.c`, `widgets.c` | the launcher; icons; the pieces apps share |
+| `kernel/gui/app_*.c` | the apps, one file each |
+| `rootfs/` | what the initrd holds: start-up files, the home directory, fonts |
 | `kernel/shell/arith.c` | `$(( ))`: a precedence-climbing evaluator for 64-bit integers |
 | `kernel/lib/fmt.c`, `string.c` | a freestanding `vsnprintf`; `mem*` and `str*` |
 | `include/kernel/*.h` | one header per module, each explaining its part |
@@ -417,7 +506,10 @@ make TOOLCHAIN=zig jitter      # one boot on a simulated clock: the self-tests' 
 ```
 
 `run-fat` and `run` connect COM1 to the terminal they are started from, so the
-shell can be used from there as well as from the QEMU window. On Windows the
+shell can be used from there as well as from the QEMU window. They use KVM
+when `/dev/kvm` is there - the desktop draws on the CPU and is much smoother
+for it - and attach `home.img`, made blank the first time, for the home
+directory to be kept on. On Windows the
 Makefile passes QEMU an explicit `TEMP`. A native program started through the
 MSYS2 runtime can receive an empty one, and QEMU's writable virtual FAT then
 fails with "Permission denied" on `C:\`.
@@ -517,13 +609,17 @@ i5-1235U.
 
 ### `make check`: deterministic time, ten runs, **10/10 passed**
 
-These are runs of the merged tree: the paging kernel, its timer and
-scheduler, and POC 2's clock work, input, terminal and shell. Apart from the
-host's wall-clock time, the numbers were the same in all ten.
+These are runs of the tree with the desktop: the paging kernel, its timer
+and scheduler, POC 2's clock work, input, terminal and shell, the filesystem,
+and the compositor running throughout. Apart from the host's wall-clock time,
+the numbers were the same in all ten. The desktop costs boot about 170 of
+those 235 ms - fonts, the wallpaper, the first frame - and nothing measurable
+in the timing criteria: it never keeps interrupts closed for more than a few
+dozen instructions.
 
 | # | Goal | Measured | Pass |
 | - | --- | --- | --- |
-| 1 | boots to a shell | 66 ms from kernel entry to prompt, plus 1.73 s of boot self-tests | yes |
+| 1 | boots to a shell | 235 ms from kernel entry to prompt, the desktop included, plus 1.73 s of boot self-tests | yes |
 | 2 | input under load | answered | yes |
 | 3 | preemption is fair | 33.3% / 33.3% / 33.3% | yes |
 | 4 | period kept | 2001 wake-ups in 10 s at 5 ms | yes |
@@ -574,10 +670,13 @@ tick-jitter numbers would finally be the kernel's alone.
   in bounded time and loses no ticks, which any later policy will rest on.
 - **No TSC-deadline timer.** The tick is periodic. TSC-deadline is the
   long-term target in decision 3.
-- **No graphics layer.** The terminal draws straight into the framebuffer.
-  The double-buffered graphics layer of feature 5 is the next piece of work.
-- **No processes or files.** Commands are functions in the shell task. That
-  is why a pipe is an output capture and not a channel between programs.
+- **No processes.** Commands are functions in the shell task, and apps are
+  callbacks on the desktop's. That is why a pipe is an output capture and not
+  a channel between programs.
+- **No filesystem on disk.** The home directory is kept as a snapshot, which
+  suits kilobytes; a FAT32 or ext2 driver would be the step past that.
+- **One terminal.** The emulator is a single instance; a second window would
+  need a second one, and a second shell.
 
 ## Third-party data
 
@@ -587,6 +686,11 @@ the three sizes share are included, and
 [`kernel/term/font.c`](kernel/term/font.c) carries the copyright notice and
 licence. Regenerate it with
 `python3 tools/bdf2c.py spleen-8x16.bdf spleen-12x24.bdf spleen-16x32.bdf > kernel/term/font.c`.
+
+The desktop's typeface is Inter by Rasmus Andersson, under the SIL Open Font
+License 1.1 (https://github.com/rsms/inter). The Regular, SemiBold and Light
+TrueType files are in [`rootfs/usr/share/fonts/`](rootfs/usr/share/fonts/),
+with the licence beside them.
 
 The colour themes other than `nyrf` follow the published palettes of
 Catppuccin (MIT), Tokyo Night (Apache-2.0), Gruvbox (MIT), Nord (MIT),

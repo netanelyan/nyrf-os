@@ -41,7 +41,8 @@ project/
 │                                 halves), gdt.h, tss.h, idt.h, pic.h,
 │                                 lapic.h, acpi.h, pmm.h, vmm.h, heap.h,
 │                                 memmap.h, cpu.h, string.h, hpet.h,
-│                                 timer.h, histogram.h, sched.h
+│                                 timer.h, histogram.h, sched.h, vfs.h,
+│                                 disk.h, gfx.h, ttf.h, gui.h
 ├── boot/                         the UEFI application — runs first
 │   ├── main.c                    efi_main, boot stages 0-5, the jump
 │   ├── elf.c                     ELF64 parse + PT_LOAD placement
@@ -74,10 +75,23 @@ project/
     ├── dev/serial_tx.c, serial_input.c   COM1 output ring; COM1 as a keyboard
     ├── term/                     the terminal emulator, glyphs, themes, fonts
     ├── shell/                    nysh: editor, prompts, plugins, commands
+    ├── fs/vfs.c, ramfs.c, tar.c  the VFS, the RAM filesystem at /, the initrd
+    ├── fs/persist.c              the home directory, kept as snapshots on a disk
+    ├── dev/ahci.c                PCI configuration space; SATA disks (polled)
+    ├── gfx/gfx.c, raster.c       surfaces, fills, rounded rects, blur, shadows;
+    │                             the path rasterizer
+    ├── gfx/ttf.c                 TrueType: outlines, kerning, a glyph cache
+    ├── gui/gui.c                 the compositor: damage, layers, the desktop task
+    ├── gui/wm.c                  windows: focus, frames, drag, resize, snap, animation
+    ├── gui/desktop.c             wallpapers, the top bar, the dock, toasts
+    ├── gui/launcher.c, icons.c, widgets.c   search; icons; shared widgets
+    ├── gui/app_*.c               Terminal, Files, Text, Monitor, Settings,
+    │                             Calculator, About
     ├── lib/string.c, fmt.c       mem*/str* and a freestanding vsnprintf
     └── link.ld                   loaded at 0x100000, linked at
                                   0xFFFFFFFF80100000; section layout
 tools/                            check.py (the make check harness), bdf2c.py
+rootfs/                           the initrd: /etc/nyshrc, /home/root, the fonts
 ```
 
 ## Read them in this order
@@ -440,6 +454,8 @@ Done: features 1-4 of the research document - UEFI boot, descriptor tables and
 interrupt controllers, memory management, the calibrated tick and the
 deterministic scheduler - the measuring part of feature 7, and POC 2's input
 and terminal (feature 6, stage a): PS/2 keyboard and mouse, the serial line,
-and nysh. Next is feature 5, graphics: a back buffer and drawing primitives,
-which take the framebuffer over from the terminal - the terminal's fonts and
-drawn glyphs are already there to draw text with.
+and nysh. Since then feature 5, graphics, has grown into a desktop - a
+compositor with a back buffer and damage tracking, windows, apps, TrueType
+text - and the system has files, from an initrd, and a home directory kept on
+disk. Next: the reference game as a scheduled task, drawing into a window on
+a period of its own; then user mode, and a filesystem on the disk.

@@ -20,7 +20,7 @@ organising constraint is what makes this one its own thing.
 | Path                  | Contents                                              |
 | --------------------- | ----------------------------------------------------- |
 | [`poc1/`](poc1/)      | **POC 1** — UEFI boot, ELF kernel handoff, framebuffer |
-| [`project/`](project/) | the OS source tree: paging, heap, **POC 2**'s calibrated clock, preemptive scheduler and terminal |
+| [`project/`](project/) | the OS source tree: paging, heap, **POC 2**'s calibrated clock, preemptive scheduler and terminal, files, and a desktop |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | how the pieces fit together, as diagrams |
 | [`docs/`](docs/)      | project initiation and research/POC documents          |
 
@@ -60,9 +60,18 @@ shell is fed by the PS/2 keyboard and mouse and by the serial line.
 
 ```sh
 cd project
-make TOOLCHAIN=zig run-fat     # boot to the shell
+make TOOLCHAIN=zig run         # boot to the desktop
 make TOOLCHAIN=zig check       # ten scripted runs, every criterion judged
 ```
+
+On top of it now sits a system to use: a filesystem, filled at boot from an
+initrd; a desktop with a compositor, windows, a dock, a launcher and apps of
+its own - Files, a text editor, Monitor, Settings, Calculator - with text in
+Inter drawn by a TrueType engine of our own; and a home directory kept on a
+second disk, so it is still there after a reboot. The timing criteria held
+through all of it: ten runs out of ten.
+
+![The desktop](project/desktop.png)
 
 This is the point at which the project's metric, timing consistency, can be
 measured at all. `bench` puts three tasks that never yield on the CPU, runs a
@@ -83,6 +92,7 @@ whole project is judged on: timing consistency. All three are done in
 `project/`, together with our own page tables, a heap, a first scheduler and
 a terminal: POC 2.
 
-Beyond that: a double-buffered graphics layer, a USB HID input path for
-keyboard and gamepad, and the deterministic scheduling policy itself, on top
-of POC 2's mechanism.
+The double-buffered graphics layer came next, and grew into the desktop.
+Beyond that: a USB HID input path for keyboard and gamepad, a filesystem on
+disk, user mode, and the deterministic scheduling policy itself, on top of
+POC 2's mechanism.

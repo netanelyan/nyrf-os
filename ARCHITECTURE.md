@@ -227,6 +227,16 @@ and carries `_Static_assert` on every field offset.
 - A VT-style terminal emulator on the framebuffer: UTF-8, 256 and 24-bit colour, three fonts, anti-aliased drawn glyphs, scrollback, themes, a mouse pointer and selection, a live status bar.
 - nysh, the shell, with oh-my-zsh's comforts built in: prompt themes, syntax highlighting, autosuggestions, completion menus, pipes, `$( )` and `$(( ))`. Its commands drive and measure the kernel: `ps`, `top`, `bench`, `stats`, `clock`, `rt`, `spin`. See `project/README.md`.
 
+**`kernel/fs/`, `kernel/dev/ahci.c`**
+
+- A VFS with an operations table per filesystem, mounts and a sleeping recursive lock; a ramfs at `/`, filled from the ustar initrd the bootloader loads next to the kernel.
+- An AHCI driver, one polled command slot per port, finds the disks; `persist.c` keeps `/home/root` on one that is blank or already its own, as A/B snapshots behind a checksummed superblock. The disk booted from is never written.
+
+**`kernel/gfx/`, `kernel/gui/`**
+
+- Integer-only drawing on premultiplied ARGB surfaces: anti-aliased rounded rectangles, gradients, blur, shadows, and a path rasterizer that draws icons and glyphs; a TrueType engine reads Inter from the filesystem.
+- The `desktop` task composites the screen from damaged rectangles - wallpaper, windows, top bar, dock, popups, the pointer - and runs the window manager and the apps. The terminal draws into its window from the shell's task and reports damage; keys reach it through the shell's input queue, COM1 directly.
+
 **`kernel/mm/pmm.c`, `vmm.c`, `heap.c`**
 
 - PMM: a bitmap over the UEFI memory map, one bit per 4 KiB page. Boot-services memory is reclaimed once the kernel is on its own page tables.
@@ -249,8 +259,9 @@ and carries `_Static_assert` on every field offset.
 6. ~~jitter measurement: histograms, min/median/p99/max, `make jitter`~~ done
 7. ~~deterministic scheduler~~ done
 8. ~~IO APIC, keyboard, mouse and serial input; a terminal and shell to drive and measure the kernel~~ done (POC 2)
-9. graphics layer: back buffer, drawing primitives, taking the framebuffer over from the terminal
-10. the reference game as a scheduled task
+9. ~~graphics layer: back buffer, drawing primitives, taking the framebuffer over from the terminal~~ done, as a desktop: compositor, windows, apps
+10. ~~files~~ done: a VFS and ramfs from an initrd, and the home directory kept on disk
+11. the reference game as a scheduled task
 
 Steps 1 to 4 are features 2 and 3 of the research document, 5 and 7 are feature
 4, 6 is feature 7 - shown live in the terminal's status bar, `top` and
