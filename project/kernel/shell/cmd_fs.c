@@ -639,7 +639,7 @@ static int cmd_df(int argc, char **argv)
     term_printf("  " C_BOLD "/" C_RESET C_GREY "   ramfs  " C_RESET "%s" C_GREY " held in RAM, " C_RESET "%lu"
                 C_GREY " files and directories" C_RESET "\n", size, nodes);
     if (persist_available()) {
-        term_printf("  " C_BOLD "~" C_RESET C_GREY "   kept on disk: " C_RESET "%s\n", persist_status());
+        term_printf("  " C_BOLD "~" C_RESET C_GREY "   fat32  " C_RESET "%s\n", persist_status());
     } else {
         term_printf("  " C_GREY "everything here lasts until the machine is switched off" C_RESET "\n");
     }

@@ -279,13 +279,15 @@ $(BUILD)/OVMF_VARS.fd:
 RUN_ACCEL ?= $(if $(wildcard /dev/kvm),-accel kvm -accel tcg,)
 
 # A second disk keeps the home directory (kernel/fs/persist.c): blank at
-# first, so the kernel takes it; outside build/, so make clean leaves it.
-# Delete it for a home directory as the initrd has it.
+# first, so the kernel formats it FAT32 and copies the initrd's home onto
+# it; outside build/, so make clean leaves it. It opens on the host as it
+# is (mdir -i home.img ::, or tools/homefs.py). Delete it for a home
+# directory as the initrd has it.
 HOME_DISK ?= home.img
 HOME_DRIVE = -drive file=$(HOME_DISK),format=raw,if=none,id=home -device ide-hd,drive=home,bus=ide.1
 
 $(HOME_DISK):
-	dd if=/dev/zero of=$@ bs=1M count=32 2>/dev/null
+	dd if=/dev/zero of=$@ bs=1M count=64 2>/dev/null
 
 run: $(IMAGE) $(BUILD)/OVMF_VARS.fd $(HOME_DISK)
 	$(QEMU) $(QEMU_FLAGS) $(RUN_ACCEL) -drive format=raw,file=$(IMAGE) $(HOME_DRIVE) -serial stdio

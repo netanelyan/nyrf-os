@@ -76,7 +76,8 @@ project/
     ├── term/                     the terminal emulator, glyphs, themes, fonts
     ├── shell/                    nysh: editor, prompts, plugins, commands
     ├── fs/vfs.c, ramfs.c, tar.c  the VFS, the RAM filesystem at /, the initrd
-    ├── fs/persist.c              the home directory, kept as snapshots on a disk
+    ├── fs/fat32.c                FAT32 with long names, on a whole disk
+    ├── fs/persist.c              the home directory: a FAT32 disk on /home/root
     ├── dev/ahci.c                PCI configuration space; SATA disks (polled)
     ├── gfx/gfx.c, raster.c       surfaces, fills, rounded rects, blur, shadows;
     │                             the path rasterizer
@@ -90,7 +91,7 @@ project/
     ├── lib/string.c, fmt.c       mem*/str* and a freestanding vsnprintf
     └── link.ld                   loaded at 0x100000, linked at
                                   0xFFFFFFFF80100000; section layout
-tools/                            check.py (the make check harness), bdf2c.py
+tools/                            check.py (the make check harness), bdf2c.py, homefs.py (reads home.img)
 rootfs/                           the initrd: /etc/nyshrc, /home/root, the fonts
 ```
 

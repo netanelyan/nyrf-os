@@ -36,13 +36,13 @@ int disk_write(int i, uint64_t lba, uint32_t count, const void *buf);
 
 /* -- the home directory, kept on a disk (kernel/fs/persist.c) -------------------- */
 
-/* At boot, after vfs_init(): finds a disk that is blank or already holds a
- * home snapshot - never one with a partition table, the disk booted from -
- * and restores /home/root from it. Then a task saves it again a few seconds
- * after anything in it changes. */
+/* At boot, after vfs_init(): finds a disk that holds a FAT32 volume, or is
+ * blank (and is formatted) - never one with a partition table, the disk
+ * booted from - and mounts it on /home/root. Every change is written as it
+ * is made. */
 void        persist_init(void);
 int         persist_available(void);
-/* Saves now; 0 on success. */
+/* Nothing waits to be written: 0, and the status brought up to date. */
 int         persist_sync(void);
 const char *persist_status(void);
 

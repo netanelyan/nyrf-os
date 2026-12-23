@@ -133,4 +133,11 @@ vfs_node_t *ramfs_new_root(void);
 void        ramfs_usage(uint64_t *bytes, uint64_t *nodes);
 int         tar_unpack(const void *data, uint64_t len, vfs_node_t *dest);
 
+/* FAT32 across a whole disk (fat32.c): one volume mounted at a time. */
+int         fat32_probe(int disk);
+int         fat32_format(int disk, const char *label);
+vfs_node_t *fat32_mount(int disk);
+int         fat32_set_mtime(vfs_node_t *n, uint64_t t);
+void        fat32_usage(uint64_t *total, uint64_t *free);
+
 #endif /* NYRF_VFS_H */

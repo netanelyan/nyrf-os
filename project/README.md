@@ -348,17 +348,30 @@ notes and sample code, and the desktop's fonts.
 
 **Keeping the home directory.** With `make run` the machine has a second
 disk, `home.img`, and [`kernel/dev/ahci.c`](kernel/dev/ahci.c) finds it on
-the SATA controller. What goes on it is not a filesystem but a snapshot:
-`/home/root` as a ustar archive, written whole
-([`kernel/fs/persist.c`](kernel/fs/persist.c)). A home directory is
-kilobytes, so writing it all is quicker than keeping a filesystem's
-structures straight, and it cannot be left half-changed. There are two slots:
-a new snapshot goes into the older one, and only then does the superblock,
-which names the current slot and its checksum, change. A task saves two
-seconds after the last change; `sync` saves at once, and `reboot` saves
-first. Only a disk that is blank, or already says `NYRFHOME`, is ever
-written; the disk booted from has a partition table, and is left alone.
-Delete `home.img` for a home directory as the initrd has it.
+the SATA controller. It is a FAT32 volume across the whole disk
+([`kernel/fs/fat32.c`](kernel/fs/fat32.c)), mounted on `/home/root`
+([`kernel/fs/persist.c`](kernel/fs/persist.c)). The first boot finds the
+image blank, formats it, and copies the initrd's home onto it. After that
+every change is on the disk when the call that made it returns.
+
+The driver reads the directory tree into memory once, at mount, so looking
+names up and listing directories never touch the disk. File contents are
+read and written on the disk as they are asked for. The whole FAT is in
+memory too, half a MiB for 64 MiB, and the sectors a change touched go back
+to both copies before the call returns. Writes are ordered so that a crash
+leaves at worst a lost cluster, never a file that names a free one: the FAT
+goes before the entry pointing into it when a file grows, and the entry
+before the FAT when it shrinks. Names are VFAT long names, each with the
+8.3 name FAT needs beside it. Lookups match case first and then ignore it,
+as FAT does. Times are UTC.
+
+The image opens on the host as it is: `python tools/homefs.py home.img ls
+-R`, `cat` or `get DIR`, or mtools (`mdir -i home.img ::`), or a loop mount.
+Linux's `fsck.fat` finds it clean. A disk in the format this kernel used
+before, ustar snapshots behind a `NYRFHOME` superblock, is read once and
+converted. Any other disk is never written: the disk booted from has a
+partition table, and is left alone. Delete `home.img` for a home directory
+as the initrd has it.
 
 ## The desktop
 
@@ -473,7 +486,7 @@ a calibration error that a 10 ms window cannot.
 | `kernel/shell/ui.c` | drawing helpers: bars, sparklines, Braille, boxes, Powerline segments |
 | `kernel/shell/cmd_*.c` | the commands, one file per group |
 | `kernel/fs/vfs.c`, `ramfs.c`, `tar.c` | the VFS, the RAM filesystem at `/`, the initrd's unpacker |
-| `kernel/fs/persist.c` | the home directory's snapshots on a disk |
+| `kernel/fs/fat32.c`, `persist.c` | FAT32 with long names; the home directory on a disk |
 | `kernel/dev/ahci.c` | PCI configuration, and SATA disks through AHCI |
 | `kernel/gfx/gfx.c`, `raster.c`, `ttf.c` | surfaces and drawing; paths; TrueType and text |
 | `kernel/gui/gui.c`, `wm.c`, `desktop.c` | the compositor; windows; wallpaper, top bar, dock, toasts |
@@ -682,10 +695,9 @@ tick-jitter numbers would finally be the kernel's alone.
 - **No processes.** Commands are functions in the shell task, and apps are
   callbacks on the desktop's. That is why a pipe is an output capture and not
   a channel between programs.
-- **No filesystem on disk.** The home directory is kept as a snapshot, which
-  suits kilobytes; a FAT32 or ext2 driver would be the step past that.
-- **One terminal.** The emulator is a single instance; a second window would
-  need a second one, and a second shell.
+- **One FAT32 volume, on the whole disk.** No partition tables are read, and
+  only one volume is mounted at a time. FAT has no owners or permissions, and
+  its times are local time to everyone else; here they are UTC.
 
 ## Third-party data
 

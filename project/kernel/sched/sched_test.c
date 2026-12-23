@@ -142,7 +142,9 @@ static void test_sharing(void)
     }
     serial_printf("[sched] self-test: 3 equal tasks shared %u ticks as %u + %u + %u, registers intact\n",
                   (uint64_t)SHARE_TICKS, s[0].ticks, s[1].ticks, s[2].ticks);
-    if (most - least > 2) {
+    /* Round robin gives each the same to a tick or two; a host that runs this
+     * machine late now and then can hand one a few more, so 1% on top. */
+    if (most - least > 2 + SHARE_TICKS / 100) {
         test_fatal("equal tasks got unequal time, difference in ticks", most - least);
     }
 

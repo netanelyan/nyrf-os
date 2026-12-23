@@ -65,7 +65,7 @@ static void a_draw(window_t *w, canvas_t *c)
     row(c, y += 24, "Display", disp, cw);
     row(c, y += 24, "Tasks", tasks, cw);
     row(c, y += 24, "Up", up, cw);
-    row(c, y += 24, "Home", persist_available() ? "kept on disk" : "in memory only", cw);
+    row(c, y += 24, "Home", persist_available() ? "on disk, FAT32" : "in memory only", cw);
     text_draw_centered(c, face_regular, 12, cw / 2, w->content->h - 18, GFX_RGB(UI_TEXT3),
                        "Bootloader, kernel, shell and desktop: all our own.");
 }
