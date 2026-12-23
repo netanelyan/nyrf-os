@@ -476,6 +476,7 @@ void gui_set_active(int on)
     active = on;
     input_set_routed(on);
     if (on) {
+        terminal_attach();
         terminal_into_window(1);
         gui_damage(rect_make(0, 0, scr_w, scr_h));
         input_gui_wake();

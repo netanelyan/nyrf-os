@@ -108,6 +108,7 @@ extern int ui_wallpaper_start;
 void       settings_load(void);
 
 int gui_started(void);
+void terminal_attach(void);
 
 /* -- shared look ------------------------------------------------------------------------------- */
 

@@ -611,12 +611,19 @@ static int cmd_top(int argc, char **argv)
         term_printf("%s\x1b[K\x1b[%dG" C_BOLD "%02u:%02u:%02u " C_RESET "\n\n", head, cols - 9,
                     wall.hour, wall.minute, wall.second);
 
+        /* In a short terminal - a window - the history graphs go, so the
+         * frame still fits; in a narrow one, the task table narrows. */
+        const int compact = term_rows() < 30;
+        const int narrow  = cols < 92;
+        int       used_rows = 2;
+
         /* CPU: a bar now, and a braille history two rows tall. */
         l = 0;
         line[0] = '\0';
         ui_bar(line, sizeof(line), &l, (unsigned)load, cols - 24, load > 800 ? C_RED : load > 400 ? C_YELLOW : C_GREEN);
         term_printf("  " C_BOLD "cpu " C_RESET " %s " C_BOLD "%3lu.%lu%%" C_RESET "\x1b[K\n", line, load / 10, load % 10);
-        for (int row = 0; row < 2; row++) {
+        used_rows++;
+        for (int row = 0; row < 2 && !compact; row++, used_rows++) {
             l = 0;
             line[0] = '\0';
             ui_braille(line, sizeof(line), &l, top_load + TOP_HISTORY - 2 * graph, 2 * graph, 1000, 2, row);
@@ -629,9 +636,10 @@ static int cmd_top(int argc, char **argv)
             peak = top_jitter[i] > peak ? top_jitter[i] : peak;
         }
         char a[24];
-        term_printf("\n  " C_BOLD "tick" C_RESET C_GREY "  worst error per %lu ms, peak %s" C_RESET "\x1b[K\n",
-                    interval_ms, ui_duration(a, sizeof(a), peak));
-        for (int row = 0; row < 2; row++) {
+        term_printf("%s  " C_BOLD "tick" C_RESET C_GREY "  worst error per %lu ms, peak %s" C_RESET "\x1b[K\n",
+                    compact ? "" : "\n", interval_ms, ui_duration(a, sizeof(a), peak));
+        used_rows += compact ? 1 : 2;
+        for (int row = 0; row < 2 && !compact; row++, used_rows++) {
             l = 0;
             line[0] = '\0';
             ui_braille(line, sizeof(line), &l, top_jitter + TOP_HISTORY - 2 * graph, 2 * graph, peak, 2, row);
@@ -643,12 +651,18 @@ static int cmd_top(int argc, char **argv)
         l = 0;
         line[0] = '\0';
         ui_bar(line, sizeof(line), &l, (unsigned)(used * 1000 / (total ? total : 1)), cols - 34, C_BLUE);
-        term_printf("\n  " C_BOLD "mem " C_RESET " %s " C_BOLD "%lu" C_RESET C_GREY " / %lu MiB" C_RESET "\x1b[K\n\n",
-                    line, used >> 8, total >> 8);
+        term_printf("%s  " C_BOLD "mem " C_RESET " %s " C_BOLD "%lu" C_RESET C_GREY " / %lu MiB" C_RESET "\x1b[K\n\n",
+                    compact ? "" : "\n", line, used >> 8, total >> 8);
+        used_rows += compact ? 2 : 3;
 
         /* The tasks, with CPU over the last interval. */
-        term_puts("  " C_BOLD C_GREY " ID  NAME        PRI  STATE      CPU (interval)               TICKS   SWITCHES"
-                  C_RESET "\x1b[K\n");
+        const int bar_w = narrow ? (cols - 64 < 6 ? 6 : cols - 64 > 20 ? 20 : cols - 64) : 20;
+        const int wide  = cols >= 84 + (20 - bar_w);
+        char      hdr[160];
+        ksnprintf(hdr, sizeof(hdr), "  " C_BOLD C_GREY " ID  NAME        PRI  STATE      %-*s       TICKS%s" C_RESET "\x1b[K\n",
+                  bar_w + 2, "CPU", wide ? "   SWITCHES" : "");
+        term_puts(hdr);
+        used_rows++;
         uint64_t cur_ticks[SCHED_SNAPSHOT_MAX];
         uint32_t cur_ids[SCHED_SNAPSHOT_MAX];
         for (int i = 0; i < n; i++) {
@@ -663,22 +677,39 @@ static int cmd_top(int argc, char **argv)
             cur_ticks[i]         = t->ticks_run;
             cur_ids[i]           = t->id;
 
+            if (used_rows >= term_rows() - 1) {
+                continue; /* no room above the key line */
+            }
+            used_rows++;
             l = 0;
             line[0] = '\0';
-            ui_bar(line, sizeof(line), &l, share, 20, t->id == 0 ? C_GREY : C_GREEN);
-            term_printf("  %3u  " C_BOLD "%-10s" C_RESET " %3u  %s%-9s" C_RESET "  %s %3u.%u%%  %9lu  %9lu\x1b[K\n",
-                        t->id, t->name, t->prio, state_color(t->state), sched_state_name(t->state), line,
-                        share / 10, share % 10, t->ticks_run, t->switches_in);
+            ui_bar(line, sizeof(line), &l, share, bar_w, t->id == 0 ? C_GREY : C_GREEN);
+            if (wide) {
+                term_printf("  %3u  " C_BOLD "%-10s" C_RESET " %3u  %s%-9s" C_RESET "  %s %3u.%u%%  %9lu  %9lu\x1b[K\n",
+                            t->id, t->name, t->prio, state_color(t->state), sched_state_name(t->state), line,
+                            share / 10, share % 10, t->ticks_run, t->switches_in);
+            } else {
+                term_printf("  %3u  " C_BOLD "%-10s" C_RESET " %3u  %s%-9s" C_RESET "  %s %3u.%u%%  %9lu\x1b[K\n",
+                            t->id, t->name, t->prio, state_color(t->state), sched_state_name(t->state), line,
+                            share / 10, share % 10, t->ticks_run);
+            }
         }
         memcpy(prev_ticks, cur_ticks, sizeof(uint64_t) * (size_t)n);
         memcpy(prev_ids, cur_ids, sizeof(uint32_t) * (size_t)n);
         prev_n = n;
 
-        term_printf("\x1b[J\x1b[%d;1H " C_INVERSE " q " C_RESET C_GREY " quit  " C_RESET C_INVERSE " s " C_RESET
-                    C_GREY " spawn a spinner  " C_RESET C_INVERSE " k " C_RESET C_GREY " kill spinners  " C_RESET
-                    C_INVERSE " r " C_RESET C_GREY " rt on/off  " C_RESET C_INVERSE " + - " C_RESET C_GREY
-                    " refresh %lu ms" C_RESET "\x1b[K",
-                    term_rows(), interval_ms);
+        if (narrow) {
+            term_printf("\x1b[J\x1b[%d;1H " C_INVERSE " q " C_RESET C_GREY " quit " C_RESET C_INVERSE " s " C_RESET
+                        C_GREY " spin " C_RESET C_INVERSE " k " C_RESET C_GREY " kill " C_RESET C_INVERSE " r "
+                        C_RESET C_GREY " rt " C_RESET C_INVERSE " + - " C_RESET C_GREY " %lu ms" C_RESET "\x1b[K",
+                        term_rows(), interval_ms);
+        } else {
+            term_printf("\x1b[J\x1b[%d;1H " C_INVERSE " q " C_RESET C_GREY " quit  " C_RESET C_INVERSE " s " C_RESET
+                        C_GREY " spawn a spinner  " C_RESET C_INVERSE " k " C_RESET C_GREY " kill spinners  " C_RESET
+                        C_INVERSE " r " C_RESET C_GREY " rt on/off  " C_RESET C_INVERSE " + - " C_RESET C_GREY
+                        " refresh %lu ms" C_RESET "\x1b[K",
+                        term_rows(), interval_ms);
+        }
 
         last_t    = now;
         last_idle = idle;

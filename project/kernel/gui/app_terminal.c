@@ -27,6 +27,14 @@ static void on_damage(int x, int y, int w, int h)
     gui_damage_content(term_win, rect_make(x, y, w, h));
 }
 
+/* The terminal reports to the window again: after desktop off and on. */
+void terminal_attach(void)
+{
+    if (term_win != NULL) {
+        term_set_damage(on_damage);
+    }
+}
+
 /* A resize is the shell's to carry out; this wakes it if it is waiting. */
 static void kick(void)
 {
