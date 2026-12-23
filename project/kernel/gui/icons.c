@@ -256,6 +256,25 @@ static void render(canvas_t *c, int id, int x, int y, int size)
         path_fill(c, &p, gfx_rgba(0xFFFFFF, 235));
         break;
     }
+    case ICON_WEATHER: {
+        base(c, x, y, size, 0x5cb8ff, 0x2f6fe0);
+        /* A sun, half behind a cloud. */
+        const int32_t sx = U(25) + FX(x), sy = U(25) + FX(y);
+        for (int k = 0; k < 8; k++) {
+            static const int8_t dx[8] = { 100, 71, 0, -71, -100, -71, 0, 71 }, dy[8] = { 0, 71, 100, 71, 0, -71, -100, -71 };
+            path_stroke(&p, sx + U(14) * dx[k] / 100, sy + U(14) * dy[k] / 100, sx + U(19) * dx[k] / 100,
+                        sy + U(19) * dy[k] / 100, U(3));
+        }
+        path_fill(c, &p, GFX_RGB(0xffd25a));
+        gfx_circle(c, sx, sy, U(10), GFX_RGB(0xffc83d));
+        path_init(&p, segs, 4096);
+        path_circle(&p, U(24) + FX(x), U(41) + FX(y), U(8));
+        path_circle(&p, U(34) + FX(x), U(33) + FX(y), U(11));
+        path_circle(&p, U(45) + FX(x), U(40) + FX(y), U(8));
+        path_rrect(&p, U(16) + FX(x), U(38) + FX(y), U(37), U(11), U(5) + 128);
+        path_fill_gradient(c, &p, GFX_RGB(0xffffff), GFX_RGB(0xdfe7f3));
+        break;
+    }
     case ICON_PICTURE: {
         /* A picture in a list: the print alone. */
         path_rrect(&p, U(7) + FX(x), U(12) + FX(y), U(50), U(40), U(5));

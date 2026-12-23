@@ -102,7 +102,8 @@ void switcher_paint(canvas_t *c);
 #define ICON_VIEWER   13
 #define ICON_PICTURE  14 /* a picture in a file list */
 #define ICON_WEB      15
-#define ICON_COUNT    16
+#define ICON_WEATHER  16
+#define ICON_COUNT    17
 
 /* An icon size x size, from a cache; NULL if memory is short. */
 const surface_t *icon_get(int id, int size);

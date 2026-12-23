@@ -33,7 +33,7 @@ static result_t results[RESULTS];
 static int      nresults, selected, first;
 
 static const app_t *const apps[] = { &app_terminal, &app_web, &app_files, &app_editor, &app_monitor, &app_settings,
-                                     &app_calc, &app_viewer, &app_comet, &app_about };
+                                     &app_calc, &app_weather, &app_viewer, &app_comet, &app_about };
 
 static char lower(char c)
 {

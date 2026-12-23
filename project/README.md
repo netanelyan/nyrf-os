@@ -692,7 +692,18 @@ time or all), highlighting for C, shell and Markdown, undo and redo,
 sharing the terminal's clipboard; Viewer, for pictures; Monitor (load over
 the last minute, every task's share, the timer's health); Settings (dark or
 light, wallpaper, accent colour, the terminal's theme, size and prompt,
-the screen's size and scale - kept in `~/.config/desktop`); Calculator; About; and Comet.
+the screen's size and scale - kept in `~/.config/desktop`); Weather; Calculator;
+About; and Comet.
+
+**Weather** takes a city and Enter, and shows the weather there now, the
+next twelve hours and the next seven days. Each day's low and high sit on
+one scale for the week, with the chance of rain where it is worth saying.
+The window is the colour of the sky it describes, by day or by night. The
+forecast is Open-Meteo's, which needs no key and no account. The name is
+looked up with Open-Meteo's geocoding, then the forecast is fetched over
+HTTPS by a task of its own, read with a JSON reader that builds no tree
+([`kernel/lib/json.c`](kernel/lib/json.c)), and fetched again every fifteen
+minutes. The place is kept in `~/.config/weather`.
 
 **Pictures.** [`kernel/gfx/png.c`](kernel/gfx/png.c) decodes every kind of
 PNG: grey, RGB and palette images, with or without alpha or `tRNS`, at every
@@ -846,6 +857,7 @@ a calibration error that a 10 ms window cannot.
 | `rootfs/` | what the initrd holds: start-up files, the home directory, fonts |
 | `kernel/shell/arith.c` | `$(( ))`: a precedence-climbing evaluator for 64-bit integers |
 | `kernel/lib/fmt.c`, `string.c` | a freestanding `vsnprintf`; `mem*` and `str*` |
+| `kernel/lib/json.c` | JSON read where it lies: paths into it, numbers without floating point |
 | `include/kernel/*.h` | one header per module, each explaining its part |
 | `tools/check.py` | the test harness behind `make check` |
 | `tools/bdf2c.py` | generates `font.c` from BDF fonts |

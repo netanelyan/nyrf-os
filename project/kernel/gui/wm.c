@@ -262,7 +262,13 @@ static void paint_frame(canvas_t *c, const window_t *w, int x, int y, int focuse
         const int   tw   = text_width(face_bold, 13, t);
         const int   maxw = fw - 200;
         const int   tx   = x + (fw - (tw < maxw ? tw : maxw)) / 2;
-        text_draw_ex(c, face_bold, 13, tx, base, GFX_RGB(focused ? UI_TEXT : UI_TEXT3), t, 0, maxw);
+        /* On a bar of the app's own colour, ink that shows on it. */
+        uint32_t ink = focused ? UI_TEXT : UI_TEXT3;
+        if (w->title_bg != 0) {
+            const uint32_t luma = ((bg >> 16 & 255) * 299 + (bg >> 8 & 255) * 587 + (bg & 255) * 114) / 1000;
+            ink = luma > 150 ? (focused ? 0x1D2027 : 0x8A909C) : (focused ? 0xF2F4F8 : 0x9AA0AD);
+        }
+        text_draw_ex(c, face_bold, 13, tx, base, GFX_RGB(ink), t, 0, maxw);
     }
     gfx_blit_rounded(c, x, y + TITLE_H, w->content, fw, fh - TITLE_H, WIN_RADIUS, CORNER_BL | CORNER_BR, 255);
     gfx_rrect_stroke(c, x, y, fw, fh, WIN_RADIUS, gfx_rgba(UI_INK, focused ? 30 : 20));
