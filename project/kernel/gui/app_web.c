@@ -13,13 +13,21 @@
  *
  * The address bar tells how a page came: a green lock when TLS 1.3 and its
  * certificate checked out, an orange one - and a line under the toolbar
- * saying why - when the certificate did not, none for plain HTTP. */
+ * saying why - when the certificate did not, none for plain HTTP.
+ *
+ * Up to eight pages as tabs, each with its history and its own load going
+ * on whether it is in front or not: Ctrl+T, Ctrl+W, Ctrl+Tab, and a link
+ * opened with Ctrl or the middle button goes to a new one behind. Ctrl+F
+ * finds in the page - every match marked, the one picked scrolled to. The
+ * star in the address bar, or Ctrl+D, keeps a page in ~/.config/bookmarks,
+ * and the start page shows them. */
 
 #include "widgets.h"
 
 #include <kernel/fmt.h>
 #include <kernel/heap.h>
 #include <kernel/http.h>
+#include <kernel/input.h>
 #include <kernel/net.h>
 #include <kernel/nysh.h>
 #include <kernel/png.h>
@@ -29,8 +37,13 @@
 #include <kernel/vfs.h>
 #include <kernel/web.h>
 
+#define TABS_H     36
 #define BAR_H      52
+#define FIND_H     40
 #define STATUS_H   24
+#define TABS_MAX   8
+#define MATCH_MAX  512
+#define BOOKMARKS  NYSH_HOME "/.config/bookmarks"
 #define HIST_MAX   32
 #define IMAGES_MAX 48
 #define HOME       "about:home"
@@ -81,6 +94,7 @@ static const char start_page[] =
     "<p class=sub>Search the web, or type an address in the bar above.</p>"
     "<form action=\"https://lite.duckduckgo.com/lite/\" method=get>"
     "<input name=q size=44 placeholder=\"Search with DuckDuckGo\"> <input type=submit value=Search></form>"
+    "%s"
     "<div class=tiles>"
     "<a href=\"https://en.wikipedia.org/wiki/Main_Page\">Wikipedia</a>"
     "<a href=\"https://news.ycombinator.com/\">Hacker News</a>"
@@ -93,6 +107,49 @@ static const char start_page[] =
     "</div>"
     "<p class=foot>nyrf Web &middot; no scripts, no cookies, no history kept &middot; TLS 1.3 with certificates checked</p>"
     "</div></body></html>";
+
+static void escape_into(char *out, size_t cap, const char *s);
+
+/* The start page, with the bookmarks first if there are any. */
+static char *home_page(size_t *len)
+{
+    char    *data = NULL;
+    uint64_t dl   = 0;
+    char    *marks = kmalloc(16384);
+    if (marks == NULL) {
+        return NULL;
+    }
+    size_t m = 0;
+    marks[0] = '\0';
+    if (vfs_read_file(BOOKMARKS, NULL, &data, &dl) == VFS_OK && dl > 0) {
+        m += (size_t)ksnprintf(marks, 16384, "<p class=sub style=\"margin:0 0 10px;font-weight:600\">Bookmarks</p><div class=tiles>");
+        for (char *line = data; line < data + dl && m + 1400 < 16384;) {
+            char *end = line;
+            while (end < data + dl && *end != '\n') {
+                end++;
+            }
+            *end      = '\0';
+            char *tab = strchr(line, '\t');
+            if (tab != NULL) {
+                *tab = '\0';
+                char u[600], t[300];
+                escape_into(u, sizeof(u), line);
+                escape_into(t, sizeof(t), tab[1] != '\0' ? tab + 1 : line);
+                m += (size_t)ksnprintf(marks + m, 16384 - m, "<a href=\"%s\">%.60s</a>", u, t);
+            }
+            line = end + 1;
+        }
+        m += (size_t)ksnprintf(marks + m, 16384 - m, "</div>");
+    }
+    kfree(data);
+    const size_t n = sizeof(start_page) + m + 16;
+    char        *h = kmalloc(n);
+    if (h != NULL) {
+        *len = (size_t)ksnprintf(h, n, start_page, marks);
+    }
+    kfree(marks);
+    return h;
+}
 
 static void escape_into(char *out, size_t cap, const char *s)
 {
@@ -194,11 +251,7 @@ static void fetch_main(void *arg)
     size_t  hlen = 0;
     char    msg[1400];
     if (strcmp(l->url, HOME) == 0) {
-        html = kmalloc(sizeof(start_page));
-        if (html != NULL) {
-            memcpy(html, start_page, sizeof(start_page));
-            hlen = sizeof(start_page) - 1;
-        }
+        html = home_page(&hlen);
         ksnprintf(l->r.url, sizeof(l->r.url), "%s", HOME);
         l->r.status = 200;
     } else if (http_request(l->method, l->url, l->form, &l->r, 8u << 20, 30000) != 0) {
@@ -371,9 +424,36 @@ typedef struct {
     int      dragging_bar, drag_y0, drag_scroll0;
 } web_t;
 
+/* The window: its tabs, and the find bar. */
+typedef struct {
+    web_t *tab[TABS_MAX];
+    int    n, cur;
+    int    hover_tab, hover_close, hover_plus, hover_star;
+    int    find, find_typing;
+    char   q[64];
+    int    qn;
+    int    match, nmatch;
+    struct {
+        int item, off;
+    } m[MATCH_MAX];
+} bw_t;
+
+static bw_t *BW(const window_t *w)
+{
+    return (bw_t *)w->priv;
+}
+
+/* The tab in front. */
 static web_t *W(const window_t *w)
 {
-    return (web_t *)w->priv;
+    const bw_t *bw = BW(w);
+    return bw != NULL && bw->n > 0 ? bw->tab[bw->cur] : NULL;
+}
+
+static int chrome_h(const window_t *w)
+{
+    const bw_t *bw = BW(w);
+    return TABS_H + BAR_H + (bw != NULL && bw->find ? FIND_H : 0);
 }
 
 static int page_w(const window_t *w)
@@ -384,13 +464,13 @@ static int page_w(const window_t *w)
 static int page_h(const window_t *w)
 {
     const web_t *b = W(w);
-    return w->content->h - BAR_H - (b->secure && !b->verified && b->page != NULL ? STATUS_H : 0);
+    return w->content->h - chrome_h(w) - (b->secure && !b->verified && b->page != NULL ? STATUS_H : 0);
 }
 
 static int page_top(const window_t *w)
 {
     const web_t *b = W(w);
-    return BAR_H + (b->secure && !b->verified && b->page != NULL ? STATUS_H : 0);
+    return chrome_h(w) + (b->secure && !b->verified && b->page != NULL ? STATUS_H : 0);
 }
 
 static void free_page(page_t *p)
@@ -517,11 +597,102 @@ static void go_typed(window_t *w, const char *typed)
     navigate(w, url, HTTP_GET, NULL, 1);
 }
 
+static web_t *tab_make(void)
+{
+    web_t *b = kzalloc(sizeof(web_t));
+    if (b != NULL) {
+        b->hover_link   = -1;
+        b->pressed_link = -1;
+    }
+    return b;
+}
+
+static void tab_free(web_t *b)
+{
+    drop_load(b);
+    free_page(b->page);
+    kfree(b);
+}
+
+static void find_matches(window_t *w);
+
+/* The tab in front changed: its title, its layout at this width, what the
+ * find bar finds in it. */
+static void tab_shown(window_t *w)
+{
+    web_t *b = W(w);
+    if (b->page != NULL && b->page->width != page_w(w)) {
+        b->relayout = 1;
+    }
+    gui_set_title(w, b->page != NULL && b->page->doc.title[0] != '\0' ? b->page->doc.title : "Web");
+    find_matches(w);
+    gui_redraw(w);
+}
+
+/* A new tab after the one in front, at url: in front itself, or behind. */
+static int tab_open(window_t *w, const char *url, int front)
+{
+    bw_t *bw = BW(w);
+    if (bw->n == TABS_MAX) {
+        gui_notify("Web", "Eight tabs are open: close one to open another.");
+        return -1;
+    }
+    web_t *b = tab_make();
+    if (b == NULL) {
+        return -1;
+    }
+    const int at  = bw->n == 0 ? 0 : bw->cur + 1;
+    const int was = bw->cur;
+    memmove(&bw->tab[at + 1], &bw->tab[at], sizeof(bw->tab[0]) * (size_t)(bw->n - at));
+    bw->tab[at] = b;
+    bw->n++;
+    bw->cur = at;
+    navigate(w, url, HTTP_GET, NULL, 0);
+    if (!front && bw->n > 1) {
+        bw->cur = was;
+    }
+    tab_shown(w);
+    return at;
+}
+
+static void tab_close(window_t *w, int i)
+{
+    bw_t *bw = BW(w);
+    if (bw->n == 1) {
+        navigate(w, HOME, HTTP_GET, NULL, 1); /* the last: the start page, not an empty window */
+        return;
+    }
+    tab_free(bw->tab[i]);
+    memmove(&bw->tab[i], &bw->tab[i + 1], sizeof(bw->tab[0]) * (size_t)(bw->n - i - 1));
+    bw->n--;
+    if (bw->cur > i || bw->cur >= bw->n) {
+        bw->cur--;
+    }
+    bw->cur = bw->cur < 0 ? 0 : bw->cur;
+    tab_shown(w);
+}
+
+static void tab_switch(window_t *w, int i)
+{
+    bw_t *bw = BW(w);
+    if (i >= 0 && i < bw->n && i != bw->cur) {
+        bw->cur = i;
+        tab_shown(w);
+    }
+}
+
 void web_open_url(const char *url)
 {
     window_t *w = gui_open(&app_web);
-    if (w != NULL && W(w) != NULL) {
+    if (w == NULL || W(w) == NULL) {
+        return;
+    }
+    /* Into the tab in front if it holds nothing yet, a new one if it does. */
+    web_t *b = W(w);
+    if (b->url[0] == '\0' || strcmp(b->url, HOME) == 0) {
         navigate(w, url, HTTP_GET, NULL, 1);
+    } else {
+        tab_open(w, url, 1);
     }
 }
 
@@ -853,12 +1024,168 @@ enum { B_NONE, B_BACK, B_FWD, B_RELOAD, B_HOME, B_ADDR };
 static rect_t btn_rect(const window_t *w, int b)
 {
     switch (b) {
-    case B_BACK: return rect_make(10, 11, 30, 30);
-    case B_FWD: return rect_make(42, 11, 30, 30);
-    case B_RELOAD: return rect_make(74, 11, 30, 30);
-    case B_HOME: return rect_make(106, 11, 30, 30);
-    case B_ADDR: return rect_make(146, 9, w->content->w - 160, 34);
+    case B_BACK: return rect_make(10, TABS_H + 11, 30, 30);
+    case B_FWD: return rect_make(42, TABS_H + 11, 30, 30);
+    case B_RELOAD: return rect_make(74, TABS_H + 11, 30, 30);
+    case B_HOME: return rect_make(106, TABS_H + 11, 30, 30);
+    case B_ADDR: return rect_make(146, TABS_H + 9, w->content->w - 160, 34);
     default: return rect_make(0, 0, 0, 0);
+    }
+}
+
+static rect_t star_rect(const window_t *w)
+{
+    const rect_t a = btn_rect(w, B_ADDR);
+    return rect_make(a.x + a.w - 36, a.y + 3, 28, a.h - 6);
+}
+
+static rect_t tab_rect(const window_t *w, int i)
+{
+    const bw_t *bw    = BW(w);
+    const int   avail = w->content->w - 16 - 36;
+    int         tw    = bw->n > 0 ? avail / bw->n - 4 : 220;
+    tw                = tw > 230 ? 230 : tw < 80 ? 80 : tw;
+    return rect_make(8 + i * (tw + 4), 6, tw, TABS_H - 6);
+}
+
+static rect_t tab_close_rect(rect_t t)
+{
+    return rect_make(t.x + t.w - 24, t.y + (t.h - 18) / 2, 18, 18);
+}
+
+static rect_t plus_rect(const window_t *w)
+{
+    const rect_t t = tab_rect(w, BW(w)->n);
+    return rect_make(t.x, 9, 26, TABS_H - 14);
+}
+
+static rect_t find_field_rect(const window_t *w)
+{
+    (void)w;
+    return rect_make(14, TABS_H + BAR_H + 6, 280, FIND_H - 12);
+}
+
+/* 0 previous, 1 next, 2 close. */
+static rect_t find_btn_rect(const window_t *w, int k)
+{
+    const rect_t f = find_field_rect(w);
+    return k == 2 ? rect_make(w->content->w - 38, f.y, 28, f.h) : rect_make(f.x + f.w + 100 + k * 34, f.y, 30, f.h);
+}
+
+/* -- bookmarks -------------------------------------------------------------------------------- */
+
+static int bookmarked(const char *url)
+{
+    char    *data;
+    uint64_t len;
+    if (url[0] == '\0' || vfs_read_file(BOOKMARKS, NULL, &data, &len) != VFS_OK) {
+        return 0;
+    }
+    const size_t ul = strlen(url);
+    int          found = 0;
+    for (char *line = data; line < data + len && !found;) {
+        char *end = line;
+        while (end < data + len && *end != '\n') {
+            end++;
+        }
+        found = (size_t)(end - line) > ul && memcmp(line, url, ul) == 0 && line[ul] == '\t';
+        line  = end + 1;
+    }
+    kfree(data);
+    return found;
+}
+
+/* The page in front kept, or let go if it was. */
+static void toggle_bookmark(window_t *w)
+{
+    web_t *b = W(w);
+    if (b == NULL || b->url[0] == '\0' || strcmp(b->url, HOME) == 0) {
+        return;
+    }
+    char    *data = NULL;
+    uint64_t len  = 0;
+    vfs_read_file(BOOKMARKS, NULL, &data, &len);
+    const size_t ul   = strlen(b->url);
+    char        *out  = kmalloc(len + URL_MAX + 200);
+    size_t       o    = 0;
+    int          had  = 0;
+    if (out == NULL) {
+        kfree(data);
+        return;
+    }
+    for (char *line = data; data != NULL && line < data + len;) {
+        char *end = line;
+        while (end < data + len && *end != '\n') {
+            end++;
+        }
+        const size_t n = (size_t)(end - line);
+        if (n > ul && memcmp(line, b->url, ul) == 0 && line[ul] == '\t') {
+            had = 1;
+        } else if (n > 0) {
+            memcpy(out + o, line, n);
+            o += n;
+            out[o++] = '\n';
+        }
+        line = end + 1;
+    }
+    if (!had) {
+        const char *title = b->page != NULL && b->page->doc.title[0] != '\0' ? b->page->doc.title : b->url;
+        o += (size_t)ksnprintf(out + o, URL_MAX + 200, "%s\t%.150s\n", b->url, title);
+    }
+    vfs_mkdir_p(NYSH_HOME "/.config", NULL);
+    vfs_write_file(BOOKMARKS, NULL, out, o, 0);
+    kfree(out);
+    kfree(data);
+    gui_notify(had ? "Bookmark removed" : "Bookmarked", had ? "It is no longer on the start page." : "It is on the start page now.");
+}
+
+/* -- finding in the page ---------------------------------------------------------------------- */
+
+static int lower_c(int ch)
+{
+    return ch >= 'A' && ch <= 'Z' ? ch + 32 : ch;
+}
+
+static void find_matches(window_t *w)
+{
+    bw_t   *bw = BW(w);
+    web_t  *b  = W(w);
+    bw->nmatch = 0;
+    if (b == NULL || b->page == NULL || bw->qn == 0) {
+        return;
+    }
+    const page_t *p = b->page;
+    for (int i = 0; i < p->nitems && bw->nmatch < MATCH_MAX; i++) {
+        const item_t *it = &p->items[i];
+        if (it->kind != IT_TEXT) {
+            continue;
+        }
+        for (int k = 0; k + bw->qn <= it->len && bw->nmatch < MATCH_MAX; k++) {
+            int j = 0;
+            while (j < bw->qn && lower_c((unsigned char)it->text[k + j]) == lower_c((unsigned char)bw->q[j])) {
+                j++;
+            }
+            if (j == bw->qn) {
+                bw->m[bw->nmatch].item = i, bw->m[bw->nmatch].off = k, bw->nmatch++;
+                k += bw->qn - 1;
+            }
+        }
+    }
+    bw->match = bw->match < bw->nmatch ? bw->match : 0;
+}
+
+static void scroll_to(window_t *w, int s);
+
+static void show_match(window_t *w)
+{
+    bw_t  *bw = BW(w);
+    web_t *b  = W(w);
+    if (bw->nmatch == 0 || b->page == NULL) {
+        return;
+    }
+    const item_t *it = &b->page->items[bw->m[bw->match].item];
+    if (it->y < b->scroll + 20 || it->y + it->h > b->scroll + page_h(w) - 20) {
+        scroll_to(w, it->y - page_h(w) / 3);
     }
 }
 
@@ -933,16 +1260,105 @@ static void w_draw(window_t *w, canvas_t *c)
             gfx_rrect(c, cw - 9, top + 4 + pos, 6, thumb, 3, gfx_rgba(0x30333C, b->dragging_bar ? 150 : 90));
         }
     }
+    bw_t *bw = BW(w);
+    /* What was found, marked over the text: the one picked stronger. */
+    if (p != NULL && bw->find && bw->nmatch > 0) {
+        canvas_t pc = canvas_sub(c, 0, top, cw - 12, ph);
+        for (int i = 0; i < bw->nmatch; i++) {
+            const item_t *it = &p->items[bw->m[i].item];
+            if (it->y + it->h < b->scroll || it->y > b->scroll + ph) {
+                continue;
+            }
+            int x0, mw;
+            if (it->font == FONT_MONO) {
+                x0 = it->x + bw->m[i].off * 8, mw = bw->qn * 8;
+            } else {
+                x0 = it->x + text_width_n(face_of(it->font), it->size, it->text, bw->m[i].off, 0);
+                mw = text_width_n(face_of(it->font), it->size, it->text + bw->m[i].off, bw->qn, 0);
+            }
+            gfx_rrect(&pc, x0 - 1, it->y - b->scroll, mw + 2, it->h, 3,
+                      i == bw->match ? gfx_rgba(0xFF9632, 150) : gfx_rgba(0xFFD54F, 120));
+        }
+    }
+    const int ch0 = chrome_h(w);
     if (b->secure && !b->verified && p != NULL) {
-        gfx_fill(c, 0, BAR_H, cw, STATUS_H, GFX_RGB(0xFFF1D6));
+        gfx_fill(c, 0, ch0, cw, STATUS_H, GFX_RGB(0xFFF1D6));
         char line[160];
         ksnprintf(line, sizeof(line), "Not verified: %s. Anyone on the way could read or change this page.", b->trust);
-        text_draw_ex(c, face_regular, 12, 14, BAR_H + 16, GFX_RGB(0x8A5A00), line, 0, cw - 28);
+        text_draw_ex(c, face_regular, 12, 14, ch0 + 16, GFX_RGB(0x8A5A00), line, 0, cw - 28);
+    }
+
+    /* The tabs, and a + for another. */
+    gfx_fill(c, 0, 0, cw, TABS_H, GFX_RGB(0xE4E6EC));
+    for (int i = 0; i < bw->n; i++) {
+        const rect_t r  = tab_rect(w, i);
+        const web_t *t  = bw->tab[i];
+        const int    on = i == bw->cur;
+        if (on) {
+            gfx_rrect(c, r.x, r.y, r.w, r.h + 10, 9, GFX_RGB(0xF3F4F8));
+        } else if (bw->hover_tab == i) {
+            gfx_rrect(c, r.x, r.y, r.w, r.h - 3, 9, gfx_rgba(0xFFFFFF, 120));
+        }
+        const char *title = t->page != NULL && t->page->doc.title[0] != '\0' ? t->page->doc.title
+                            : t->load != NULL                                ? "Loading\xE2\x80\xA6"
+                                                                             : "New Tab";
+        const int loading = t->load != NULL && !t->load->done;
+        if (loading) {
+            gfx_circle(c, FX(r.x + 14), FX(r.y + r.h / 2), FX(4), GFX_RGB(ui_accent));
+        }
+        text_draw_ex(c, on ? face_bold : face_regular, 12, r.x + (loading ? 26 : 12), r.y + r.h / 2 + 4,
+                     GFX_RGB(on ? 0x1D2027 : 0x4F5563), title, 0, r.w - (loading ? 26 : 12) - 28);
+        const rect_t x = tab_close_rect(r);
+        if (bw->hover_close == i) {
+            gfx_rrect(c, x.x, x.y, x.w, x.h, 5, gfx_rgba(0x1D2027, 30));
+        }
+        if (on || bw->hover_tab == i) {
+            text_draw_centered(c, face_regular, 15, x.x + x.w / 2, x.y + x.h / 2 + 5, GFX_RGB(0x5A5F6B), "\xC3\x97");
+        }
+    }
+    if (bw->n < TABS_MAX) {
+        const rect_t pr = plus_rect(w);
+        if (bw->hover_plus) {
+            gfx_rrect(c, pr.x, pr.y, pr.w, pr.h, 6, gfx_rgba(0x1D2027, 20));
+        }
+        ui_glyph(c, GLYPH_PLUS, pr.x + pr.w / 2, pr.y + pr.h / 2, 12, GFX_RGB(0x4F5563));
+    }
+
+    /* The find bar. */
+    if (bw->find) {
+        const int fy = TABS_H + BAR_H;
+        gfx_fill(c, 0, fy, cw, FIND_H, GFX_RGB(0xF3F4F8));
+        gfx_fill(c, 0, fy + FIND_H - 1, cw, 1, GFX_RGB(0xDCDFE6));
+        const rect_t f = find_field_rect(w);
+        gfx_rrect(c, f.x, f.y, f.w, f.h, 8, GFX_RGB(0xFFFFFF));
+        gfx_rrect_stroke(c, f.x, f.y, f.w, f.h, 8, GFX_RGB(bw->find_typing ? ui_accent : 0xD7DAE2));
+        const int qw = bw->qn > 0 ? text_draw_ex(c, face_regular, 13, f.x + 10, f.y + f.h / 2 + 5, GFX_RGB(0x1D2027), bw->q, 0, f.w - 20)
+                                  : (text_draw(c, face_regular, 13, f.x + 10, f.y + f.h / 2 + 5, GFX_RGB(0x9AA0AD), "Find in the page"), 0);
+        if (bw->find_typing) {
+            gfx_fill(c, f.x + 10 + qw + 1, f.y + 6, 2, f.h - 12, GFX_RGB(ui_accent));
+        }
+        char count[32] = "";
+        if (bw->qn > 0) {
+            if (bw->nmatch == 0) {
+                ksnprintf(count, sizeof(count), "No matches");
+            } else {
+                ksnprintf(count, sizeof(count), "%d of %d%s", bw->match + 1, bw->nmatch, bw->nmatch == MATCH_MAX ? "+" : "");
+            }
+        }
+        text_draw(c, face_regular, 12, f.x + f.w + 12, f.y + f.h / 2 + 4, GFX_RGB(bw->qn > 0 && bw->nmatch == 0 ? 0xC0392B : 0x6C7180), count);
+        for (int k = 0; k < 3; k++) {
+            const rect_t r = find_btn_rect(w, k);
+            if (k == 2) {
+                text_draw_centered(c, face_regular, 15, r.x + r.w / 2, r.y + r.h / 2 + 5, GFX_RGB(0x5A5F6B), "\xC3\x97");
+            } else {
+                ui_glyph(c, k == 0 ? GLYPH_BACK : GLYPH_FORWARD, r.x + r.w / 2, r.y + r.h / 2, 12, GFX_RGB(0x3A3E49));
+            }
+        }
     }
 
     /* The toolbar. */
-    gfx_fill(c, 0, 0, cw, BAR_H, GFX_RGB(0xF3F4F8));
-    gfx_fill(c, 0, BAR_H - 1, cw, 1, GFX_RGB(0xDCDFE6));
+    gfx_fill(c, 0, TABS_H, cw, BAR_H, GFX_RGB(0xF3F4F8));
+    gfx_fill(c, 0, TABS_H + BAR_H - 1, cw, 1, GFX_RGB(0xDCDFE6));
     for (int k = B_BACK; k <= B_HOME; k++) {
         const rect_t r       = btn_rect(w, k);
         const int    enabled = k == B_BACK ? b->nback > 0 : k == B_FWD ? b->nfwd > 0 : 1;
@@ -971,7 +1387,17 @@ static void w_draw(window_t *w, canvas_t *c)
             tx += 20;
         }
     }
-    canvas_t ac = canvas_sub(c, tx, a.y, a.x + a.w - tx - 14, a.h);
+    /* The star: this page kept, or not yet. */
+    if (!b->addr_focus && b->url[0] != '\0' && strcmp(b->url, HOME) != 0) {
+        const rect_t sr = star_rect(w);
+        const int    on = bookmarked(b->url);
+        if (bw->hover_star) {
+            gfx_rrect(c, sr.x, sr.y, sr.w, sr.h, 8, GFX_RGB(0xEEF0F4));
+        }
+        text_draw_centered(c, face_regular, 17, sr.x + sr.w / 2, sr.y + sr.h / 2 + 6, GFX_RGB(on ? 0xF5A623 : 0x9AA0AD),
+                           on ? "\xE2\x98\x85" : "\xE2\x98\x86");
+    }
+    canvas_t ac = canvas_sub(c, tx, a.y, a.x + a.w - tx - 50, a.h);
     if (b->addr_focus) {
         if (b->addr_all && b->addr_len > 0) {
             const int sw = text_width(face_regular, 14, b->addr);
@@ -1007,7 +1433,7 @@ static void w_draw(window_t *w, canvas_t *c)
     if (b->load != NULL && !b->load->done) {
         const uint64_t ms   = (timer_now_ns() - b->load_t0) / 1000000;
         const int      span = (int)((uint64_t)cw * (ms < 9000 ? ms + 300 : 9300) / 10000);
-        gfx_fill(c, 0, BAR_H - 2, span, 2, GFX_RGB(ui_accent));
+        gfx_fill(c, 0, TABS_H + BAR_H - 2, span, 2, GFX_RGB(ui_accent));
     }
     /* Where a link goes, at the foot of the page. */
     if (p != NULL && b->hover_link >= 0 && b->hover_link < p->nlinks) {
@@ -1112,22 +1538,101 @@ static void type_into(char *buf, size_t cap, int *len, const gui_event_t *e)
     buf[*len] = '\0';
 }
 
+/* What is under the pointer in the tabs and the star: 1 if any changed. */
+static int chrome_hover(window_t *w, int x, int y)
+{
+    bw_t     *bw  = BW(w);
+    const int was = bw->hover_tab * 1000 + bw->hover_close * 10 + bw->hover_plus * 3 + bw->hover_star;
+    bw->hover_tab = bw->hover_close = -1;
+    bw->hover_plus = bw->hover_star = 0;
+    if (y >= 0 && y < TABS_H) {
+        for (int i = 0; i < bw->n; i++) {
+            const rect_t r = tab_rect(w, i);
+            if (rect_contains(r, x, y)) {
+                bw->hover_tab   = i;
+                bw->hover_close = rect_contains(tab_close_rect(r), x, y) ? i : -1;
+            }
+        }
+        bw->hover_plus = bw->n < TABS_MAX && rect_contains(plus_rect(w), x, y);
+    }
+    bw->hover_star = rect_contains(star_rect(w), x, y);
+    return was != bw->hover_tab * 1000 + bw->hover_close * 10 + bw->hover_plus * 3 + bw->hover_star;
+}
+
+static void open_find(window_t *w)
+{
+    bw_t *bw        = BW(w);
+    bw->find        = 1;
+    bw->find_typing = 1;
+    W(w)->addr_focus = 0;
+    find_matches(w);
+    show_match(w);
+    gui_redraw(w);
+}
+
+static void find_step(window_t *w, int back)
+{
+    bw_t *bw = BW(w);
+    if (bw->nmatch == 0) {
+        return;
+    }
+    bw->match = (bw->match + (back ? bw->nmatch - 1 : 1)) % bw->nmatch;
+    show_match(w);
+    gui_redraw(w);
+}
+
 static void w_event(window_t *w, const gui_event_t *e)
 {
+    bw_t     *bw  = BW(w);
     web_t    *b   = W(w);
     page_t   *p   = b->page;
     const int top = page_top(w);
     switch (e->type) {
     case GUI_MOUSE_DOWN: {
-        if (e->y < BAR_H) {
+        chrome_hover(w, e->x, e->y);
+        if (e->y < TABS_H) {
+            if (bw->hover_close >= 0) {
+                tab_close(w, bw->hover_close);
+            } else if (bw->hover_tab >= 0) {
+                tab_switch(w, bw->hover_tab);
+            } else if (bw->hover_plus) {
+                tab_open(w, HOME, 1);
+                press(w, B_ADDR);
+            }
+            gui_redraw(w);
+            break;
+        }
+        if (bw->find && e->y >= TABS_H + BAR_H && e->y < TABS_H + BAR_H + FIND_H) {
+            if (rect_contains(find_field_rect(w), e->x, e->y)) {
+                bw->find_typing = 1;
+                b->addr_focus   = 0;
+            } else if (rect_contains(find_btn_rect(w, 0), e->x, e->y)) {
+                find_step(w, 1);
+            } else if (rect_contains(find_btn_rect(w, 1), e->x, e->y)) {
+                find_step(w, 0);
+            } else if (rect_contains(find_btn_rect(w, 2), e->x, e->y)) {
+                bw->find = 0, bw->find_typing = 0;
+            }
+            gui_redraw(w);
+            break;
+        }
+        if (e->y < TABS_H + BAR_H) {
+            if (bw->hover_star && !b->addr_focus) {
+                toggle_bookmark(w);
+                gui_redraw(w);
+                break;
+            }
             const int k = btn_at(w, e->x, e->y);
             press(w, k);
             if (k != B_ADDR) {
                 b->addr_focus = 0;
+            } else {
+                bw->find_typing = 0;
             }
             break;
         }
-        b->addr_focus = 0;
+        b->addr_focus   = 0;
+        bw->find_typing = 0;
         if (p != NULL && p->height > page_h(w) && e->x >= w->content->w - 12) {
             b->dragging_bar = 1;
             b->drag_y0      = e->y;
@@ -1196,7 +1701,16 @@ static void w_event(window_t *w, const gui_event_t *e)
             node_t   *f;
             const int link = layout_hit(p, e->x, e->y - top + b->scroll, &f);
             if (link == b->pressed_link) {
-                follow(w, link);
+                /* With Ctrl or the middle button: a tab of its own, behind. */
+                if ((e->button & MOUSE_MIDDLE) || (input_modifiers() & MOD_CTRL)) {
+                    char url[URL_MAX];
+                    const char *href = p->links[link].href;
+                    if (href[0] != '#' && url_resolve(p->doc.base, href, url, sizeof(url))) {
+                        tab_open(w, url, 0);
+                    }
+                } else {
+                    follow(w, link);
+                }
             }
         }
         b->pressed_link = -1;
@@ -1212,8 +1726,9 @@ static void w_event(window_t *w, const gui_event_t *e)
             node_t *f;
             link = layout_hit(p, e->x, e->y - top + b->scroll, &f);
         }
-        const int hb = e->y < BAR_H ? btn_at(w, e->x, e->y) : B_NONE;
-        if (link != b->hover_link || hb != b->hover_btn) {
+        const int hb      = e->y >= TABS_H && e->y < TABS_H + BAR_H ? btn_at(w, e->x, e->y) : B_NONE;
+        const int changed = chrome_hover(w, e->x, e->y);
+        if (link != b->hover_link || hb != b->hover_btn || changed) {
             b->hover_link = link;
             b->hover_btn  = hb;
             gui_set_cursor(hb == B_ADDR ? CURSOR_TEXT : CURSOR_ARROW);
@@ -1222,7 +1737,7 @@ static void w_event(window_t *w, const gui_event_t *e)
         break;
     }
     case GUI_LEAVE:
-        if (b->hover_link >= 0 || b->hover_btn != B_NONE) {
+        if (chrome_hover(w, -1, -1) || b->hover_link >= 0 || b->hover_btn != B_NONE) {
             b->hover_link = -1;
             b->hover_btn  = B_NONE;
             gui_redraw(w);
@@ -1230,8 +1745,60 @@ static void w_event(window_t *w, const gui_event_t *e)
         break;
     case GUI_WHEEL: scroll_to(w, b->scroll + e->wheel * 60); break;
     case GUI_KEY: {
-        const uint16_t k = e->key;
-        if ((e->mods & MOD_CTRL) && (k == 'l' || k == 'L')) {
+        const uint16_t k    = e->key;
+        const int      ctrl = (e->mods & MOD_CTRL) != 0;
+        /* Ctrl and a letter comes as the letter's control code. */
+        if (k == 0x14 || (ctrl && (k == 't' || k == 'T'))) {
+            tab_open(w, HOME, 1);
+            press(w, B_ADDR);
+            break;
+        }
+        if (k == 0x17 || (ctrl && (k == 'w' || k == 'W'))) {
+            tab_close(w, bw->cur);
+            break;
+        }
+        if (ctrl && (k == '\t' || k == KEY_SHIFT_TAB) && bw->n > 1) {
+            tab_switch(w, (bw->cur + (k == '\t' && !(e->mods & MOD_SHIFT) ? 1 : bw->n - 1)) % bw->n);
+            break;
+        }
+        if (k == 0x06 || (ctrl && (k == 'f' || k == 'F'))) {
+            open_find(w);
+            break;
+        }
+        if (k == 0x04 || (ctrl && (k == 'd' || k == 'D'))) {
+            toggle_bookmark(w);
+            gui_redraw(w);
+            break;
+        }
+        if (k == KEY_F1 + 2) {
+            find_step(w, (e->mods & MOD_SHIFT) != 0);
+            break;
+        }
+        if (bw->find && bw->find_typing) {
+            if (k == 0x1B) {
+                bw->find = 0, bw->find_typing = 0;
+            } else if (k == '\n') {
+                find_step(w, (e->mods & MOD_SHIFT) != 0);
+            } else if (k == '\b' || (k >= 32 && k < 0x7F)) {
+                if (k == '\b') {
+                    bw->qn = bw->qn > 0 ? bw->qn - 1 : 0;
+                } else if (bw->qn + 1 < (int)sizeof(bw->q)) {
+                    bw->q[bw->qn++] = (char)k;
+                }
+                bw->q[bw->qn] = '\0';
+                bw->match     = 0;
+                find_matches(w);
+                show_match(w);
+            }
+            gui_redraw(w);
+            break;
+        }
+        if (k == 0x1B && bw->find) {
+            bw->find = 0;
+            gui_redraw(w);
+            break;
+        }
+        if (k == 0x0C || (ctrl && (k == 'l' || k == 'L'))) {
             press(w, B_ADDR);
             break;
         }
@@ -1349,7 +1916,7 @@ static void adopt_images(window_t *w)
     }
 }
 
-static void w_tick(window_t *w)
+static void tick_tab(window_t *w, int front)
 {
     web_t  *b = W(w);
     load_t *l = b->load;
@@ -1371,7 +1938,10 @@ static void w_tick(window_t *w)
             b->want_scroll = 0;
         }
         set_addr(b, b->url);
-        gui_set_title(w, p->doc.title[0] != '\0' ? p->doc.title : "Web");
+        if (front) {
+            gui_set_title(w, p->doc.title[0] != '\0' ? p->doc.title : "Web");
+            find_matches(w);
+        }
         if (p->width != page_w(w)) {
             b->relayout = 1;
         }
@@ -1392,46 +1962,67 @@ static void w_tick(window_t *w)
         b->last_layout_ms = now;
         layout_page(b->page, page_w(w));
         scroll_to(w, b->scroll);
+        if (front) {
+            find_matches(w);
+        }
         gui_redraw(w);
     }
     if (b->load != NULL && !b->load->done) {
-        gui_redraw(w); /* the line under the toolbar grows */
+        gui_redraw(w); /* the line under the toolbar grows; a tab's dot shows */
     }
+}
+
+/* Each tab in turn as the one W() means: the code above is a tab's. */
+static void w_tick(window_t *w)
+{
+    bw_t *bw = BW(w);
+    if (bw == NULL) {
+        return;
+    }
+    const int front = bw->cur;
+    for (int i = 0; i < bw->n; i++) {
+        bw->cur = i;
+        tick_tab(w, i == front);
+    }
+    bw->cur = front;
 }
 
 static void w_resized(window_t *w)
 {
-    web_t *b = W(w);
-    if (b->page != NULL && b->page->width != page_w(w)) {
-        b->relayout = 1;
+    bw_t *bw = BW(w);
+    for (int i = 0; bw != NULL && i < bw->n; i++) {
+        if (bw->tab[i]->page != NULL && bw->tab[i]->page->width != page_w(w)) {
+            bw->tab[i]->relayout = 1;
+        }
     }
     gui_redraw(w);
 }
 
 static void w_open(window_t *w)
 {
-    web_t *b = kzalloc(sizeof(web_t));
-    w->priv  = b;
-    if (b == NULL) {
+    bw_t *bw = kzalloc(sizeof(bw_t));
+    w->priv  = bw;
+    if (bw == NULL) {
         return;
     }
-    b->hover_link   = -1;
-    b->pressed_link = -1;
-    w->title_bg     = 0xF3F4F8;
-    net_info_t n;
-    net_info(&n);
-    navigate(w, HOME, HTTP_GET, NULL, 0);
+    bw->hover_tab = bw->hover_close = -1;
+    w->title_bg   = 0xE4E6EC;
+    if (tab_open(w, HOME, 1) < 0) {
+        kfree(bw);
+        w->priv = NULL;
+    }
 }
 
 static void w_close(window_t *w)
 {
-    web_t *b = W(w);
-    if (b == NULL) {
+    bw_t *bw = BW(w);
+    if (bw == NULL) {
         return;
     }
-    drop_load(b);
-    free_page(b->page);
-    kfree(b);
+    for (int i = 0; i < bw->n; i++) {
+        tab_free(bw->tab[i]);
+    }
+    kfree(bw);
     w->priv = NULL;
 }
 

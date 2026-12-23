@@ -611,6 +611,14 @@ that is not a page downloads into `~/Downloads`. The lock is green when TLS
 1.3 and the certificate both check out. It is orange when the certificate
 does not, with a line saying why, and absent for plain HTTP.
 
+Up to eight pages open as tabs, each with its own history and its own load,
+which goes on whether the tab is in front or behind. Ctrl+T opens one, Ctrl+W
+closes one, Ctrl+Tab moves between them, and a link clicked with Ctrl or the
+middle button opens in a new tab behind. Ctrl+F finds in the page: every
+match is marked, "3 of 12" shows, Enter, Shift+Enter or F3 moves on, and the
+one picked is scrolled to. The star in the address bar, or Ctrl+D, keeps the
+page in `~/.config/bookmarks`, and the start page shows what is kept.
+
 It depends on no one's service. The start page is its own, and searches go
 to DuckDuckGo's plain-HTML edition, which needs no script and keeps no
 history. There is no JavaScript, no cookie store, and nothing is written
