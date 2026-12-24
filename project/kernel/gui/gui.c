@@ -544,7 +544,8 @@ static void run_requests(void)
             const app_t       *app = gui_app_by_name(r->text[0]);
             const gui_entry_t *entry;
             vfs_node_t        *node;
-            if (strncmp(r->text[0], "http://", 7) == 0 || strncmp(r->text[0], "https://", 8) == 0) {
+            if (strncmp(r->text[0], "http://", 7) == 0 || strncmp(r->text[0], "https://", 8) == 0 ||
+                strncmp(r->text[0], "file://", 7) == 0) {
                 web_open_url(r->text[0]);
             } else if (app != NULL) {
                 gui_open(app);

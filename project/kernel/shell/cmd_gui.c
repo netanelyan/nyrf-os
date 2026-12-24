@@ -53,7 +53,8 @@ static int cmd_open(int argc, char **argv)
     }
     int status = 0;
     for (int i = 1; i < argc; i++) {
-        if (strncmp(argv[i], "http://", 7) == 0 || strncmp(argv[i], "https://", 8) == 0) {
+        if (strncmp(argv[i], "http://", 7) == 0 || strncmp(argv[i], "https://", 8) == 0 ||
+            strncmp(argv[i], "file://", 7) == 0) {
             gui_request(GUI_REQ_OPEN, 0, argv[i], NULL); /* in Web */
             continue;
         }
