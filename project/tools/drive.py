@@ -12,6 +12,9 @@ Each STEP is one action, in order:
                     (QEMU's sendkey names: ret, esc, tab, ctrl-t, alt-tab,
                     shift-a, f5, up, down, spc, backspace ...)
     keys:TEXT       TEXT typed on the PS/2 keyboard, a character at a time
+    keydown:NAME    a key pressed and held, for games (QEMU's key codes:
+    keyup:NAME      a, shift, spc, ret, esc, up, left ...), and let go
+    hold:NAME,MS    a key held for MS milliseconds
     abs:X,Y         the pointer to X,Y on the screen, in pixels
     btn:B,down|up   a mouse button: left, right or middle
     click:X,Y       move there, press and release the left button
@@ -200,6 +203,12 @@ class Session:
             self.button(b, True)
             self.button(b, False)
 
+    def hold_key(self, name, down):
+        """A key pressed or let go on its own - sendkey does both at once,
+        and a game wants a key held while it walks."""
+        self.qmp.call("input-send-event", events=[
+            {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": name}}}])
+
     # -- steps ----------------------------------------------------------------------------
 
     def shot(self, name):
@@ -229,6 +238,13 @@ class Session:
             for ch in arg:
                 self.hmp.cmd("sendkey " + keyname(ch))
                 time.sleep(0.02)
+        elif kind in ("keydown", "keyup"):
+            self.hold_key(arg, kind == "keydown")
+        elif kind == "hold":
+            name, ms = arg.split(",")
+            self.hold_key(name, True)
+            time.sleep(int(ms) / 1000.0)
+            self.hold_key(name, False)
         elif kind == "abs":
             x, y = (int(v) for v in arg.split(","))
             self.move(x, y)
