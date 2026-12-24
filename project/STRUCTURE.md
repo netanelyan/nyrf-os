@@ -120,6 +120,26 @@ tools/                            check.py (the make check harness), drive.py (a
 rootfs/                           the initrd: /etc/nyshrc, /home/root, the fonts
 userland/                         user programs: lib/ (crt0, libc, math, gui), bin/ (into /bin),
                                   apps/<name>/ (a program of several files), include/gui.h (windows)
+userland/apps/outbound/           Outbound, the driving game, and its software renderer:
+    ├── ob.h                      the shared state (G) and every file's functions
+    ├── main.c                    the window, the keys, the frame; --bench, --shot, --icon
+    ├── road.c                    the road's heading function, lanes, the terrain rings, probe()
+    ├── chunk.c, world.h          180 m chunks streamed in stages; road, paint, barrier, ground
+    ├── scenery.c                 hedges, gorse, stone, trees, villages, the church, the city
+    ├── render3d.c, r3d.h         meshes, the camera, clipping, the scanline fill, 1/z depth, fog
+    ├── mesh.c, mesh.h            primitives lit as they are made (boxes, cones, polyhedra)
+    ├── facade.c                  windows and roof tiles as palettised pictures
+    ├── sky.c, post.c             the sky dome on a coarse grid; vignette, scaling into the window
+    ├── weather.c                 the four conditions, three.js's lighting and ACES, the road's
+    │                             sheen, metal and paint, rain and snow
+    ├── car.h, carspec.c, car.c   the eight cars' specs; their meshes, lit each frame; traffic's
+    ├── physics.c, drivetrain.c   the car and the engine, clutch and gearbox, as the original's
+    ├── traffic.c, autopilot.c    the other cars; the autopilot
+    ├── camera.c                  chase, high and wide, bonnet, the showroom
+    ├── engine_sound.c            the Web Audio graph, synthesised: saws, noise, biquads
+    ├── hud.c, menu.c, text.c     the cluster and the route; the picker; the kernel's text
+    ├── png.c                     a PNG writer (the icon, screenshots)
+    └── host/                     the same sources built on the development machine
 ```
 
 ## Read them in this order

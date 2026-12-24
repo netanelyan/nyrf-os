@@ -474,7 +474,7 @@ when a command is not a builtin: `hello`, or a path like `./a.out`.
   `calc [expression]` (doubles: `calc 2*pi*sqrt(2)`, or a line at a time),
   `mandel [x y zoom]` (the Mandelbrot set in colour, two pixels to a
   character), `fputest [copies [seconds]]`, `fstest` (each file call,
-  tried and checked), `windemo` and `cc`.
+  tried and checked), `windemo`, `outbound` and `cc`.
 
 ### Windows of their own
 
@@ -509,6 +509,49 @@ frames a second, text, a dot that follows the pointer, a chirp on a click.
 
 Programs of more than one file live in `userland/apps/<name>/`, every `.c`
 there linked into `/bin/<name>`.
+
+### Outbound: a driving game, and a renderer for it
+
+[`userland/apps/outbound/`](userland/apps/outbound/) is the student's
+browser game [Outbound](https://github.com/netanelyan/outbound) ported to
+nyrf: an endless procedural road, eight cars, a manual gearbox you can
+stall and money-shift, traffic, an autopilot and four kinds of weather.
+It is in the launcher (Games), or `outbound` in the shell.
+
+The original is three.js on WebGL; nyrf has no GPU, so the port is the
+simulation translated line for line - the road's heading function, the
+terrain rings, villages, forest, city and autobahn, the engine as a
+rotating inertia against a clutch, the traffic and autopilot rules, every
+constant - on a software renderer of its own:
+
+- **Baked light.** Each 180 m chunk is built (over several frames, a few
+  milliseconds at a time) into cells of meshes whose vertices carry their
+  lit, tone-mapped colour: three.js's Lambert, ACES filmic and sRGB, worked
+  out once. A frame is a transform, a fog factor from a table by depth,
+  and a scanline fill with a 1/z depth buffer and the pixel-centre rule.
+  Cells are culled by sphere and drawn at three levels of detail.
+- **What varies by view** is done per frame: the road's sheen (the low sun,
+  a wet road's sky, GGX and three's split-sum approximation), the cars'
+  paint, glass and chrome, and the sky, which is the original's dome
+  shader evaluated on a grid every fourth pixel behind everything drawn.
+- **Windows and tiles** are pictures reduced to 31-colour palettes, each
+  face given its palette already lit, so the fill looks colours up,
+  perspective-correct; far away a face takes the picture's average.
+- **The picture** is the window's 16:9 divided by a whole number near the
+  quality's target, so scaling it up repeats pixels and is nearly free.
+  The HUD is drawn over it in the desktop's TrueType.
+- **The sound** is the original's Web Audio graph - three detuned
+  band-limited sawtooths through a low-pass that opens with the revs, and
+  filtered noise for wind, tyres and a grinding gearbox - a sample at a
+  time, about 80 ms ahead of the card.
+
+At the default 960 by 540 window (480 by 270 inside it) a frame takes 13
+ms under WHPX: 3.5 ms for the world, 2 for the cars, 2 for paint, decals
+and sky, 0.8 for the HUD's text and 1.8 to present. `outbound --bench`
+measures it; `--car`, `--road`, `--weather`, `--traffic`, `--manual`,
+`--autopilot`, `--cam`, `--quality`, `--at village`, `--seconds`, `--shot`
+and `--debug` set up a scene without the menu. `host/` builds the same
+sources on the development machine and renders frames to PNG.
 
 ### cc: C, compiled on nyrf
 
@@ -1128,6 +1171,7 @@ a calibration error that a 10 ms window cannot.
 | `kernel/net/claude.c` | Claude, over the Messages API, streamed |
 | `userland/include/gui.h`, `userland/lib/gui.c` | a program's side of its window: events, drawing, text, sound |
 | `userland/apps/` | programs of more than one file |
+| `userland/apps/outbound/` | Outbound, the driving game, and its software renderer |
 | `rootfs/` | what the initrd holds: start-up files, the home directory, fonts |
 | `kernel/shell/arith.c` | `$(( ))`: a precedence-climbing evaluator for 64-bit integers |
 | `kernel/lib/fmt.c`, `string.c` | a freestanding `vsnprintf`; `mem*` and `str*` |
