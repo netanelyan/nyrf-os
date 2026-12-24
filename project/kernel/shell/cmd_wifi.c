@@ -59,8 +59,15 @@ static int wait_state(int a, int b, uint64_t ms, char *reason, size_t cap)
 
 static void show_address(void)
 {
+    /* Just joined, the stack may not have seen the link come up yet - it
+     * looks four times a second - and until it has, the address it shows
+     * is the last network's. Once it has, it asks DHCP again. */
     net_info_t n;
     net_info(&n);
+    for (int i = 0; i < 20 && !n.link && !nysh_interrupted(); i++) {
+        nysh_sleep_ms(100);
+        net_info(&n);
+    }
     if (strcmp(n.driver, "wifi") != 0) {
         if (n.link) {
             term_printf(C_GREY "  address  the stack is on %s (%s): a cable or a phone comes before Wi-Fi" C_RESET "\n",
