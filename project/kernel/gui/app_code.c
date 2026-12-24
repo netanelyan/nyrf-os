@@ -1461,8 +1461,8 @@ static void mouse_down(const gui_event_t *e, const hit_t *h, int mods)
     case H_ACTIVITY: activity_click(h->a); break;
     case H_ACTIVITY_GEAR: {
         static const menu_item_t items[] = {
-            { "Command Palette...", 1, 0 }, { "Settings", 2, 0 }, { "Color Theme", 3, 0 },
-            { "Open Settings File", 4, 0 }, { "Keyboard Shortcuts", 5, 0 },
+            { "Every Command...", 1, 0 }, { "Settings", 2, 0 }, { "Dark or Light", 3, 0 },
+            { "Open the Settings File", 4, 0 }, { "Keyboard Shortcuts", 5, 0 },
         };
         menu_open(screen_x(e->x), screen_y(e->y), items, 5, gear_picked, NULL);
         break;
@@ -1485,7 +1485,7 @@ static void mouse_down(const gui_event_t *e, const hit_t *h, int mods)
         if (right) {
             static const menu_item_t items[] = {
                 { "Close", 1, 0 }, { "Close Others", 2, 0 }, { "", 0, MENU_SEPARATOR }, { "Copy Relative Path", 3, 0 },
-                { "Copy Path", 4, 0 }, { "Reveal in Explorer", 5, 0 }, { "", 0, MENU_SEPARATOR }, { "Split Right", 6, 0 },
+                { "Copy Path", 4, 0 }, { "Show in the Drawer", 5, 0 }, { "", 0, MENU_SEPARATOR }, { "Split Right", 6, 0 },
             };
             menu_open(screen_x(e->x), screen_y(e->y), items, 8, tab_menu_picked, (void *)(intptr_t)((h->a << 8) | h->b));
             break;
