@@ -1,0 +1,25 @@
+11 False True w
+True True True 36
+'first line\nsecond line\nthird\nfourth\n'
+'first line\n' 'second line\n' ['third\n', 'fourth\n']
+['first line', 'second line', 'third', 'fourth']
+5 appended
+'first' 5 ' line\n'
+'fir'
+héllo ☃
+ 8 11
+b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\xff\x00' 12 3 bytes
+b'\x00\x01\x02\x03' b'\x04\x05'
+[('appended', 1), ('first', 1), ('fourth', 1), ('line', 2), ('second', 1), ('third', 1)]
+FileNotFoundError 2 missing.txt
+IsADirectoryError 21
+['data.bin', 'renamed.txt', 'uni.txt']
+[('.', ['sub'], ['data.bin', 'renamed.txt', 'uni.txt']), ('sub', ['deeper'], []), ('sub/deeper', [], ['x.txt'])]
+45 True
+FileExistsError 17
+remove: FileNotFoundError
+['data.bin', 'renamed.txt', 'sub', 'uni.txt'] True
+True
+x True False
+ValueError I/O operation on closed file.
+False

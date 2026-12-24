@@ -14,6 +14,7 @@
  * nyrf.termsize(); with those and the terminal's escapes a program draws a
  * game. */
 
+#include "../lang/dmath.h"
 #include "py.h"
 
 extern int int_max_str_digits;
@@ -938,6 +939,53 @@ static V o_stat(int argc, V *argv, V kw)
     return res;
 }
 
+/* os.walk: every directory under top, top first, as (path, dirnames,
+ * filenames) - made whole before it is returned. */
+static int walk_into(V out, V top)
+{
+    if (!stack_ok()) {
+        return -1;
+    }
+    V dirs = list_new(0), files = list_new(0);
+    for (int i = 0;; i++) {
+        char name[256];
+        int  isdir = 0;
+        int  r     = plat_listdir(cstr(top), i, name, sizeof(name), &isdir);
+        if (r <= 0) {
+            break;
+        }
+        list_append(isdir ? dirs : files, str_cstr(name));
+    }
+    list_append(out, tuple_pack(3, top, dirs, files));
+    for (int64_t i = 0; i < AS_LIST(dirs)->n; i++) {
+        V   d    = AS_LIST(dirs)->items[i];
+        int tail = AS_STR(top)->len > 0 && AS_STR(top)->s[AS_STR(top)->len - 1] == '/';
+        V   sub  = str_fmt("%s%s%s", cstr(top), tail ? "" : "/", cstr(d));
+        if (walk_into(out, sub) < 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static V o_walk(int argc, V *argv, V kw)
+{
+    V top = argc > 0 ? argv[0] : kwarg(kw, "top");
+    if (top == NULL) {
+        return py_raise(Exc_TypeError, "walk() missing required argument 'top'");
+    }
+    top = path_arg(top, "walk");
+    if (top == NULL) {
+        return NULL;
+    }
+    V out = list_new(0);
+    plat_stat_t st;
+    if (plat_stat(cstr(top), &st) == 0 && st.isdir && walk_into(out, top) < 0) {
+        return NULL;
+    }
+    return iter_(out);
+}
+
 static V o_getenv(int argc, V *argv, V kw)
 {
     (void)kw;
@@ -1524,24 +1572,24 @@ static V math_result(double r, double x)
         return math_result(expr, x);                                            \
     }
 
-MATH1(sin, sin(x), (void)0)
-MATH1(cos, cos(x), (void)0)
-MATH1(tan, tan(x), (void)0)
-MATH1(asin, asin(x), if (x < -1 || x > 1) return py_raise(Exc_ValueError, "expected a number in range from -1 up to 1, got %s", cstr(float_repr(float_new(x)))))
-MATH1(acos, acos(x), if (x < -1 || x > 1) return py_raise(Exc_ValueError, "expected a number in range from -1 up to 1, got %s", cstr(float_repr(float_new(x)))))
-MATH1(atan, atan(x), (void)0)
+MATH1(sin, dm_sin(x), (void)0)
+MATH1(cos, dm_cos(x), (void)0)
+MATH1(tan, dm_tan(x), (void)0)
+MATH1(asin, dm_asin(x), if (x < -1 || x > 1) return py_raise(Exc_ValueError, "expected a number in range from -1 up to 1, got %s", cstr(float_repr(float_new(x)))))
+MATH1(acos, dm_acos(x), if (x < -1 || x > 1) return py_raise(Exc_ValueError, "expected a number in range from -1 up to 1, got %s", cstr(float_repr(float_new(x)))))
+MATH1(atan, dm_atan(x), (void)0)
 MATH1(sinh, sinh(x), (void)0)
-MATH1(cosh, cosh(x), (void)0)
+MATH1(cosh, (dm_exp(x) + dm_exp(-x)) / 2, (void)0)
 MATH1(tanh, tanh(x), (void)0)
-MATH1(exp, exp(x), (void)0)
+MATH1(exp, dm_exp(x), (void)0)
 MATH1(fabs, fabs(x), (void)0)
-MATH1(log2, log2(x), if (x <= 0) return py_raise(Exc_ValueError, "expected a positive input"))
-MATH1(log10, log10(x), if (x <= 0) return py_raise(Exc_ValueError, "expected a positive input"))
+MATH1(log2, dm_log2(x), if (x <= 0) return py_raise(Exc_ValueError, "expected a positive input"))
+MATH1(log10, dm_log10(x), if (x <= 0) return py_raise(Exc_ValueError, "expected a positive input"))
 MATH1(degrees, x * 180.0 / M_PI, (void)0)
 MATH1(radians, x * M_PI / 180.0, (void)0)
-MATH1(expm1, exp(x) - 1.0, (void)0)
-MATH1(log1p, log(1.0 + x), if (x <= -1) return py_raise(Exc_ValueError, "expected argument value > -1, got %s", cstr(float_repr(float_new(x)))))
-MATH1(cbrt, x < 0 ? -pow(-x, 1.0 / 3.0) : pow(x, 1.0 / 3.0), (void)0)
+MATH1(expm1, fabs(x) < 1e-5 ? x + x * x / 2 + x * x * x / 6 : dm_exp(x) - 1.0, (void)0)
+MATH1(log1p, fabs(x) < 1e-5 ? x - x * x / 2 + x * x * x / 3 : dm_log(1.0 + x), if (x <= -1) return py_raise(Exc_ValueError, "expected argument value > -1, got %s", cstr(float_repr(float_new(x)))))
+MATH1(cbrt, x < 0 ? -dm_pow(-x, 1.0 / 3.0) : dm_pow(x, 1.0 / 3.0), (void)0)
 
 static V m_sqrt(int argc, V *argv, V kw)
 {
@@ -1575,7 +1623,7 @@ static V m_log(int argc, V *argv, V kw)
                 if (!num_arg(argv[1], &b, "log")) {
                     return NULL;
                 }
-                return float_new(x / log(b));
+                return float_new(x / dm_log(b));
             }
             return float_new(x);
         }
@@ -1593,9 +1641,9 @@ static V m_log(int argc, V *argv, V kw)
         if (b <= 0 || b == 1) {
             return py_raise(b == 1 ? Exc_ZeroDivisionError : Exc_ValueError, b == 1 ? "division by zero" : "math domain error");
         }
-        return float_new(log(x) / log(b));
+        return float_new(dm_log(x) / dm_log(b));
     }
-    return float_new(log(x));
+    return float_new(dm_log(x));
 }
 
 static V m_pow(int argc, V *argv, V kw)
@@ -1611,7 +1659,7 @@ static V m_pow(int argc, V *argv, V kw)
     if (x < 0 && y != floor(y)) {
         return py_raise(Exc_ValueError, "math domain error");
     }
-    return math_result(pow(x, y), x);
+    return math_result(dm_pow(x, y), x);
 }
 
 static V m_atan2(int argc, V *argv, V kw)
@@ -1621,7 +1669,7 @@ static V m_atan2(int argc, V *argv, V kw)
     if (!check_args("atan2", argc, 2, 2) || !num_arg(argv[0], &y, "atan2") || !num_arg(argv[1], &x, "atan2")) {
         return NULL;
     }
-    return float_new(atan2(y, x));
+    return float_new(dm_atan2(y, x));
 }
 
 static V m_hypot(int argc, V *argv, V kw)
@@ -2046,11 +2094,31 @@ static V m_fsum(int argc, V *argv, V kw)
     if (ts.exc != NULL) {
         return NULL;
     }
-    double s = 0;
-    for (int i = np - 1; i >= 0; i--) {
-        s += p[i];
+    /* The partials summed from the top, with the half-way case rounded as
+     * the exact sum says. */
+    double hi = 0, lo = 0;
+    int    n  = np;
+    if (n > 0) {
+        hi = p[--n];
+        while (n > 0) {
+            double x  = hi, y = p[--n];
+            hi        = x + y;
+            double yr = hi - x;
+            lo        = y - yr;
+            if (lo != 0) {
+                break;
+            }
+        }
+        if (n > 0 && ((lo < 0 && p[n - 1] < 0) || (lo > 0 && p[n - 1] > 0))) {
+            double y  = lo * 2;
+            double x  = hi + y;
+            double yr = x - hi;
+            if (y == yr) {
+                hi = x;
+            }
+        }
     }
-    return float_new(s);
+    return float_new(hi);
 }
 
 static V m_prod(int argc, V *argv, V kw)
@@ -2665,6 +2733,7 @@ void modules_init(void)
     mod_fn(os, "replace", o_rename);
     mod_fn(os, "stat", o_stat);
     mod_fn(os, "getenv", o_getenv);
+    mod_fn(os, "walk", o_walk);
     mod_fn(os, "getpid", o_getpid);
     mod_fn(os, "urandom", o_urandom);
     mod_set(os, "sep", str_intern("/"));

@@ -873,7 +873,9 @@ static V b_sum(int argc, V *argv, V kw)
     if (it == NULL) {
         return NULL;
     }
-    double fsum   = 0;
+    /* Floats are added with Neumaier's compensation, as CPython 3.12 does:
+     * sum([0.1] * 10) is 1.0. */
+    double fsum = 0, comp = 0;
     int    floats = 0;
     for (;;) {
         V v = next_(it);
@@ -890,13 +892,20 @@ static V b_sum(int argc, V *argv, V kw)
         if (TYPE(v) == &FloatType && (TYPE(acc) == &FloatType || IS_SMALL(acc) || floats)) {
             if (!floats) {
                 fsum   = TYPE(acc) == &FloatType ? AS_FLOAT(acc) : (double)SMALL(acc);
+                comp   = 0;
                 floats = 1;
             }
-            fsum += AS_FLOAT(v);
+            const double x = AS_FLOAT(v), t = fsum + x;
+            if (fabs(fsum) >= fabs(x)) {
+                comp += (fsum - t) + x;
+            } else {
+                comp += (x - t) + fsum;
+            }
+            fsum = t;
             continue;
         }
         if (floats) {
-            acc    = float_new(fsum);
+            acc    = float_new(comp - comp == 0 ? fsum + comp : fsum);
             floats = 0;
         }
         acc = binop(acc, v, OP_ADD);
@@ -907,7 +916,7 @@ static V b_sum(int argc, V *argv, V kw)
     if (ts.exc != NULL) {
         return NULL;
     }
-    return floats ? float_new(fsum) : acc;
+    return floats ? float_new(comp - comp == 0 ? fsum + comp : fsum) : acc;
 }
 
 static V minmax(int argc, V *argv, V kw, int op, const char *name)

@@ -2337,6 +2337,7 @@ static V names_tuple(const char **v, int n)
 /* A code object for scope s: its body is a list of statements, or one expression (a lambda's). */
 static V make_code(C *c, Scope *s, Node *args, NodeList *body, Node *expr_body, int firstline)
 {
+    (void)args;
     CU cu        = { 0 };
     cu.scope     = s;
     cu.consts    = list_new(0);

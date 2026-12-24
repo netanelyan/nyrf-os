@@ -397,6 +397,98 @@ double dm_cos(double x)
     }
 }
 
+/* sin and cos of x, both in pairs. */
+static void sincos_dd(double x, dd *s, dd *c)
+{
+    int q;
+    dd  r  = reduce(x, &q);
+    dd  sr = sin_series(r), cr = cos_series(r);
+    switch (q) {
+    case 0: *s = sr, *c = cr; break;
+    case 1: *s = cr, *c = neg(sr); break;
+    case 2: *s = neg(sr), *c = neg(cr); break;
+    default: *s = neg(cr), *c = sr; break;
+    }
+}
+
+static dd sqrt_dd(dd a)
+{
+    if (a.hi <= 0) {
+        return mk(0, 0);
+    }
+    const double s = sqrt(a.hi);
+    /* s + (a - s^2) / 2s */
+    dd e = add(a, neg(two_prod(s, s)));
+    return add(mk(s, 0), mk(e.hi / (2 * s), 0));
+}
+
+/* The angle of (x, y): the system's atan2, then one Newton step on
+ * y cos t - x sin t = 0 in pairs. */
+static double atan2_dd(dd y, dd x)
+{
+    const double t0 = atan2(y.hi, x.hi);
+    if (fabs(t0) > 1.6e6 || (y.hi == 0 && x.hi == 0)) {
+        return t0;
+    }
+    dd s, c;
+    sincos_dd(t0, &s, &c);
+    dd f  = add(mul(y, c), neg(mul(x, s)));
+    dd fp = add(mul(y, s), mul(x, c)); /* -f' */
+    if (fp.hi == 0) {
+        return t0;
+    }
+    return add(mk(t0, 0), div_dd(f, fp)).hi;
+}
+
+double dm_atan2(double y, double x)
+{
+    if (x != x || y != y) {
+        return NAN;
+    }
+    if (y - y != 0 || x - x != 0 || y == 0) {
+        return atan2(y, x);
+    }
+    return atan2_dd(mk(y, 0), mk(x, 0));
+}
+
+double dm_atan(double x)
+{
+    if (x != x) {
+        return x;
+    }
+    if (x - x != 0 || fabs(x) < 1e-8) {
+        return atan(x);
+    }
+    return atan2_dd(mk(x, 0), mk(1.0, 0));
+}
+
+double dm_asin(double x)
+{
+    if (!(fabs(x) <= 1)) {
+        return NAN;
+    }
+    if (fabs(x) < 1e-8 || fabs(x) == 1) {
+        return asin(x);
+    }
+    dd c = sqrt_dd(add(mk(1.0, 0), neg(two_prod(x, x))));
+    return atan2_dd(mk(x, 0), c);
+}
+
+double dm_acos(double x)
+{
+    if (!(fabs(x) <= 1)) {
+        return NAN;
+    }
+    if (x == 1) {
+        return 0.0;
+    }
+    if (x == -1) {
+        return acos(-1.0);
+    }
+    dd s = sqrt_dd(add(mk(1.0, 0), neg(two_prod(x, x))));
+    return atan2_dd(s, mk(x, 0));
+}
+
 double dm_tan(double x)
 {
     if (x != x || x - x != 0) {

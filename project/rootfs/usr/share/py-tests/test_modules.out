@@ -1,0 +1,81 @@
+4.0 1.4142135623730951 3.141592653589793 2.718281828459045 6.283185307179586 inf -inf
+3 4 -3 -4 -3 <class 'int'>
+2432902008176640000 6 5 12 9 120 20
+2.718281828459045 1.0 2.0 10.0 3.0 0.6931471805599453 1.6487212707001282
+0.0 1.0 1.0 0.9999999999999999 0.7853981633974483 180.0 3.141592653589793
+0.8414709848078965 0.5403023058681398 1.5574077246549023 0.5235987755982989 1.0471975511965979 0.7853981633974483
+5.0 2.0 1.0 -3.0 1024.0 1.4142135623730951
+True True True True 1.0 1.0
+(0.5, 3.0) (0.5, 4) 8.0 24 5.0
+693.1471805599454 10000000000.0 3.1622776601683795 1.4142135623730951 2.5937424601000023 0.1111111111111111
+ValueError expected a nonnegative input, got -1.0
+True 5
+True True True
+True True 10
+True True
+True
+True True True
+1970-01-01 1971 01:01:01
+<class 'list'> True 3 True True
+written directly
+a/b/c.txt /y c.py /a/b
+('file.tar', '.gz') ('.hidden', '') ('/a', 'b') /a/c
+True False / False
+{"name": "nyrf", "version": 1, "tags": ["os", "python"], "ok": true, "none": null, "pi": 3.14, "nested": {"a": [1, 2]}}
+True {
+  "name": "nyrf",
+  "nested": {
+    "a": [
+      1,
+      2
+    ]
+  },
+  "none": null,
+  "ok": true,
+  "pi": 3.14,
+  "tags": [
+    "os",
+    "python"
+  ],
+  "version": 1
+}
+[1, "two", 3.0, false] "\u00e9\n\"q\"" "é" {"a":1}
+{'x': [1, 2.5, 's', None, True, False], 'y': {'z': -1000.0}} 123 é
+
+JSONDecodeError Expecting property name enclosed in double quotes: line 1 column 2 (char 1)
+TypeError Object of type set is not JSON serializable
+abcdefghijklmnopqrstuvwxyz 0123456789 !"#$% Hello Wide World
+Counter({'i': 4, 's': 4, 'p': 2, 'm': 1}) 4 0 [('i', 4), ('s', 4)] ['i', 'i', 'i', 'i', 'm', 'p', 'p', 's', 's', 's', 's'] 11
+Counter({'a': 5, 'b': 2}) Counter({'a': 6, 'b': 2}) Counter({'b': 2, 'a': 1}) True
+defaultdict(<class 'list'>, {'a': [1, 3], 'b': [2], 'missing': []}) {'a': [1, 3], 'b': [2]} [] 3
+[('e', 1), ('h', 1), ('l', 2), ('o', 1)]
+deque([1, 2, 3]) 0 4 deque([1, 2, 3]) 3 1 3 [3, 2, 1]
+deque([3, 1, 2]) deque([2, 3, 4], maxlen=3) True
+Point(x=1, y=2) 1 2 1 True {'x': 1, 'y': 2} Point(x=10, y=2) ('x', 'y') Point(x=5, y=6)
+3 True 2 True
+OrderedDict({'b': 2}) ['a', 'b'] ('a', 1)
+[10, 12, 14, 16, 18] [1, 2, 'a', 'b'] [1, 2, 3]
+[('a', 1), ('a', 2), ('b', 1), ('b', 2)] [(1, 2), (1, 3), (2, 1), (2, 3), (3, 1), (3, 2)] [('a', 'b'), ('a', 'c'), ('a', 'd'), ('b', 'c'), ('b', 'd'), ('c', 'd')]
+[('a', 'a'), ('a', 'b'), ('b', 'b')] [1, 3, 6, 10] [3, 3, 4]
+[('a', ['a', 'a', 'a']), ('b', ['b', 'b']), ('c', ['c'])] [1, 2] [3, 1]
+[('a', 1), ('b', 2), ('-', 3)] ['x', 'x', 'x'] ['a', 'b', 'a', 'b', 'a']
+[8, 9] [(1, 2), (2, 3)] ['a', 'c'] [(0, 1, 2), (3, 4, 5), (6,)]
+120 0 10 256
+354224848179261915075 True
+fib [3, 2, 1]
+Item(name='pen', price=1.5, tags=['office']) True {'name': 'pen', 'price': 1.5, 'tags': ['office']} True [Version(major=1, minor=5), Version(major=2, minor=0)]
+FrozenInstanceError
+Color.RED <Color.GREEN: 2> Color.GREEN Color.BLUE 3 RED [<Color.RED: 1>, <Color.GREEN: 2>, <Color.BLUE: 3>] 3
+True True True True 2 2
+9 True
+TypeError Can't instantiate abstract class Shape without an implementation for abstract method 'area'
+[1, 2, 3] [1, 2] True
+[1, 2, 3, 5, 8] [9, 7] [1, 4]
+1
+[1, 3, 4, 5, 7] 3 4 0
+5 6 3 [(0, 'a'), (1, 'b')]
+'line one\nline two\n' ['a\n', 'b\n']
+2.5 2 2.5 1 2.13809
+['The quick brown', 'fox jumps over', 'the lazy dog'] 'a\n  b\n'
+4
+True False ['a.py', 'c.py']

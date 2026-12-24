@@ -19,6 +19,7 @@
  * bool is an int whose two values are the objects True and False. Floats
  * are doubles; their repr and formatting are dtoa.c's exact conversions. */
 
+#include "../lang/dmath.h"
 #include "py.h"
 
 int int_max_str_digits = 4300;
@@ -860,7 +861,7 @@ static V int_pow(V a, V b)
         if (x == 0) {
             return py_raise(Exc_ZeroDivisionError, "zero to a negative power");
         }
-        return float_new(pow(x, y));
+        return float_new(dm_pow(x, y));
     }
     if (IS_SMALL(a) && IS_SMALL(b)) {
         V r = small_pow(SMALL(a), SMALL(b));
@@ -1670,7 +1671,7 @@ static V float_pow(double x, double y)
     if (x == 1) {
         return float_new(1.0);
     }
-    double r = pow(x, y);
+    double r = dm_pow(x, y);
     if (r > 1.7976931348623157e308 || r < -1.7976931348623157e308) {
         if (x == x && y == y && x < 1.7976931348623157e308 && x > -1.7976931348623157e308 && y < 1.7976931348623157e308) {
             return py_raise(Exc_OverflowError, "(34, 'Numerical result out of range')");
@@ -1956,7 +1957,7 @@ static V m_float_round(int argc, V *argv, V kw)
         const char *end;
         return float_new(dtoa_parse(buf, &end));
     }
-    double p = pow(10.0, (double)-nd);
+    double p = dm_pow(10.0, (double)-nd);
     double y = x / p;
     double f = floor(y), diff = y - f;
     double r = diff > 0.5 ? f + 1 : diff < 0.5 ? f : (fmod(f, 2.0) == 0 ? f : f + 1);

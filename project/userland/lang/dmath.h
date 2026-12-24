@@ -15,5 +15,9 @@ double dm_pow(double x, double y);
 double dm_sin(double x);
 double dm_cos(double x);
 double dm_tan(double x);
+double dm_atan(double x);
+double dm_atan2(double y, double x);
+double dm_asin(double x);
+double dm_acos(double x);
 
 #endif /* LANG_DMATH_H */

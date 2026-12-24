@@ -1320,6 +1320,10 @@ void type_ready(Type *t)
     if (t->mro != NULL) {
         return;
     }
+    /* A root from now on: what is made for it below must survive the
+     * collections its own making may start. */
+    extern void register_static_type(Type * t);
+    register_static_type(t);
     t->hdr.type = &TypeType;
     if (t->base == NULL && t != &ObjectType) {
         t->base = &ObjectType;
@@ -1385,8 +1389,6 @@ void type_ready(Type *t)
         t->module = str_intern("builtins");
     }
     add_wrappers(t);
-    extern void register_static_type(Type * t);
-    register_static_type(t);
 }
 
 /* -- object ---------------------------------------------------------------------------------- */
@@ -2668,7 +2670,7 @@ static V super_new(Type *t, int argc, V *argv, V kw)
     }
     /* super(): the class from the method's __class__ cell, the instance from its first argument. */
     Frame *f = ts.frame;
-    if (f == NULL || f->code->argcount == 0 && !(f->code->flags & CO_VARARGS)) {
+    if (f == NULL || (f->code->argcount == 0 && !(f->code->flags & CO_VARARGS))) {
         return py_raise(Exc_RuntimeError, "super(): no arguments");
     }
     Code *c    = f->code;

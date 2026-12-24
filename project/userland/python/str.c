@@ -698,6 +698,7 @@ static int64_t find_bytes(const char *h, int64_t hn, const char *n, int64_t nn, 
 
 static int64_t rfind_bytes(const char *h, int64_t hn, const char *n, int64_t nn, int64_t from, int64_t to)
 {
+    (void)hn;
     for (int64_t i = to - nn; i >= from; i--) {
         if (memcmp(h + i, n, (size_t)nn) == 0) {
             return i;
@@ -3322,9 +3323,17 @@ static int ba_setitem(V v, V k, V x)
             return -1;
         }
         if (step != 1) {
-            py_raise(Exc_ValueError, "extended slice assignment on bytearray is not supported");
+            if (x == NULL || pn != n) {
+                py_raise(Exc_ValueError, "attempt to assign bytes of size %lld to extended slice of size %lld",
+                         (long long)pn, (long long)n);
+                mem_free(p);
+                return -1;
+            }
+            for (int64_t i = 0, q = start; i < n; i++, q += step) {
+                a->s[q] = p[i];
+            }
             mem_free(p);
-            return -1;
+            return 0;
         }
         if (stop < start) {
             stop = start;

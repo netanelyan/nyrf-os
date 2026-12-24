@@ -2117,18 +2117,6 @@ static int check_target(P *p, Node *n, int del, int aug)
 
 static Node *simple_stmt(P *p);
 
-static int end_of_simple(P *p)
-{
-    if (accept_op(p, O_SEMI)) {
-        return 1;
-    }
-    if (cur(p)->type == T_NEWLINE) {
-        return 1;
-    }
-    invalid(p);
-    return 0;
-}
-
 static Node *import_stmt(P *p)
 {
     Tok *t = cur(p);
@@ -2978,8 +2966,9 @@ static Node *closed_pattern(P *p)
 {
     Tok *t = cur(p);
     if (t->type == T_NUMBER || t->type == T_STRING || (t->type == T_OP && t->op == O_MINUS)) {
+        /* A literal: a factor, so that `1 | 2` stays two patterns. */
         Node *v = mk(p, P_VALUE, t);
-        v->a    = bitwise_or(p);
+        v->a    = factor(p);
         return v->a != NULL ? v : NULL;
     }
     if (t->type == T_KW && (t->op == K_NONE || t->op == K_TRUE || t->op == K_FALSE)) {
