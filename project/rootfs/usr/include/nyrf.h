@@ -26,6 +26,18 @@ typedef struct {
     uint64_t size;
 } dirent_t;
 
+/* What stat() says of a path. */
+typedef struct {
+    uint64_t size;
+    uint64_t mtime; /* seconds since 1970, UTC */
+    uint32_t type;  /* 1 a file, 2 a directory */
+    uint32_t pad;
+} stat_t;
+
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+
 typedef struct {
     uint64_t uptime_ns, mem_total, mem_free;
     uint32_t tasks, procs;
@@ -50,5 +62,13 @@ int      spawn(const char *path, char **argv);
 int      wait(int pid, int *status);
 void     termsize(int *cols, int *rows);
 int      isatty(int fd);
+
+/* -- files and directories: 0 (lseek: the new offset), or negative -- */
+int      stat(const char *path, stat_t *out);
+int      unlink(const char *path); /* a file, or an empty directory */
+int      mkdir(const char *path);
+int      rename(const char *from, const char *to);
+long     lseek(int fd, long offset, int whence);
+int      chdir(const char *path);
 int      readline(char *buf, size_t cap);
 #endif

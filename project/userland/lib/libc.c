@@ -34,6 +34,12 @@ int      getkey(uint64_t timeout_ms) { return (int)sc(13, (long)timeout_ms, 0, 0
 int      sysinfo(sysinfo_t *out) { return (int)sc(14, (long)out, 0, 0); }
 int      spawn(const char *path, char *const argv[]) { return (int)sc(15, (long)path, (long)argv, 0); }
 int      wait(int pid, int *status) { return (int)sc(16, pid, (long)status, 0); }
+int      stat(const char *path, stat_t *out) { return (int)sc(19, (long)path, (long)out, 0); }
+int      unlink(const char *path) { return (int)sc(20, (long)path, 0, 0); }
+int      mkdir(const char *path) { return (int)sc(21, (long)path, 0, 0); }
+int      rename(const char *from, const char *to) { return (int)sc(22, (long)from, (long)to, 0); }
+long     lseek(int fd, long offset, int whence) { return sc(23, fd, offset, whence); }
+int      chdir(const char *path) { return (int)sc(24, (long)path, 0, 0); }
 
 int isatty(int fd)
 {

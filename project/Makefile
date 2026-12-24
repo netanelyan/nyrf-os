@@ -245,7 +245,7 @@ USER_LIB_OBJ := $(BUILD)/userland/lib/crt0.asm.o $(BUILD)/user/lib/libc.o $(BUIL
 USER_PROGS   := $(basename $(notdir $(wildcard userland/bin/*.c)))
 USER_BINS    := $(USER_PROGS:%=$(BUILD)/userroot/bin/%)
 # The programs cc can compile on nyrf itself, their source in /usr/src.
-CC_SOURCES   := hello primes guess words dirtree snake sysinfo sysbench fault
+CC_SOURCES   := hello primes guess words dirtree snake sysinfo sysbench fault fstest
 CC_SRC_FILES := $(CC_SOURCES:%=$(BUILD)/userroot/usr/src/%.c)
 
 $(BUILD)/userroot/usr/src/%.c: userland/bin/%.c

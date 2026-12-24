@@ -560,6 +560,13 @@ typedef struct {
     char     os[32];
 } sysinfo_t;
 
+/* A path the program gave, as an absolute one: 0 if it could not be read. */
+static int user_path(proc_t *p, uint64_t user, char *abs)
+{
+    char path[VFS_PATH_MAX];
+    return copy_str(p->space, path, user, sizeof(path)) && vfs_absolute(path, p->cwd, abs, VFS_PATH_MAX) == VFS_OK;
+}
+
 static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
 {
     char buf[4096]; /* the call's own: a read may wait, and another process call meanwhile */
@@ -726,6 +733,71 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
             return -34;
         }
         return copy_out(p->space, a, p->cwd, l) ? (int64_t)l : -14;
+    }
+    case SYS_STAT: {
+        char        abs[VFS_PATH_MAX];
+        vfs_node_t *node;
+        if (!user_path(p, a, abs)) {
+            return -14;
+        }
+        const int e = vfs_lookup(abs, NULL, &node);
+        if (e != VFS_OK) {
+            return e;
+        }
+        const user_stat_t st = { .size = node->size, .mtime = node->mtime, .type = (uint32_t)node->type };
+        return copy_out(p->space, b, &st, sizeof(st)) ? 0 : -14;
+    }
+    case SYS_UNLINK:
+    case SYS_MKDIR:
+    case SYS_CHDIR: {
+        char abs[VFS_PATH_MAX];
+        if (!user_path(p, a, abs)) {
+            return -14;
+        }
+        if (n == SYS_UNLINK) {
+            /* Not a file this program has open: its descriptor would point
+             * at a node that is gone. */
+            vfs_node_t *node;
+            if (vfs_lookup(abs, NULL, &node) == VFS_OK) {
+                for (int i = 0; i < FD_MAX; i++) {
+                    if (p->fd[i].used && p->fd[i].node == node) {
+                        return VFS_EBUSY;
+                    }
+                }
+            }
+            return vfs_remove(abs, NULL);
+        }
+        if (n == SYS_MKDIR) {
+            return vfs_create(abs, NULL, VFS_DIR, NULL);
+        }
+        vfs_node_t *d;
+        const int   e = vfs_lookup(abs, NULL, &d);
+        if (e != VFS_OK) {
+            return e;
+        }
+        if (d->type != VFS_DIR) {
+            return VFS_ENOTDIR;
+        }
+        ksnprintf(p->cwd, sizeof(p->cwd), "%s", abs);
+        return 0;
+    }
+    case SYS_RENAME: {
+        char from[VFS_PATH_MAX], to[VFS_PATH_MAX];
+        if (!user_path(p, a, from) || !user_path(p, b, to)) {
+            return -14;
+        }
+        return vfs_rename(from, to, NULL);
+    }
+    case SYS_LSEEK: {
+        if (a < 3 || a >= FD_MAX || !p->fd[a].used || p->fd[a].node == NULL) {
+            return -29; /* ESPIPE: the terminal and pipes have no place to seek to */
+        }
+        const int64_t base = c == 0 ? 0 : c == 1 ? (int64_t)p->fd[a].off : c == 2 ? (int64_t)p->fd[a].node->size : -1;
+        if (base < 0 || base + (int64_t)b < 0) {
+            return -22;
+        }
+        p->fd[a].off = (uint64_t)(base + (int64_t)b);
+        return (int64_t)p->fd[a].off;
     }
     case SYS_YIELD: sched_yield(); return 0;
     case SYS_TERMSIZE: return (int64_t)term_cols() | (int64_t)term_rows() << 16;

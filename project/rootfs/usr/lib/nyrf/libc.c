@@ -35,6 +35,12 @@ int      getkey(uint64_t timeout_ms) { return __syscall(13, timeout_ms); }
 int      sysinfo(sysinfo_t *out) { return __syscall(14, out); }
 int      spawn(const char *path, char **argv) { return __syscall(15, path, argv); }
 int      wait(int pid, int *status) { return __syscall(16, pid, status); }
+int      stat(const char *path, stat_t *out) { return __syscall(19, path, out); }
+int      unlink(const char *path) { return __syscall(20, path); }
+int      mkdir(const char *path) { return __syscall(21, path); }
+int      rename(const char *from, const char *to) { return __syscall(22, from, to); }
+long     lseek(int fd, long offset, int whence) { return __syscall(23, fd, offset, whence); }
+int      chdir(const char *path) { return __syscall(24, path); }
 int      isatty(int fd) { return __syscall(18, fd) == 1; }
 
 void termsize(int *cols, int *rows)

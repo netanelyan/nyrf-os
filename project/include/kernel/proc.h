@@ -52,11 +52,25 @@
 #define SYS_WAIT     16 /* pid or -1 for any, int *status: the pid that ended */
 #define SYS_TERMSIZE 17 /* the terminal's columns, and its rows << 16 */
 #define SYS_ISATTY   18 /* fd: 1 if it is the terminal, 0 if a file or a pipe */
-#define SYS_COUNT    19
+#define SYS_STAT     19 /* path, stat_t *: 0, or negative if it is not there */
+#define SYS_UNLINK   20 /* path: a file, or an empty directory, removed */
+#define SYS_MKDIR    21 /* path: a directory made (its parents must be there) */
+#define SYS_RENAME   22 /* from, to: moved or renamed */
+#define SYS_LSEEK    23 /* fd, offset, whence (0 set, 1 from here, 2 from the end): the new offset */
+#define SYS_CHDIR    24 /* path: the program's directory, for the paths it gives after */
+#define SYS_COUNT    25
 
 #define O_READ   0
 #define O_WRITE  1 /* created, emptied */
 #define O_APPEND 2
+
+/* What SYS_STAT fills in. */
+typedef struct {
+    uint64_t size;
+    uint64_t mtime; /* seconds since 1970, UTC */
+    uint32_t type;  /* 1 a file, 2 a directory */
+    uint32_t pad;
+} user_stat_t;
 
 typedef struct proc proc_t;
 
