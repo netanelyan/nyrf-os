@@ -23,8 +23,6 @@ see what arrived. Special keys and words:
     the word "markdown"      an answer using most of Markdown: headings, lists,
                              a table, a quote, links, code in three languages
     the word "slow"          the pieces 0.3 s apart, to catch it streaming
-    the word "ponder"        the thinking block has text in it, not only a
-                             signature
     the word "drop"          the connection cut a dozen pieces into the reply,
                              as when the network goes away mid-stream
     an image block           described back: its media type, size and pixels
@@ -319,13 +317,6 @@ class Handler(BaseHTTPRequestHandler):
         self.event("ping", {"type": "ping"})
         self.event("content_block_start", {"type": "content_block_start", "index": 0,
                                            "content_block": {"type": "thinking", "thinking": ""}})
-        if "ponder" in text:
-            # Thinking with text in it, as a summarised block comes: for the
-            # app's folded "What Claude thought".
-            for piece in ("The person asked me to ponder. ", "A short answer will do; ",
-                          "I will say what I was sent, and why."):
-                self.event("content_block_delta", {"type": "content_block_delta", "index": 0,
-                                                   "delta": {"type": "thinking_delta", "thinking": piece}})
         self.event("content_block_delta", {"type": "content_block_delta", "index": 0,
                                            "delta": {"type": "signature_delta", "signature": "sig-mock-%d" % len(msgs)}})
         self.event("content_block_stop", {"type": "content_block_stop", "index": 0})

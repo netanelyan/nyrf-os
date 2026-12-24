@@ -483,9 +483,9 @@ static void w_draw(window_t *w, canvas_t *c)
 
     /* The search field. */
     const rect_t f = field_rect(w);
-    gfx_chamfer(c, f.x, f.y, f.w, f.h, FACET_CARD, CORNERS_ALL, gfx_rgba(0xFFFFFF, a->typing ? 70 : 40));
+    gfx_rrect(c, f.x, f.y, f.w, f.h, 19, gfx_rgba(0xFFFFFF, a->typing ? 70 : 40));
     if (a->typing) {
-        gfx_chamfer_stroke(c, f.x, f.y, f.w, f.h, FACET_CARD, CORNERS_ALL, gfx_rgba(0xFFFFFF, 160));
+        gfx_rrect_stroke(c, f.x, f.y, f.w, f.h, 19, gfx_rgba(0xFFFFFF, 160));
     }
     const int tw = a->flen > 0 ? text_draw(c, face_regular, 14, f.x + 18, f.y + 24, GFX_RGB(0xFFFFFF), a->field)
                                : (text_draw(c, face_regular, 14, f.x + 18, f.y + 24, gfx_rgba(0xFFFFFF, 170),
@@ -525,7 +525,7 @@ static void w_draw(window_t *w, canvas_t *c)
 
     /* The hours. */
     const int hy = 274, hw = (cw - 48) / (x->nh > 0 ? x->nh : 1);
-    gfx_chamfer(c, 20, hy, cw - 40, 104, FACET_CARD, CORNERS_ALL, gfx_rgba(0x0A1A33, 46));
+    gfx_rrect(c, 20, hy, cw - 40, 104, 14, gfx_rgba(0x0A1A33, 46));
     for (int h = 0; h < x->nh; h++) {
         const int cx = 24 + h * hw + hw / 2;
         text_draw_centered(c, face_regular, 12, cx, hy + 22, gfx_rgba(0xFFFFFF, 210), h == 0 ? "Now" : x->h_time[h]);
@@ -541,7 +541,7 @@ static void w_draw(window_t *w, canvas_t *c)
         hi = x->d_max[d] > hi ? x->d_max[d] : hi;
     }
     const int dy = hy + 118, rowh = (ch - dy - 16) / (x->nd > 0 ? x->nd : 1) < 40 ? (ch - dy - 16) / (x->nd > 0 ? x->nd : 1) : 40;
-    gfx_chamfer(c, 20, dy, cw - 40, rowh * x->nd + 12, FACET_CARD, CORNERS_ALL, gfx_rgba(0x0A1A33, 46));
+    gfx_rrect(c, 20, dy, cw - 40, rowh * x->nd + 12, 14, gfx_rgba(0x0A1A33, 46));
     const int bar_x = cw / 2 - 10, bar_w = cw - 40 - (bar_x - 20) - 90;
     for (int d = 0; d < x->nd; d++) {
         const int y = dy + 6 + d * rowh, mid = y + rowh / 2;
@@ -553,10 +553,10 @@ static void w_draw(window_t *w, canvas_t *c)
         }
         temp_text(t, sizeof(t), x->d_min[d]);
         text_draw_right(c, face_regular, 14, bar_x - 12, mid + 5, gfx_rgba(0xFFFFFF, 200), t);
-        gfx_chamfer(c, bar_x, mid - 3, bar_w, 6, FACET_CHIP, CORNERS_ALL, gfx_rgba(0x000000, 40));
+        gfx_rrect(c, bar_x, mid - 3, bar_w, 6, 3, gfx_rgba(0x000000, 40));
         const int span = hi > lo ? hi - lo : 1;
         const int x0 = bar_x + (x->d_min[d] - lo) * bar_w / span, x1 = bar_x + (x->d_max[d] - lo) * bar_w / span;
-        gfx_chamfer(c, x0, mid - 3, x1 - x0 > 6 ? x1 - x0 : 6, 6, FACET_CHIP, CORNERS_ALL, GFX_RGB(x->d_max[d] >= 250 ? 0xFFB454 : x->d_max[d] >= 150 ? 0xFFD25A : 0x9FD2FF));
+        gfx_rrect(c, x0, mid - 3, x1 - x0 > 6 ? x1 - x0 : 6, 6, 3, GFX_RGB(x->d_max[d] >= 250 ? 0xFFB454 : x->d_max[d] >= 150 ? 0xFFD25A : 0x9FD2FF));
         temp_text(t, sizeof(t), x->d_max[d]);
         text_draw(c, face_bold, 14, bar_x + bar_w + 12, mid + 5, GFX_RGB(0xFFFFFF), t);
     }

@@ -1857,12 +1857,8 @@ white on dark and black on light. Pictures, web pages, the game and the
 terminal's own themes keep their colours.
 
 **The apps:** Terminal, as many windows as wanted, each with its own
-shell (Super+Enter); Files (the home folder's places - Home, Desktop,
-Documents, Downloads, Music, Pictures, Projects, Notes, Trash - and the
-computer's down the left as Facet rows, the path as chamfered crumbs, a
-grid or a list, a details strip along the foot for what is selected; double
-click to open; new folders and files, renaming in place, a Trash in
-`~/.Trash`; anything
+shell (Super+Enter); Files (places, crumbs, a grid or a list, double
+click to open; new folders and files, renaming in place, a Trash; anything
 dragged onto a folder, a place or a crumb is moved there, or copied with
 Ctrl held, across filesystems too); Text, an editor with up to eight files
 as tabs (Ctrl+T, Ctrl+W, Ctrl+Tab), find (Ctrl+F: every match marked,
@@ -1870,13 +1866,9 @@ as tabs (Ctrl+T, Ctrl+W, Ctrl+Tab), find (Ctrl+F: every match marked,
 time or all), highlighting for C, shell and Markdown, undo and redo,
 sharing the terminal's clipboard; Viewer, for pictures; Monitor (load over
 the last minute, every task's share, the timer's health); Settings (dark or
-light, wallpaper, accent colour - Facet's teal first, the default, as one
-of seven diamonds, or any other typed as #rrggbb - the terminal's theme,
-size and prompt,
+light, wallpaper, accent colour, the terminal's theme, size and prompt,
 the screen's size and scale - kept in `~/.config/desktop`); Claude; the
-Store; Spotify Remote; Feeds; Music; Weather; Clock; Calculator (a tape of
-what was worked out beside a keypad of its own: the operators in a row
-across the top, = a wide key along the bottom); About; Code, below;
+Store; Spotify; Feeds; Music; Weather; Clock; Calculator; About; Code, below;
 and Comet.
 
 **Claude** ([`app_claude.c`](kernel/gui/app_claude.c)) is a chat with
@@ -1892,23 +1884,10 @@ same, and so does a line `key=sk-ant-...` in `.config/claude/config` on the
 home partition, written from Windows (it is FAT32) - easier than typing a
 key a hundred letters long. Settings has a Claude page: the key, Sign out,
 and the model and effort new chats start with.
-- **The look** is Facet's, and nobody else's (see
-  [DESIGN.md](DESIGN.md)): one column; Claude's turns unboxed under a
-  small spark in facet-2 - eight thin diamonds, nyrf's mark for Claude,
-  not Anthropic's - with the model's name beside it; the person's turns in
-  ink-3 chamfered cards on the left, a 2 px accent bar down their edge;
-  the composer docked at the foot as a Facet field, with the model and the
-  effort as chips and a diamond that sends (a square in it stops). A new
-  chat shows the spark, the model and the keys to use at the top of the
-  column, where the conversation will start.
-- **Chats** are listed in a drawer at the left by day (Today, Yesterday,
-  Previous 7 days...), with New chat (Ctrl+N) and a search over titles and
-  words (Ctrl+K); the panel button at the top left, or Ctrl+B, shows and
-  hides it. A right click renames or deletes one; a double click renames.
+- **Chats** are listed down the side by day (Today, Yesterday, Previous 7
+  days...), with New chat (Ctrl+N) and a search over titles and words
+  (Ctrl+K). A right click renames or deletes one; a double click renames.
   A chat is named from its first message.
-- **Thinking.** When a reply kept what Claude thought as text, a quiet line
-  "What Claude thought" sits under its name; a click opens it as a block in
-  `text-3`, and closes it again.
 - **Writing.** The box grows with what is written; Enter sends, Shift+Enter
   starts a line. + attaches files from a picker: a text file goes in the
   message as text, a PNG or JPEG as an image block, base64 - halved and
@@ -1918,8 +1897,7 @@ and the model and effort new chats start with.
   ([`markdown.c`](kernel/gui/markdown.c)): headings, bold, italic, struck,
   lists nested by indenting, quotes, tables with their alignment, rules,
   links (opened in Web), inline code, and fenced code coloured by language
-  in an ink-0 chamfered panel, set in JetBrains Mono, with a Copy button;
-  list bullets are diamonds. Esc or the square stops one; what came is kept.
+  with a Copy button. Esc or the square stops one; what came is kept.
   Each answer can be copied; the last can be regenerated; under it are the
   model that wrote it and its tokens in and out, and the bar at the top says
   how many the chat holds.
@@ -1952,32 +1930,23 @@ to Anthropic.
 
 **The Store** ([`app_store.c`](kernel/gui/app_store.c)) is where programs
 are found: the packages of every source (see Packages, above) and the apps
-built into nyrf, so it is also where Claude and Spotify Remote are found.
-It is a catalogue, in Facet (see [DESIGN.md](DESIGN.md)): a column of
-categories at the left - Everything, Built into nyrf, Games, Developer
-tools, Utilities, Internet, then Installed and Sources - each marked with a
-diamond and showing how many it holds; a search field across the top
-(Ctrl+F, or just type); and the page, a grid of chamfered tiles.
-- **A tile** has the icon, the name, the category and version, one line of
-  what it is, and along its foot the state as a diamond pip - outlined for
-  not installed (with its size), leaf for installed, amber when the index
-  has newer - and one small button: Get, Open or Update. While it installs
-  the button gives way to a row of diamonds that fill.
-- **The detail sheet** slides over the page from the right when a tile is
-  clicked: icon, name, category, version and size, Install (then Open and
-  Remove, or Update when there is newer) with sixteen diamonds that fill
-  as it downloads, is checked and unpacks, its description, the details
-  (versions, sizes, what it needs, where from) and what it may touch -
-  where it installs, how it runs, and that it is checked by SHA-256 first.
-  A built-in app's sheet says what it needs - for Claude an API key from
-  console.anthropic.com, for Spotify Remote Premium and a device to play
-  on - and opens it. Esc, the diamond at its top right, or a click beside
-  it closes it.
+built into nyrf, so it is also where Claude and Spotify are found.
+- **Discover** opens with a carousel - Claude, Spotify, a game - then the
+  apps built into nyrf and the packages by category (Games, Developer
+  tools, Utilities, Internet), as cards with Get, Open or Update on them.
+  Typing anywhere searches names, summaries and descriptions.
+- **A package's page** has its icon, what it is, its category, version and
+  size, Install (then Open and Remove, or Update when there is newer) with
+  a bar that fills as it downloads, is checked and unpacks, its
+  description and the details: versions, sizes, how it runs, what it
+  needs, where from. A built-in app's page says what it needs - for
+  Claude an API key from console.anthropic.com, for Spotify Premium and a
+  device to play on - and opens it.
 - **Installed** lists what is installed, each with Open and Remove, and
-  Update when the indexes have newer; Update all, at the top right, does
-  them all. Its entry in the column carries the number waiting, in amber.
-- **Sources** lists the indexes, each with a remove mark, a field to add
-  one, and Read them again.
+  Update when the indexes have newer; Update all does them all. Its
+  sidebar entry carries the number waiting.
+- **Sources** lists the indexes, each with a remove button, a field to add
+  one, and Refresh now.
 
 The work is a task of its own, one job at a time, its progress read every
 tick. The indexes are fetched once a boot when the Store opens (after
@@ -1986,25 +1955,19 @@ in `~/.local/var/pkg/icons`. A program made for the terminal (terminal=1)
 opens in a new terminal with its command typed in; any other starts as the
 launcher starts one. Claude and the Store are pinned to the rail.
 
-**Spotify Remote** ([`app_spotify.c`](kernel/gui/app_spotify.c)) is a
-remote for Spotify Connect, and looks like nyrf rather than like Spotify:
-Facet's ink and accent, no green and no Spotify logo, the controls as
-diamonds. Spotify's audio is protected (Widevine), so nyrf cannot
+**Spotify** ([`app_spotify.c`](kernel/gui/app_spotify.c)) is a remote for
+Spotify Connect. Spotify's audio is protected (Widevine), so nyrf cannot
 play it; what it can do is what a phone's Spotify does for a speaker - say
 what to play, where. It needs **Spotify Premium**, which Spotify requires
 of anything that controls playback, and Spotify open on a phone, a
 computer or a speaker.
-- **The deck**, at the left: where it plays, as a chip; the cover (a JPEG,
-  decoded by `jpeg.c`) large, in a frame cut at two corners; the title and
-  artists left-aligned under it, with a diamond that saves the song to
-  Liked Songs or takes it out; a 3 px bar with a chamfered end to seek on,
-  which runs on by the clock between polls; then shuffle, back, play or
-  pause (the filled diamond), on and repeat (off, the list, the song); and
-  the volume. The devices chip opens a sheet over the library listing
-  every device Spotify knows, the one playing marked; picking one moves
+- **Now playing**, along the bottom: the cover (a JPEG, decoded by
+  `jpeg.c`), the title and artists, like and unlike, shuffle, back, play or
+  pause, on, repeat (off, the list, the song), a bar to seek on that runs on
+  by the clock between polls, the device it plays on and its volume. The
+  devices button lists every device Spotify knows, and picking one moves
   the playing there.
-- **The library**, at the right, has its views as chips: **Home** has what
-  was played lately and your playlists, as rows; **Search** finds
+- **Home** has what was played lately and your playlists; **Search** finds
   songs, albums, artists and playlists; a playlist's or an album's page
   lists its songs under its cover with a play button; **Liked Songs** and
   the **Queue** are pages too. A click on a song plays it in its context

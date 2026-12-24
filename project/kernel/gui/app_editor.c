@@ -1128,16 +1128,16 @@ static void e_draw(window_t *w, canvas_t *c)
         const ed_t  *d  = ew->tab[i];
         const int    on = i == ew->cur;
         if (on) {
-            gfx_chamfer(c, t.x, t.y, t.w, t.h + 8, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_BASE));
+            gfx_rrect(c, t.x, t.y, t.w, t.h + 8, 8, GFX_RGB(UI_BASE));
         } else if (ew->hover_tab == i) {
-            gfx_chamfer(c, t.x, t.y, t.w, t.h - 3, FACET_BUTTON, CORNERS_ALL, gfx_rgba(UI_INK, 10));
+            gfx_rrect(c, t.x, t.y, t.w, t.h - 3, 8, gfx_rgba(UI_INK, 10));
         }
         icon_draw(c, d->lang != LANG_TEXT && d->lang != LANG_MD ? ICON_CODE : ICON_TEXT, t.x + 9, t.y + 6, 16);
         text_draw_ex(c, on ? face_bold : face_regular, 12, t.x + 31, t.y + 18, GFX_RGB(on ? UI_TEXT : UI_TEXT2),
                      base_name(d->path), 0, t.w - 31 - 28);
         const rect_t x = tab_close(t);
         if (ew->hover_close == i) {
-            gfx_chamfer(c, x.x, x.y, x.w, x.h, FACET_CHIP, CORNERS_ALL, gfx_rgba(UI_INK, 26));
+            gfx_rrect(c, x.x, x.y, x.w, x.h, 5, gfx_rgba(UI_INK, 26));
             draw_cross(c, x, GFX_RGB(UI_TEXT));
         } else if (d->modified) {
             gfx_circle(c, FX(x.x + 9), FX(x.y + 9), FX(4), GFX_RGB(ui_accent));
@@ -1148,7 +1148,7 @@ static void e_draw(window_t *w, canvas_t *c)
     if (ew->n < TABS_MAX) {
         const rect_t p = plus_button(w);
         if (ew->hover_plus) {
-            gfx_chamfer(c, p.x, p.y, p.w, p.h, FACET_BUTTON, CORNERS_ALL, gfx_rgba(UI_INK, 16));
+            gfx_rrect(c, p.x, p.y, p.w, p.h, 6, gfx_rgba(UI_INK, 16));
         }
         ui_glyph(c, GLYPH_PLUS, p.x + p.w / 2, p.y + p.h / 2, 12, GFX_RGB(UI_TEXT2));
     }
@@ -1162,8 +1162,8 @@ static void e_draw(window_t *w, canvas_t *c)
             const rect_t f      = find_field(row);
             const int    active = ew->typing && ew->field == row;
             text_draw(c, face_regular, 12, 14, f.y + 18, GFX_RGB(UI_TEXT2), row == 0 ? "Find" : "Replace");
-            gfx_chamfer(c, f.x, f.y, f.w, f.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_FIELD));
-            gfx_chamfer_stroke(c, f.x, f.y, f.w, f.h, FACET_BUTTON, CORNERS_ALL, active ? GFX_RGB(ui_accent) : GFX_RGB(UI_LINE));
+            gfx_rrect(c, f.x, f.y, f.w, f.h, 6, GFX_RGB(UI_FIELD));
+            gfx_rrect_stroke(c, f.x, f.y, f.w, f.h, 6, active ? GFX_RGB(ui_accent) : GFX_RGB(UI_LINE));
             const char *s  = row == 0 ? ew->q : ew->rep;
             const int   tw = text_draw_ex(c, face_regular, 13, f.x + 10, f.y + 18, GFX_RGB(UI_TEXT), s, 0, f.w - 22);
             if (active) {
@@ -1192,7 +1192,7 @@ static void e_draw(window_t *w, canvas_t *c)
                 continue;
             }
             if (ew->hover_find == b) {
-                gfx_chamfer(c, r.x, r.y, r.w, r.h, FACET_BUTTON, CORNERS_ALL, gfx_rgba(UI_INK, 18));
+                gfx_rrect(c, r.x, r.y, r.w, r.h, 6, gfx_rgba(UI_INK, 18));
             }
             if (b == 2) {
                 draw_cross(c, r, GFX_RGB(UI_TEXT2));

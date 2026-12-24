@@ -2,18 +2,14 @@
  * packages of every source (kernel/lib/pkg.c), and the apps built into
  * nyrf itself, so that this is where Claude and Spotify are found too.
  *
- * It is laid out as a catalogue, not a shop window (DESIGN.md 6): a column
- * of categories down the left, each marked with a diamond; a search field
- * across the top; and the page, a grid of Facet tiles - icon, name, one
- * line of what it is, and its state as a diamond pip (outlined: not
- * installed; leaf: installed; amber: newer in the index) beside a small
- * chamfered button. A tile opens its detail sheet, which slides over the
- * page from the right: what it is, Install, Open, Update and Remove,
- * progress as a row of diamonds that fill, the description, the details
- * and what it may touch. Installed is a list with Update all when the
+ * Discover opens with a carousel - Claude, Spotify, a game - then nyrf's
+ * own apps and the packages by category, as cards. Each has a page of its
+ * own: its icon, what it is, Install, Open, Update and Remove with a bar
+ * that fills as it downloads and unpacks, its description, and the
+ * details. Installed lists what is installed, with Update all when the
  * indexes have newer; Sources is where packages come from. A built-in
- * app's sheet says what it needs - an API key for Claude; Spotify Premium
- * and a device to play on for Spotify Remote.
+ * app's page says what it needs - an API key for Claude; Spotify Premium
+ * and a device to play on for Spotify.
  *
  * Downloading and unpacking happen on a task of its own, one at a time;
  * the window reads its progress every tick. Icons of packages not yet
@@ -35,18 +31,16 @@
 #include <kernel/timer.h>
 #include <kernel/vfs.h>
 
-#define COL_W      212 /* the category column */
-#define HEAD_H     64  /* the search field's band, over the page */
-#define HITS_MAX   256
-#define TILE_W_MIN 232
-#define TILE_H     128
-#define GAP        12
-#define SHEET_MS   160 /* the sheet sliding in */
+#define SIDEBAR_W 220
+#define HITS_MAX  256
+#define CARD_H    96
+#define CAROUSEL  3
 
 /* -- what there is ------------------------------------------------------------------------- */
 
 static const struct {
-    const char *name, *summary, *about, *needs, *touches;
+    const char *name, *summary, *about, *needs;
+    uint32_t    hue;
 } builtins[] = {
     { "Claude", "Chat with Claude, Anthropic's AI",
       "Ask anything and the answer streams in as Claude writes it, laid out from its Markdown: headings, lists, "
@@ -55,39 +49,39 @@ static const struct {
       "home disk.",
       "An API key from console.anthropic.com, which is billed by use. A claude.ai Pro or Max subscription cannot "
       "be used here: Anthropic lets only its own apps sign in with one.",
-      "api.anthropic.com, with your key; the files you attach; ~/.config/claude" },
-    { "Spotify Remote", "Your music, from your phone, computer or speaker",
+      0xd97757 },
+    { "Spotify", "Your music, from your phone, computer or speaker",
       "A remote for Spotify Connect: see what is playing on any of your devices, with its cover, and play, pause, "
       "skip, seek, shuffle and turn it up; browse your playlists and Liked Songs, search, and queue what comes "
       "next. What is playing shows in the top bar.",
       "Spotify Premium, and Spotify open on a phone, a computer or a speaker to play on. Spotify's music is "
       "protected, so nyrf cannot play it itself: it tells another device what to play. You sign in once with "
       "tools/spotify-login.py, on any computer.",
-      "api.spotify.com, with your sign-in; ~/.config/spotify" },
+      0x1ed760 },
     { "Code", "An editor for code, with Claude beside it",
-      "Files in a drawer, chips for what is open, syntax colours, and Claude beside it to ask about what is open.",
-      NULL, "The folders you open in it; api.anthropic.com when you ask Claude" },
+      "Files in a tree, tabs, syntax colours, and Claude in a panel to ask about what is open.", NULL, 0x5aa9ff },
     { "Web", "The web, in tabs", "A browser of nyrf's own: HTML and CSS laid out by its own engine, over TLS 1.3.",
-      NULL, "The sites you visit; ~/Downloads; its cookies and history in ~/.config/web" },
+      NULL, 0x2a63e6 },
     { "Music", "Your WAV and FLAC files", "The songs in ~/Music and ~/Downloads, played through the sound card.",
-      NULL, "~/Music and ~/Downloads, read only; the sound card" },
+      NULL, 0xff5f8f },
     { "Feeds", "The sites you follow, in one list", "RSS and Atom feeds, newest first; a click opens the story in Web.",
-      NULL, "The feeds you add; ~/.config/feeds" },
-    { "Weather", "Now, the next hours and the week", "From Open-Meteo, with no account.",
-      NULL, "api.open-meteo.com, with the place you choose" },
-    { "Files", "Your files and folders", "Places, a path of crumbs, a grid or a list, drag and drop, a Trash.", NULL,
-      "Your home folder and the disks" },
+      NULL, 0xffa24a },
+    { "Weather", "Now, the next hours and the week", "From Open-Meteo, with no account; the window is the colour of the sky.",
+      NULL, 0x5cb8ff },
+    { "Files", "Your files and folders", "Places, a grid or a list, drag and drop, a Trash.", NULL, 0x6ab4ff },
 };
 #define BUILTINS ((int)(sizeof(builtins) / sizeof(builtins[0])))
 
 static const char *const categories[] = { "Games", "Developer tools", "Utilities", "Internet" };
 #define CATEGORIES 4
 
-/* The column's pages, in its order: the catalogue, then what is yours. A
- * category's page is P_GAMES + its index in categories[]. */
-enum { P_ALL, P_BUILTIN, P_GAMES, P_DEV, P_UTIL, P_NET, P_INSTALLED, P_SOURCES, P_PAGES };
-static const char *const pages[P_PAGES] = { "Everything", "Built into nyrf", "Games",     "Developer tools",
-                                            "Utilities",  "Internet",       "Installed", "Sources" };
+enum { P_DISCOVER, P_GAMES, P_DEV, P_UTIL, P_NET, P_INSTALLED, P_BUILTIN, P_SOURCES, P_PAGES };
+static const struct {
+    const char *label;
+    int         icon;
+} pages[P_PAGES] = { { "Discover", ICON_STORE }, { "Games", ICON_COMET }, { "Developer tools", ICON_CODE },
+                     { "Utilities", ICON_CALC }, { "Internet", ICON_WEB }, { "Installed", ICON_FOLDER },
+                     { "Built into nyrf", ICON_ABOUT }, { "Sources", ICON_SETTINGS } };
 
 /* -- a job, on a task of its own -------------------------------------------------------------------- */
 
@@ -163,8 +157,8 @@ static void job_main(void *arg)
 /* -- the window --------------------------------------------------------------------------------------- */
 
 enum {
-    K_NONE, K_PAGE, K_CARD, K_BUILTIN, K_GET, K_OPEN, K_REMOVE, K_UPDATE, K_UPDATE_ALL, K_CLOSE, K_SCRIM, K_SHEET,
-    K_SRC_X, K_SRC_ADD, K_REFRESH, K_SEARCH, K_SRC_FIELD
+    K_NONE, K_PAGE, K_CARD, K_BUILTIN, K_GET, K_OPEN, K_REMOVE, K_UPDATE, K_UPDATE_ALL, K_BACK, K_DOT, K_PREV, K_NEXT,
+    K_SRC_X, K_SRC_ADD, K_REFRESH, K_SEARCH, K_SRC_FIELD, K_HERO
 };
 
 typedef struct {
@@ -177,16 +171,15 @@ typedef struct {
     int        *icon;   /* each of avail's packages' desktop icon, 0 for none */
     int         nicon;
     int         page, scroll;
-    int         detail;  /* the sheet's: a package (>= 0), a built-in (-2 - i), or -1 for none */
-    int         sheet_scroll, sheet_h;
-    uint64_t    sheet_ms; /* when it began to slide in */
-    uint64_t    job_ms;   /* when the job's progress was last drawn */
+    int         detail;  /* a package (>= 0), a built-in (-2 - i), or -1 for none */
     textfield_t search, source;
     int         focus;   /* 0 none, 1 search, 2 the source field */
     job_t      *job;
     char        status[200];
     int         status_bad;
     uint64_t    status_ms;
+    int         hero;    /* the carousel's card */
+    uint64_t    hero_ms;
     hit_t       hits[HITS_MAX];
     int         nhits, hover, hover_i;
     int         content_h;
@@ -367,115 +360,31 @@ static void open_pkg(const st_t *s, int i)
 
 /* -- drawing: pieces ------------------------------------------------------------------------------------ */
 
-/* Facet's inks (DESIGN.md 2), by the palette entries that hold them. */
-#define INK0      UI_GLASS
-#define INK1      UI_WINDOW
-#define INK2      UI_BAR
-#define INK3      UI_CARD
-#define INK4      UI_HOVER
-#define EDGE      UI_LINE
-#define ON_ACCENT (ui_light ? UI_TEXT : UI_GLASS) /* text on a facet fill: near black in both */
-
-static int clip_h; /* the window's height, for skipping what is out of sight */
-
-/* A canvas that draws in c's coordinates but only inside r. */
-static canvas_t clip_to(const canvas_t *c, rect_t r)
+static void pill(canvas_t *c, rect_t r, const char *label, int primary, int hover)
 {
-    canvas_t n = canvas_sub(c, r.x, r.y, r.w, r.h);
-    n.ox       = c->ox;
-    n.oy       = c->oy;
-    return n;
+    const uint32_t bg = primary ? (hover ? gfx_lerp(GFX_RGB(ui_accent), 0xFFFFFFFFu, 40) : GFX_RGB(ui_accent))
+                                : gfx_rgba(UI_INK, hover ? 40 : 24);
+    gfx_rrect(c, r.x, r.y, r.w, r.h, r.h / 2, bg);
+    text_draw_centered(c, face_bold, 12, r.x + r.w / 2, r.y + r.h / 2 + 4, GFX_RGB(primary ? 0x0b0c10 : UI_TEXT), label);
 }
 
-enum { B_SECONDARY, B_PRIMARY, B_DANGER };
-
-/* A small chamfered button: primary is filled with the accent, secondary
- * is ink-3 with an edge, danger an ember outline (DESIGN.md 5). The
- * shared ui_button is a size larger; tiles want these. */
-static void button(canvas_t *c, rect_t r, const char *label, int kind, int hover)
+/* A bar that fills, f of 1000, in a pill's shape. */
+static void bar(canvas_t *c, rect_t r, int f)
 {
-    uint32_t bg = 0, line = 0, fg;
-    if (kind == B_PRIMARY) {
-        bg = hover ? gfx_lerp(GFX_RGB(ui_accent), GFX_RGB(UI_TEXT), 40) : GFX_RGB(ui_accent);
-        fg = ON_ACCENT;
-    } else if (kind == B_DANGER) {
-        bg   = hover ? gfx_rgba(UI_EMBER, 40) : 0;
-        line = GFX_RGB(UI_EMBER);
-        fg   = UI_EMBER;
-    } else {
-        bg   = GFX_RGB(hover ? INK4 : INK3);
-        line = GFX_RGB(EDGE);
-        fg   = UI_TEXT;
+    gfx_rrect(c, r.x, r.y, r.w, r.h, r.h / 2, gfx_rgba(UI_INK, 30));
+    const int w = r.w * (f < 0 ? 0 : f > 1000 ? 1000 : f) / 1000;
+    if (w > 0) {
+        gfx_rrect(c, r.x, r.y, w < r.h ? r.h : w, r.h, r.h / 2, GFX_RGB(ui_accent));
     }
-    if (bg != 0) {
-        gfx_chamfer(c, r.x, r.y, r.w, r.h, FACET_BUTTON, CORNERS_ALL, bg);
-    }
-    if (line != 0) {
-        gfx_chamfer_stroke(c, r.x, r.y, r.w, r.h, FACET_BUTTON, CORNERS_ALL, line);
-    }
-    text_metrics_t m;
-    text_metrics(face_bold, 12, &m);
-    text_draw_centered(c, face_bold, 12, r.x + r.w / 2, r.y + (r.h + m.cap) / 2, GFX_RGB(fg), label);
-}
-
-/* A field's box: ink-0, an edge, and when focused an accent edge with a
- * 2 px bar inside its left side. */
-static void field_box(canvas_t *c, rect_t r, int focused)
-{
-    gfx_chamfer(c, r.x, r.y, r.w, r.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_FIELD));
-    gfx_chamfer_stroke(c, r.x, r.y, r.w, r.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(focused ? ui_accent : EDGE));
-    if (focused) {
-        gfx_fill(c, r.x + 1, r.y + FACET_BUTTON, 2, r.h - 2 * FACET_BUTTON, GFX_RGB(ui_accent));
-    }
-}
-
-/* Progress as Facet shows it: n diamonds in a row from x, filling with the
- * accent from the left, f of 1000; the one being filled half lit. */
-static int pips(canvas_t *c, int x, int cy, int n, int f)
-{
-    f              = f < 0 ? 0 : f > 1000 ? 1000 : f;
-    const int lit  = f * n / 1000;
-    const int part = (f * n) % 1000 >= 500;
-    for (int k = 0; k < n; k++) {
-        const int cx = x + 4 + k * 11;
-        if (k < lit) {
-            gfx_diamond(c, cx, cy, 4, GFX_RGB(ui_accent));
-        } else if (k == lit && part) {
-            gfx_diamond(c, cx, cy, 4, gfx_rgba(ui_accent, 110));
-        } else {
-            gfx_diamond_stroke(c, cx, cy, 4, GFX_RGB(UI_TEXT3));
-        }
-    }
-    return n * 11;
-}
-
-/* A section's heading: a small accent diamond, the name in small capitals,
- * and how many there are. */
-static int heading(canvas_t *c, int x, int y, const char *title, int count)
-{
-    char up[48];
-    int  k = 0;
-    for (; title[k] != '\0' && k < (int)sizeof(up) - 1; k++) {
-        up[k] = title[k] >= 'a' && title[k] <= 'z' ? (char)(title[k] - 32) : title[k];
-    }
-    up[k] = '\0';
-    gfx_diamond(c, x + 3, y + 9, 3, GFX_RGB(ui_accent));
-    const int tw = text_draw(c, face_bold, 11, x + 14, y + 13, GFX_RGB(UI_TEXT2), up);
-    if (count >= 0) {
-        char n[16];
-        ksnprintf(n, sizeof(n), "%d", count);
-        text_draw(c, face_regular, 11, x + 14 + tw + 8, y + 13, GFX_RGB(UI_TEXT3), n);
-    }
-    return 28;
 }
 
 /* Up to two lines of text in w, the second cut short if it must be. */
-static int two_lines(canvas_t *c, int x, int y, int w, int size, uint32_t color, const char *s)
+static void two_lines(canvas_t *c, int x, int y, int w, int size, uint32_t color, const char *s)
 {
     const int n = text_fit(face_regular, size, s, w);
     if (s[n] == '\0') {
         text_draw(c, face_regular, size, x, y, color, s);
-        return 1;
+        return;
     }
     int cut = n;
     while (cut > 0 && s[cut] != ' ') {
@@ -489,168 +398,84 @@ static int two_lines(canvas_t *c, int x, int y, int w, int size, uint32_t color,
     while (*rest == ' ') {
         rest++;
     }
-    text_draw_ex(c, face_regular, size, x, y + size + 6, color, rest, 0, w);
-    return 2;
+    text_draw_ex(c, face_regular, size, x, y + size + 5, color, rest, 0, w);
 }
 
-static void human(char *out, size_t cap, uint64_t n)
+static const char *pkg_action(const st_t *s, int i, int *primary)
 {
-    if (n < 1024 * 1024) {
-        ksnprintf(out, cap, "%lu KB", (unsigned long)((n + 1023) / 1024));
-    } else {
-        ksnprintf(out, cap, "%lu.%lu MB", (unsigned long)(n / (1024 * 1024)),
-                  (unsigned long)(n % (1024 * 1024) * 10 / (1024 * 1024)));
-    }
-}
-
-static const char *category_of(const pkg_info_t *p)
-{
-    return p->category[0] != '\0' ? p->category : "Utilities";
-}
-
-/* What a package is to this computer, for its pip. */
-enum { ST_NONE, ST_INSTALLED, ST_UPDATE, ST_BUILTIN };
-
-static int state_of(const st_t *s, int i)
-{
-    return has_update(s, i) ? ST_UPDATE : installed(s, s->avail.p[i].name) != NULL ? ST_INSTALLED : ST_NONE;
-}
-
-static void state_pip(canvas_t *c, int state, int cx, int cy)
-{
-    switch (state) {
-    case ST_INSTALLED: gfx_diamond(c, cx, cy, 4, GFX_RGB(UI_LEAF)); break;
-    case ST_UPDATE: gfx_diamond(c, cx, cy, 4, GFX_RGB(UI_AMBER)); break;
-    case ST_BUILTIN: gfx_diamond_stroke(c, cx, cy, 4, GFX_RGB(ui_accent)); break;
-    default: gfx_diamond_stroke(c, cx, cy, 4, GFX_RGB(UI_TEXT3)); break;
-    }
-}
-
-static void state_text(const st_t *s, int i, char *out, size_t cap)
-{
-    const pkg_info_t *p = &s->avail.p[i];
-    char              size[24];
-    human(size, sizeof(size), p->size);
-    switch (state_of(s, i)) {
-    case ST_UPDATE: ksnprintf(out, cap, "%s is newer", p->version); break;
-    case ST_INSTALLED: ksnprintf(out, cap, "Installed"); break;
-    default: ksnprintf(out, cap, "%s", size); break;
-    }
-}
-
-/* The label and kind of a package's one button. */
-static const char *pkg_action(const st_t *s, int i, int *kind)
-{
-    *kind = B_PRIMARY;
+    *primary = 1;
     if (has_update(s, i)) {
         return "Update";
     }
     if (installed(s, s->avail.p[i].name) != NULL) {
-        *kind = B_SECONDARY;
+        *primary = 0;
         return "Open";
     }
     return "Get";
 }
 
-/* A job's progress, in words. */
-static void progress_text(const st_t *s, char *out, size_t cap)
-{
-    const job_t *j = s->job;
-    char         a[24], t[24];
-    human(a, sizeof(a), j->got);
-    human(t, sizeof(t), j->total);
-    if (j->kind == J_REMOVE) {
-        ksnprintf(out, cap, "Removing\xE2\x80\xA6");
-    } else if (j->phase == PKG_FETCHING) {
-        ksnprintf(out, cap, "Downloading %s of %s", a, t);
-    } else {
-        ksnprintf(out, cap, "%s", j->phase == PKG_VERIFYING ? "Checking its SHA-256\xE2\x80\xA6" : "Installing\xE2\x80\xA6");
-    }
-}
-
-/* -- drawing: tiles ------------------------------------------------------------------------------------- */
-
-static void tile_frame(canvas_t *c, rect_t r, int hover)
-{
-    gfx_chamfer(c, r.x, r.y, r.w, r.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(hover ? INK3 : INK2));
-    gfx_chamfer_stroke(c, r.x, r.y, r.w, r.h, FACET_BUTTON, CORNERS_ALL,
-                       hover ? gfx_rgba(ui_accent, 160) : GFX_RGB(EDGE));
-}
-
-/* A tile: the icon and the name at the top, one line of what it is, and
- * along the bottom its state and its button. */
-static void tile_top(canvas_t *c, rect_t r, const char *name, const char *meta, const char *summary)
-{
-    const int tx = r.x + 68, tw = r.w - 68 - 14;
-    text_draw_ex(c, face_bold, 14, tx, r.y + 34, GFX_RGB(UI_TEXT), name, 0, tw);
-    text_draw_ex(c, face_regular, 12, tx, r.y + 52, GFX_RGB(UI_TEXT3), meta, 0, tw);
-    text_draw_ex(c, face_regular, 12, r.x + 16, r.y + 84, GFX_RGB(UI_TEXT2), summary, 0, r.w - 32);
-}
-
-static void tile_pkg(canvas_t *c, st_t *s, int i, rect_t r)
+static void card_pkg(canvas_t *c, st_t *s, int i, rect_t r)
 {
     const pkg_info_t *p = &s->avail.p[i];
-    tile_frame(c, r, is_hover(s, K_CARD, i) || is_hover(s, K_GET, i));
+    const int         h = is_hover(s, K_CARD, i);
+    gfx_rrect(c, r.x, r.y, r.w, r.h, 14, h ? GFX_RGB(UI_HOVER) : GFX_RGB(UI_CARD));
+    gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 14, gfx_rgba(UI_INK, 16));
     hit_add(s, r, K_CARD, i);
-    pkg_icon(c, s, i, r.x + 16, r.y + 16, 40);
-    char meta[96];
-    ksnprintf(meta, sizeof(meta), "%s  \xC2\xB7  %s", category_of(p), p->version);
-    tile_top(c, r, title_of(p), meta, p->summary);
-    const int cy = r.y + r.h - 22, f = working_on(s, p->name);
+    pkg_icon(c, s, i, r.x + 16, r.y + 18, 60);
+    const int tx = r.x + 92, tw = r.w - 92 - 96;
+    text_draw_ex(c, face_bold, 14, tx, r.y + 36, GFX_RGB(UI_TEXT), title_of(p), 0, tw);
+    two_lines(c, tx, r.y + 56, tw, 12, UI_TEXT2, p->summary);
+    const rect_t b = rect_make(r.x + r.w - 86, r.y + 34, 70, 28);
+    const int    f = working_on(s, p->name);
     if (f >= 0) {
-        const int pw = pips(c, r.x + 16, cy, 8, f);
-        char      pc[16];
-        ksnprintf(pc, sizeof(pc), "%d%%", f / 10);
-        text_draw(c, face_regular, 12, r.x + 16 + pw + 6, cy + 4, GFX_RGB(UI_TEXT2), pc);
-        return;
+        bar(c, rect_make(b.x, b.y + 10, b.w, 8), f);
+    } else {
+        int         primary;
+        const char *label = pkg_action(s, i, &primary);
+        pill(c, b, label, primary, is_hover(s, K_GET, i));
+        hit_add(s, b, K_GET, i);
     }
-    int         kind;
-    const char *label = pkg_action(s, i, &kind);
-    const rect_t b    = rect_make(r.x + r.w - 14 - 68, r.y + r.h - 36, 68, 26);
-    button(c, b, label, kind, is_hover(s, K_GET, i));
-    hit_add(s, b, K_GET, i);
-    char st[48];
-    state_text(s, i, st, sizeof(st));
-    const int state = state_of(s, i);
-    state_pip(c, state, r.x + 20, cy);
-    text_draw_ex(c, face_regular, 12, r.x + 32, cy + 4, GFX_RGB(state == ST_UPDATE ? UI_AMBER : UI_TEXT3), st, 0,
-                 b.x - 8 - (r.x + 32));
 }
 
-static void tile_builtin(canvas_t *c, st_t *s, int i, rect_t r)
+static void card_builtin(canvas_t *c, st_t *s, int i, rect_t r)
 {
-    tile_frame(c, r, is_hover(s, K_BUILTIN, i) || is_hover(s, K_OPEN, -2 - i));
+    const int h = is_hover(s, K_BUILTIN, i);
+    gfx_rrect(c, r.x, r.y, r.w, r.h, 14, h ? GFX_RGB(UI_HOVER) : GFX_RGB(UI_CARD));
+    gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 14, gfx_rgba(UI_INK, 16));
     hit_add(s, r, K_BUILTIN, i);
     const app_t *app = gui_app_by_name(builtins[i].name);
-    icon_draw(c, app != NULL ? app->icon : ICON_APP, r.x + 16, r.y + 16, 40);
-    tile_top(c, r, builtins[i].name, "Built into nyrf", builtins[i].summary);
-    const int    cy = r.y + r.h - 22;
-    const rect_t b  = rect_make(r.x + r.w - 14 - 68, r.y + r.h - 36, 68, 26);
-    button(c, b, "Open", B_SECONDARY, is_hover(s, K_OPEN, -2 - i));
+    icon_draw(c, app != NULL ? app->icon : ICON_APP, r.x + 16, r.y + 18, 60);
+    const int tx = r.x + 92, tw = r.w - 92 - 96;
+    text_draw_ex(c, face_bold, 14, tx, r.y + 36, GFX_RGB(UI_TEXT), builtins[i].name, 0, tw);
+    two_lines(c, tx, r.y + 56, tw, 12, UI_TEXT2, builtins[i].summary);
+    const rect_t b = rect_make(r.x + r.w - 86, r.y + 34, 70, 28);
+    pill(c, b, "Open", 0, is_hover(s, K_OPEN, -2 - i));
     hit_add(s, b, K_OPEN, -2 - i);
-    state_pip(c, ST_BUILTIN, r.x + 20, cy);
-    text_draw_ex(c, face_regular, 12, r.x + 32, cy + 4, GFX_RGB(UI_TEXT3),
-                 builtins[i].needs != NULL ? "Needs an account" : "Nothing to set up", 0, b.x - 8 - (r.x + 32));
 }
 
-/* Tiles in columns from y, as many across as fit: how tall they took. */
+/* Cards in columns from y: how tall they took. */
 static int grid(canvas_t *c, st_t *s, int x, int y, int w, const int *items, int n, int builtin)
 {
-    int cols = (w + GAP) / (TILE_W_MIN + GAP);
-    cols     = cols < 1 ? 1 : cols;
-    const int tw = (w - (cols - 1) * GAP) / cols;
+    const int cols = (w + 16) / (300 + 16) > 0 ? (w + 16) / (300 + 16) : 1;
+    const int cw   = (w - (cols - 1) * 16) / cols;
     for (int k = 0; k < n; k++) {
-        const rect_t r = rect_make(x + (k % cols) * (tw + GAP), y + (k / cols) * (TILE_H + GAP), tw, TILE_H);
-        if (r.y > clip_h || r.y + r.h < 0) {
-            continue; /* out of sight: neither drawn nor hit */
-        }
+        const rect_t r = rect_make(x + (k % cols) * (cw + 16), y + (k / cols) * (CARD_H + 16), cw, CARD_H);
         if (builtin) {
-            tile_builtin(c, s, items[k], r);
+            card_builtin(c, s, items[k], r);
         } else {
-            tile_pkg(c, s, items[k], r);
+            card_pkg(c, s, items[k], r);
         }
     }
-    return n > 0 ? ((n + cols - 1) / cols) * (TILE_H + GAP) - GAP : 0;
+    return n > 0 ? ((n + cols - 1) / cols) * (CARD_H + 16) - 16 : 0;
+}
+
+static int section(canvas_t *c, int x, int y, const char *title, const char *note)
+{
+    text_draw(c, face_bold, 17, x, y + 18, GFX_RGB(UI_TEXT), title);
+    if (note != NULL) {
+        text_draw(c, face_regular, 12, x + text_width(face_bold, 17, title) + 12, y + 18, GFX_RGB(UI_TEXT3), note);
+    }
+    return 34;
 }
 
 /* -- drawing: the pages ---------------------------------------------------------------------------------- */
@@ -677,20 +502,121 @@ static int matches(const char *hay, const char *q)
     return q[0] == '\0';
 }
 
+/* The carousel's card k: a built-in (Claude, Spotify) or the first game. */
+static void hero_target(const st_t *s, int k, int *pkg, int *builtin)
+{
+    *pkg = -1, *builtin = -1;
+    if (k == 0) {
+        *builtin = 0;
+    } else if (k == 1) {
+        *builtin = 1;
+    } else {
+        for (int i = 0; i < s->avail.n && *pkg < 0; i++) {
+            if (in_category(&s->avail.p[i], 0)) {
+                *pkg = i;
+            }
+        }
+        if (*pkg < 0 && s->avail.n > 0) {
+            *pkg = 0;
+        }
+        if (*pkg < 0) {
+            *builtin = 3;
+        }
+    }
+}
+
+static int draw_carousel(canvas_t *c, st_t *s, int x, int y, int w)
+{
+    int pkg, bi;
+    hero_target(s, s->hero, &pkg, &bi);
+    const int    h    = 200;
+    const rect_t r    = rect_make(x, y, w, h);
+    uint32_t     hue  = bi >= 0 ? builtins[bi].hue : ui_accent;
+    const uint32_t top = gfx_lerp(GFX_RGB(hue), GFX_RGB(0x101116), 150), bottom = GFX_RGB(0x0d0e12);
+    gfx_rrect_gradient(c, r.x, r.y, r.w, r.h, 18, top, bottom);
+    gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 18, gfx_rgba(0xFFFFFF, 26));
+    hit_add(s, r, K_HERO, s->hero);
+    const char *title = bi >= 0 ? builtins[bi].name : title_of(&s->avail.p[pkg]);
+    const char *sum   = bi >= 0 ? builtins[bi].summary : s->avail.p[pkg].summary;
+    const char *kick  = bi >= 0 ? "BUILT INTO NYRF" : "FEATURED";
+    if (bi >= 0) {
+        const app_t *app = gui_app_by_name(builtins[bi].name);
+        icon_draw(c, app != NULL ? app->icon : ICON_APP, r.x + 36, r.y + 40, 120);
+    } else {
+        pkg_icon(c, s, pkg, r.x + 36, r.y + 40, 120);
+    }
+    const int tx = r.x + 186;
+    text_draw(c, face_bold, 11, tx, r.y + 58, gfx_rgba(0xFFFFFF, 170), kick);
+    text_draw_ex(c, face_light, 30, tx, r.y + 94, GFX_RGB(0xFFFFFF), title, 0, r.w - 220);
+    text_draw_ex(c, face_regular, 14, tx, r.y + 120, gfx_rgba(0xFFFFFF, 210), sum, 0, r.w - 220);
+    const rect_t b = rect_make(tx, r.y + 140, 96, 32);
+    if (bi >= 0) {
+        pill(c, b, "Open", 1, is_hover(s, K_OPEN, -2 - bi));
+        hit_add(s, b, K_OPEN, -2 - bi);
+    } else {
+        const int f = working_on(s, s->avail.p[pkg].name);
+        if (f >= 0) {
+            bar(c, rect_make(b.x, b.y + 12, 140, 8), f);
+        } else {
+            int         primary;
+            const char *label = pkg_action(s, pkg, &primary);
+            pill(c, b, label, 1, is_hover(s, K_GET, pkg));
+            hit_add(s, b, K_GET, pkg);
+        }
+    }
+    /* The arrows, and a dot for each card. */
+    for (int k = 0; k < 2; k++) {
+        const rect_t ar = rect_make(r.x + r.w - 92 + k * 42, r.y + r.h - 50, 32, 32);
+        gfx_circle(c, FX(ar.x + 16), FX(ar.y + 16), FX(16), gfx_rgba(0xFFFFFF, is_hover(s, k ? K_NEXT : K_PREV, 0) ? 60 : 30));
+        ui_glyph(c, k ? GLYPH_FORWARD : GLYPH_BACK, ar.x + 16, ar.y + 16, 12, GFX_RGB(0xFFFFFF));
+        hit_add(s, ar, k ? K_NEXT : K_PREV, 0);
+    }
+    for (int k = 0; k < CAROUSEL; k++) {
+        const int dx = r.x + r.w / 2 + (k - 1) * 16;
+        gfx_circle(c, FX(dx), FX(r.y + h + 14), FX(k == s->hero ? 4 : 3),
+                   k == s->hero ? GFX_RGB(UI_TEXT) : gfx_rgba(UI_INK, 70));
+        hit_add(s, rect_make(dx - 7, r.y + h + 6, 14, 16), K_DOT, k);
+    }
+    return h + 28;
+}
+
 static int items[256];
 
-static int builtin_items(void)
+static int draw_discover(canvas_t *c, st_t *s, int x, int y, int w)
 {
+    const int y0 = y;
+    y += draw_carousel(c, s, x, y, w) + 12;
     int n = 0;
     for (int i = 0; i < BUILTINS; i++) {
-        if (builtin_there(i)) {
+        if (builtin_there(i) && i < 4) {
             items[n++] = i;
         }
     }
-    return n;
+    y += section(c, x, y, "Built into nyrf", "ready to open");
+    y += grid(c, s, x, y, w, items, n, 1) + 28;
+    for (int k = 0; k < CATEGORIES; k++) {
+        n = 0;
+        for (int i = 0; i < s->avail.n && n < 256; i++) {
+            if (in_category(&s->avail.p[i], k)) {
+                items[n++] = i;
+            }
+        }
+        if (n == 0) {
+            continue;
+        }
+        y += section(c, x, y, categories[k], NULL);
+        y += grid(c, s, x, y, w, items, n, 0) + 28;
+    }
+    if (s->avail.n == 0) {
+        text_draw(c, face_regular, 13, x, y + 10, GFX_RGB(UI_TEXT3),
+                  s->job != NULL ? "Fetching what there is\xE2\x80\xA6"
+                                 : "No packages yet: the sources could not be read. See Sources.");
+        y += 40;
+    }
+    return y - y0;
 }
 
-static int category_items(const st_t *s, int k)
+static int draw_category(canvas_t *c, st_t *s, int x, int y, int w, int k)
 {
     int n = 0;
     for (int i = 0; i < s->avail.n && n < 256; i++) {
@@ -698,45 +624,9 @@ static int category_items(const st_t *s, int k)
             items[n++] = i;
         }
     }
-    return n;
-}
-
-static int note(canvas_t *c, int x, int y, int w, const char *text)
-{
-    gfx_chamfer(c, x, y, w, 48, FACET_BUTTON, CORNERS_ALL, GFX_RGB(INK2));
-    gfx_diamond_stroke(c, x + 20, y + 24, 4, GFX_RGB(UI_TEXT3));
-    text_draw_ex(c, face_regular, 13, x + 36, y + 29, GFX_RGB(UI_TEXT2), text, 0, w - 52);
-    return 48;
-}
-
-/* Everything: what comes with nyrf, then each category in turn. */
-static int draw_all(canvas_t *c, st_t *s, int x, int y, int w)
-{
-    const int y0 = y;
-    int       n  = builtin_items();
-    y += heading(c, x, y, "Built into nyrf", n);
-    y += grid(c, s, x, y, w, items, n, 1) + 28;
-    for (int k = 0; k < CATEGORIES; k++) {
-        n = category_items(s, k);
-        if (n == 0) {
-            continue;
-        }
-        y += heading(c, x, y, categories[k], n);
-        y += grid(c, s, x, y, w, items, n, 0) + 28;
-    }
-    if (s->avail.n == 0) {
-        y += note(c, x, y, w,
-                  s->job != NULL ? "Reading the sources\xE2\x80\xA6"
-                                 : "No packages yet: the sources could not be read. Sources, at the left, has them.");
-    }
-    return y - y0;
-}
-
-static int draw_category(canvas_t *c, st_t *s, int x, int y, int w, int k)
-{
-    const int n = category_items(s, k);
     if (n == 0) {
-        return note(c, x, y, w, s->job != NULL ? "Reading the sources\xE2\x80\xA6" : "Nothing in this category yet.");
+        text_draw(c, face_regular, 13, x, y + 20, GFX_RGB(UI_TEXT3), "Nothing here yet.");
+        return 40;
     }
     return grid(c, s, x, y, w, items, n, 0);
 }
@@ -752,7 +642,7 @@ static int draw_search(canvas_t *c, st_t *s, int x, int y, int w)
         }
     }
     if (n > 0) {
-        y += heading(c, x, y, "Built into nyrf", n);
+        y += section(c, x, y, "Built into nyrf", NULL);
         y += grid(c, s, x, y, w, items, n, 1) + 28;
     }
     const int nb = n;
@@ -765,434 +655,264 @@ static int draw_search(canvas_t *c, st_t *s, int x, int y, int w)
         }
     }
     if (n > 0) {
-        y += heading(c, x, y, "Packages", n);
+        y += section(c, x, y, "Packages", NULL);
         y += grid(c, s, x, y, w, items, n, 0) + 28;
     }
     if (n == 0 && nb == 0) {
-        y += note(c, x, y, w, "Nothing matches that.");
+        text_draw(c, face_regular, 13, x, y + 20, GFX_RGB(UI_TEXT3), "Nothing matches that.");
+        y += 40;
     }
     return y - y0;
 }
 
-/* A row of a list (Installed, Sources): ink-2, chamfered, an edge. */
-static void list_row(canvas_t *c, rect_t r, int hover)
+static void human(char *out, size_t cap, uint64_t n)
 {
-    gfx_chamfer(c, r.x, r.y, r.w, r.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(hover ? INK3 : INK2));
-    gfx_chamfer_stroke(c, r.x, r.y, r.w, r.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(EDGE));
+    if (n < 1024 * 1024) {
+        ksnprintf(out, cap, "%lu KB", (unsigned long)((n + 1023) / 1024));
+    } else {
+        ksnprintf(out, cap, "%lu.%lu MB", (unsigned long)(n / (1024 * 1024)), (unsigned long)(n % (1024 * 1024) * 10 / (1024 * 1024)));
+    }
 }
 
 static int draw_installed(canvas_t *c, st_t *s, int x, int y, int w)
 {
-    const int y0    = y;
-    int       shown = 0;
+    const int y0 = y, n_up = updates(s);
+    if (n_up > 0) {
+        char label[40];
+        ksnprintf(label, sizeof(label), "Update all (%d)", n_up);
+        const rect_t b = rect_make(x + w - 150, y - 58, 150, 32);
+        if (s->job != NULL && s->job->kind == J_UPGRADE) {
+            bar(c, rect_make(b.x, b.y + 12, b.w, 8), working_on(s, ""));
+        } else {
+            pill(c, b, label, 1, is_hover(s, K_UPDATE_ALL, 0));
+            hit_add(s, b, K_UPDATE_ALL, 0);
+        }
+    }
+    int shown = 0;
     for (int i = 0; i < s->avail.n; i++) {
         const pkg_info_t *in = installed(s, s->avail.p[i].name);
         if (in == NULL) {
             continue;
         }
-        const rect_t r = rect_make(x, y, w, 60);
-        y += 60 + 8;
-        shown++;
-        if (r.y > clip_h || r.y + r.h < 0) {
-            continue;
-        }
-        list_row(c, r, is_hover(s, K_CARD, i));
-        hit_add(s, rect_make(r.x, r.y, r.w - 280, r.h), K_CARD, i);
-        pkg_icon(c, s, i, r.x + 12, r.y + 12, 36);
+        const rect_t r = rect_make(x, y, w, 76);
+        gfx_rrect(c, r.x, r.y, r.w, r.h, 12, is_hover(s, K_CARD, i) ? GFX_RGB(UI_HOVER) : GFX_RGB(UI_CARD));
+        hit_add(s, rect_make(r.x, r.y, r.w - 330, r.h), K_CARD, i);
+        pkg_icon(c, s, i, r.x + 14, r.y + 14, 48);
         char line[96], size[24];
         human(size, sizeof(size), in->size);
-        const int up = has_update(s, i);
-        text_draw_ex(c, face_bold, 14, r.x + 60, r.y + 27, GFX_RGB(UI_TEXT), title_of(in), 0, r.w - 360);
-        if (up) {
+        text_draw_ex(c, face_bold, 14, r.x + 76, r.y + 32, GFX_RGB(UI_TEXT), title_of(in), 0, r.w - 420);
+        if (has_update(s, i)) {
             ksnprintf(line, sizeof(line), "%s \xE2\x86\x92 %s  \xC2\xB7  %s", in->version, s->avail.p[i].version, size);
         } else {
             ksnprintf(line, sizeof(line), "Version %s  \xC2\xB7  %s", in->version, size);
         }
-        state_pip(c, up ? ST_UPDATE : ST_INSTALLED, r.x + 64, r.y + 41);
-        text_draw_ex(c, face_regular, 12, r.x + 76, r.y + 45, GFX_RGB(up ? UI_AMBER : UI_TEXT3), line, 0, r.w - 380);
-        const int f  = working_on(s, in->name);
-        int       bx = r.x + r.w - 14;
+        text_draw(c, face_regular, 12, r.x + 76, r.y + 52, GFX_RGB(has_update(s, i) ? 0xffb454 : UI_TEXT3), line);
+        const int f = working_on(s, in->name);
+        int       bx = r.x + r.w - 16;
         if (f >= 0) {
-            char words[96];
-            progress_text(s, words, sizeof(words));
-            pips(c, bx - 12 * 11, r.y + 24, 12, f);
-            text_draw_right(c, face_regular, 12, bx, r.y + 46, GFX_RGB(UI_TEXT2), words);
-            continue;
+            bar(c, rect_make(bx - 220, r.y + 34, 220, 8), f);
+        } else {
+            const rect_t rm = rect_make(bx - 88, r.y + 22, 88, 32);
+            pill(c, rm, "Remove", 0, is_hover(s, K_REMOVE, i));
+            hit_add(s, rm, K_REMOVE, i);
+            bx = rm.x - 10;
+            const rect_t op = rect_make(bx - 80, r.y + 22, 80, 32);
+            pill(c, op, "Open", 0, is_hover(s, K_OPEN, i));
+            hit_add(s, op, K_OPEN, i);
+            bx = op.x - 10;
+            if (has_update(s, i)) {
+                const rect_t up = rect_make(bx - 88, r.y + 22, 88, 32);
+                pill(c, up, "Update", 1, is_hover(s, K_UPDATE, i));
+                hit_add(s, up, K_UPDATE, i);
+            }
         }
-        const rect_t rm = rect_make(bx - 80, r.y + 17, 80, 26);
-        button(c, rm, "Remove", B_DANGER, is_hover(s, K_REMOVE, i));
-        hit_add(s, rm, K_REMOVE, i);
-        const rect_t op = rect_make(rm.x - 8 - 68, r.y + 17, 68, 26);
-        button(c, op, "Open", B_SECONDARY, is_hover(s, K_OPEN, i));
-        hit_add(s, op, K_OPEN, i);
-        if (up) {
-            const rect_t u = rect_make(op.x - 8 - 76, r.y + 17, 76, 26);
-            button(c, u, "Update", B_PRIMARY, is_hover(s, K_UPDATE, i));
-            hit_add(s, u, K_UPDATE, i);
-        }
+        y += 76 + 10;
+        shown++;
     }
     if (shown == 0) {
-        y += note(c, x, y, w, "Nothing is installed yet: Everything, at the left, has what there is.");
+        text_draw(c, face_regular, 13, x, y + 20, GFX_RGB(UI_TEXT3), "Nothing is installed yet: Discover has what there is.");
+        y += 40;
     }
     return y - y0;
 }
 
-/* A remove mark: an outlined diamond with a cross in it. */
-static void remove_mark(canvas_t *c, int cx, int cy, int hover)
+static int draw_builtins(canvas_t *c, st_t *s, int x, int y, int w)
 {
-    if (hover) {
-        gfx_diamond(c, cx, cy, 11, gfx_rgba(UI_EMBER, 50));
+    int n = 0;
+    for (int i = 0; i < BUILTINS; i++) {
+        if (builtin_there(i)) {
+            items[n++] = i;
+        }
     }
-    gfx_diamond_stroke(c, cx, cy, 11, GFX_RGB(hover ? UI_EMBER : UI_TEXT3));
-    path_t         p;
-    static int32_t segs[96][4];
-    path_init(&p, segs, 96);
-    path_stroke(&p, FX(cx - 3), FX(cy - 3), FX(cx + 3), FX(cy + 3), 300);
-    path_stroke(&p, FX(cx + 3), FX(cy - 3), FX(cx - 3), FX(cy + 3), 300);
-    path_fill(c, &p, GFX_RGB(hover ? UI_EMBER : UI_TEXT2));
+    return grid(c, s, x, y, w, items, n, 1);
 }
 
-static rect_t source_field(const window_t *w, int y)
-{
-    const int pw = w->content->w - COL_W - 56;
-    return rect_make(COL_W + 28, y, pw - 96, 32);
-}
-
-static int draw_sources(canvas_t *c, window_t *win, st_t *s, int x, int y, int w)
+static int draw_sources(canvas_t *c, st_t *s, int x, int y, int w)
 {
     const int   y0 = y;
     static char src[PKG_SOURCES_MAX][PKG_URL_MAX];
-    const int   n = pkg_sources(src, PKG_SOURCES_MAX);
+    const int   n  = pkg_sources(src, PKG_SOURCES_MAX);
     for (int i = 0; i < n; i++) {
-        const rect_t r = rect_make(x, y, w, 44);
-        list_row(c, r, 0);
-        gfx_diamond(c, r.x + 18, r.y + 22, 3, GFX_RGB(ui_accent));
-        text_draw_ex(c, face_regular, 13, r.x + 32, r.y + 27, GFX_RGB(UI_TEXT), src[i], 0, r.w - 180);
+        const rect_t r = rect_make(x, y, w, 46);
+        gfx_rrect(c, r.x, r.y, r.w, r.h, 10, GFX_RGB(UI_CARD));
+        text_draw_ex(c, face_regular, 13, r.x + 16, r.y + 28, GFX_RGB(UI_TEXT), src[i], 0, r.w - 80);
         if (strcmp(src[i], PKG_DEFAULT) == 0) {
-            text_draw_right(c, face_regular, 12, r.x + r.w - 48, r.y + 27, GFX_RGB(UI_TEXT3), "nyrf's releases");
+            text_draw_right(c, face_regular, 11, r.x + r.w - 52, r.y + 28, GFX_RGB(UI_TEXT3), "nyrf's releases");
         }
-        remove_mark(c, r.x + r.w - 24, r.y + 22, is_hover(s, K_SRC_X, i));
-        hit_add(s, rect_make(r.x + r.w - 38, r.y + 8, 28, 28), K_SRC_X, i);
-        y += 52;
+        const rect_t xr = rect_make(r.x + r.w - 40, r.y + 9, 28, 28);
+        gfx_circle(c, FX(xr.x + 14), FX(xr.y + 14), FX(12), gfx_rgba(UI_INK, is_hover(s, K_SRC_X, i) ? 50 : 20));
+        path_t           p;
+        static int32_t   segs[64][4];
+        path_init(&p, segs, 64);
+        path_stroke(&p, FX(xr.x + 10), FX(xr.y + 10), FX(xr.x + 18), FX(xr.y + 18), 320);
+        path_stroke(&p, FX(xr.x + 18), FX(xr.y + 10), FX(xr.x + 10), FX(xr.y + 18), 320);
+        path_fill(c, &p, GFX_RGB(UI_TEXT2));
+        hit_add(s, xr, K_SRC_X, i);
+        y += 56;
     }
     if (n == 0) {
-        y += note(c, x, y, w, "No sources: add one below.") + 8;
+        text_draw(c, face_regular, 13, x, y + 16, GFX_RGB(UI_TEXT3), "No sources: add one below.");
+        y += 36;
     }
+    y += 10;
+    ui_section(c, x, y + 4, "ADD A SOURCE");
     y += 16;
-    y += heading(c, x, y, "Add a source", -1);
-    const rect_t f = source_field(win, y);
-    field_box(c, f, s->focus == 2);
-    tf_draw(c, &s->source, rect_make(f.x + 12, f.y, f.w - 24, f.h), "https://example.com/packages.txt",
-            s->focus == 2 && gui_focused(win));
+    const rect_t f = rect_make(x, y, w - 110, 38);
+    gfx_rrect(c, f.x, f.y, f.w, f.h, 9, GFX_RGB(UI_FIELD));
+    gfx_rrect_stroke(c, f.x, f.y, f.w, f.h, 9, s->focus == 2 ? GFX_RGB(ui_accent) : gfx_rgba(UI_INK, 30));
+    tf_draw(c, &s->source, rect_make(f.x + 12, f.y, f.w - 24, f.h), "https://example.com/packages.txt", s->focus == 2);
     hit_add(s, f, K_SRC_FIELD, 0);
-    const rect_t add = rect_make(x + w - 84, y + 3, 84, 26);
-    button(c, add, "Add", B_PRIMARY, is_hover(s, K_SRC_ADD, 0));
+    const rect_t add = rect_make(x + w - 100, y + 3, 100, 32);
+    pill(c, add, "Add", 1, is_hover(s, K_SRC_ADD, 0));
     hit_add(s, add, K_SRC_ADD, 0);
-    y += 52;
-    const rect_t rf = rect_make(x, y, 120, 26);
-    button(c, rf, s->job != NULL && s->job->kind == J_UPDATE ? "Reading\xE2\x80\xA6" : "Read them again",
-           B_SECONDARY, is_hover(s, K_REFRESH, 0));
+    y += 56;
+    const rect_t rf = rect_make(x, y, 150, 32);
+    pill(c, rf, s->job != NULL && s->job->kind == J_UPDATE ? "Refreshing\xE2\x80\xA6" : "Refresh now", 0,
+         is_hover(s, K_REFRESH, 0));
     hit_add(s, rf, K_REFRESH, 0);
-    text_draw_ex(c, face_regular, 12, x + 136, y + 17, GFX_RGB(UI_TEXT3),
-                 "Each source is an index, packages.txt. What it offers is checked by SHA-256.", 0, w - 140);
+    text_draw_ex(c, face_regular, 12, x + 166, y + 21, GFX_RGB(UI_TEXT3),
+                 "Each source is an index, packages.txt. The packages beside it are checked by SHA-256.", 0, w - 170);
     return y + 40 - y0;
 }
 
-/* -- drawing: the column, the band at the top, the sheet --------------------------------------------------- */
-
-static rect_t page_row(int i)
+static int draw_detail(canvas_t *c, st_t *s, int x, int y, int w)
 {
-    return rect_make(0, 40 + i * 30 + (i >= P_INSTALLED ? 32 : 0), COL_W, 28);
-}
-
-static void draw_column(canvas_t *c, st_t *s, int ch, int searching)
-{
-    gfx_fill(c, 0, 0, COL_W, ch, GFX_RGB(INK2));
-    gfx_fill(c, COL_W - 1, 0, 1, ch, GFX_RGB(EDGE));
-    text_draw(c, face_bold, 11, 20, 28, GFX_RGB(UI_TEXT3), "CATALOGUE");
-    text_draw(c, face_bold, 11, 20, page_row(P_INSTALLED).y - 12, GFX_RGB(UI_TEXT3), "YOURS");
-    text_metrics_t m;
-    text_metrics(face_regular, 13, &m);
-    for (int i = 0; i < P_PAGES; i++) {
-        const rect_t r   = page_row(i);
-        const int    sel = !searching && s->page == i;
-        if (sel) {
-            gfx_fill(c, r.x, r.y, r.w - 1, r.h, GFX_RGB(INK4));
-            gfx_fill(c, r.x, r.y, 3, r.h, GFX_RGB(ui_accent));
-            gfx_diamond(c, 24, r.y + 14, 4, GFX_RGB(ui_accent));
-        } else {
-            if (is_hover(s, K_PAGE, i)) {
-                gfx_fill(c, r.x, r.y, r.w - 1, r.h, GFX_RGB(INK3));
-            }
-            gfx_diamond_stroke(c, 24, r.y + 14, 3, GFX_RGB(UI_TEXT3));
-        }
-        text_draw_ex(c, sel ? face_bold : face_regular, 13, 38, r.y + (r.h + m.cap) / 2,
-                     GFX_RGB(sel ? UI_TEXT : UI_TEXT2), pages[i], 0, COL_W - 80);
-        /* How many each holds, quietly; updates waiting in amber. */
-        int count = -1;
-        if (i == P_ALL) {
-            count = s->avail.n + builtin_items();
-        } else if (i == P_BUILTIN) {
-            count = builtin_items();
-        } else if (i >= P_GAMES && i <= P_NET) {
-            count = category_items(s, i - P_GAMES);
-        } else if (i == P_INSTALLED) {
-            count = s->inst.n;
-        }
-        const int up = i == P_INSTALLED ? updates(s) : 0;
-        char      n[16];
-        if (up > 0) {
-            ksnprintf(n, sizeof(n), "%d", up);
-            const int tw = text_width(face_bold, 11, n);
-            gfx_diamond(c, COL_W - 22 - tw - 8, r.y + 14, 4, GFX_RGB(UI_AMBER));
-            text_draw_right(c, face_bold, 11, COL_W - 18, r.y + 18, GFX_RGB(UI_AMBER), n);
-        } else if (count > 0) {
-            ksnprintf(n, sizeof(n), "%d", count);
-            text_draw_right(c, face_regular, 11, COL_W - 18, r.y + 18, GFX_RGB(UI_TEXT3), n);
-        }
-        hit_add(s, r, K_PAGE, i);
+    const int y0 = y;
+    const rect_t back = rect_make(x - 8, y - 6, 86, 30);
+    if (is_hover(s, K_BACK, 0)) {
+        gfx_rrect(c, back.x, back.y, back.w, back.h, 8, gfx_rgba(UI_INK, 20));
     }
-    /* At the foot: what the sources are doing. */
-    if (s->job != NULL && s->job->kind == J_UPDATE) {
-        const int f = (int)((now_ms() / 120) % 9) * 125;
-        pips(c, 20, ch - 40, 6, f);
-        text_draw(c, face_regular, 12, 20, ch - 18, GFX_RGB(UI_TEXT3), "Reading the sources\xE2\x80\xA6");
-    } else {
-        static char src[PKG_SOURCES_MAX][PKG_URL_MAX];
-        const int   ns = pkg_sources(src, PKG_SOURCES_MAX);
-        char        line[64];
-        ksnprintf(line, sizeof(line), "%d package%s from %d source%s", s->avail.n, s->avail.n == 1 ? "" : "s", ns,
-                  ns == 1 ? "" : "s");
-        text_draw_ex(c, face_regular, 12, 20, ch - 18, GFX_RGB(UI_TEXT3), line, 0, COL_W - 32);
-    }
-}
-
-static rect_t search_rect(const window_t *w)
-{
-    const int aw = w->content->w - COL_W - 56;
-    return rect_make(COL_W + 28, 16, aw > 360 ? 360 : aw, 32);
-}
-
-static void draw_band(canvas_t *c, window_t *w, st_t *s)
-{
-    const int cw = w->content->w;
-    gfx_fill(c, COL_W, 0, cw - COL_W, HEAD_H, GFX_RGB(INK1));
-    if (s->scroll > 0) {
-        gfx_fill(c, COL_W, HEAD_H - 1, cw - COL_W, 1, GFX_RGB(EDGE));
-    }
-    const rect_t sf = search_rect(w);
-    field_box(c, sf, s->focus == 1);
-    /* The search mark: a diamond for a lens, with a short handle. */
-    gfx_diamond_stroke(c, sf.x + 17, sf.y + 15, 5, GFX_RGB(UI_TEXT3));
-    gfx_fill(c, sf.x + 20, sf.y + 20, 2, 2, GFX_RGB(UI_TEXT3));
-    gfx_fill(c, sf.x + 22, sf.y + 22, 2, 2, GFX_RGB(UI_TEXT3));
-    tf_draw(c, &s->search, rect_make(sf.x + 32, sf.y, sf.w - 40, sf.h), "Search the catalogue  Ctrl+F",
-            s->focus == 1 && gui_focused(w));
-    hit_add(s, sf, K_SEARCH, 0);
-    /* At the right end: Update all, on Installed. */
-    const int n_up = updates(s);
-    if (s->page == P_INSTALLED && tf_text(&s->search)[0] == '\0' && n_up > 0) {
-        const rect_t b = rect_make(cw - 28 - 128, 19, 128, 26);
-        if (s->job != NULL && s->job->kind == J_UPGRADE) {
-            pips(c, b.x, b.y + 13, 11, working_on(s, ""));
-        } else {
-            char label[40];
-            ksnprintf(label, sizeof(label), "Update all (%d)", n_up);
-            button(c, b, label, B_PRIMARY, is_hover(s, K_UPDATE_ALL, 0));
-            hit_add(s, b, K_UPDATE_ALL, 0);
-        }
-    }
-}
-
-static int sheet_w(const window_t *w)
-{
-    const int aw = w->content->w - COL_W;
-    return aw - 40 < 460 ? aw - 40 : 460;
-}
-
-/* Where the sheet's left edge is: sliding in from the right, eased out. */
-static int sheet_x(const window_t *w, const st_t *s)
-{
-    const int      sw = sheet_w(w), cw = w->content->w;
-    const uint64_t t  = now_ms() - s->sheet_ms;
-    if (t >= SHEET_MS) {
-        return cw - sw;
-    }
-    const int left = (int)(1000 - t * 1000 / SHEET_MS); /* of 1000 */
-    return cw - sw + sw * left / 1000 * left / 1000;
-}
-
-static int sheet_open(const st_t *s)
-{
-    return s->detail != -1;
-}
-
-static int detail_row(canvas_t *c, int x, int y, int w, const char *label, const char *value)
-{
-    text_draw(c, face_regular, 13, x, y + 18, GFX_RGB(UI_TEXT3), label);
-    text_draw_ex(c, face_regular, 13, x + 112, y + 18, GFX_RGB(UI_TEXT), value, 0, w - 112);
-    return 28;
-}
-
-static int touch_row(canvas_t *c, int x, int y, int w, const char *text)
-{
-    gfx_diamond_stroke(c, x + 4, y + 13, 3, GFX_RGB(ui_accent));
-    text_draw_ex(c, face_regular, 13, x + 16, y + 18, GFX_RGB(UI_TEXT2), text, 0, w - 16);
-    return 26;
-}
-
-static void draw_sheet(canvas_t *c, window_t *win, st_t *s)
-{
-    const int cw = win->content->w, ch = win->content->h;
-    const int sw = sheet_w(win), sx = sheet_x(win, s);
-    /* The page recedes under it; a click there closes it. */
-    gfx_fill(c, COL_W, 0, cw - COL_W, ch, gfx_rgba(INK0, 150));
-    hit_add(s, rect_make(COL_W, 0, cw - COL_W, ch), K_SCRIM, 0);
-    /* The sheet: ink-1, its left corners cut, an edge down its left; the
-     * top and bottom of the outline fall outside the window. */
-    gfx_chamfer(c, sx, -1, sw + 2, ch + 2, FACET_WINDOW, CORNER_TL | CORNER_BL, GFX_RGB(INK1));
-    gfx_chamfer_stroke(c, sx, -1, sw + 2, ch + 2, FACET_WINDOW, CORNER_TL | CORNER_BL, GFX_RGB(EDGE));
-    gfx_fill(c, sx, 40, 2, 40, GFX_RGB(ui_accent)); /* its one bright edge */
-    hit_add(s, rect_make(sx, 0, sw, ch), K_SHEET, 0);
-    canvas_t  sc = clip_to(c, rect_make(sx + 1, 0, sw - 1, ch));
-    const int x  = sx + 28, w = sw - 56;
-    int       y  = 28 - s->sheet_scroll;
-
-    const int         bi = s->detail <= -2 ? -2 - s->detail : -1;
+    ui_glyph(c, GLYPH_BACK, back.x + 16, back.y + 15, 12, GFX_RGB(UI_TEXT2));
+    text_draw(c, face_regular, 13, back.x + 28, back.y + 20, GFX_RGB(UI_TEXT2), "Back");
+    hit_add(s, back, K_BACK, 0);
+    y += 40;
+    const int bi = s->detail <= -2 ? -2 - s->detail : -1;
     const pkg_info_t *p  = bi < 0 ? &s->avail.p[s->detail] : NULL;
     const pkg_info_t *in = p != NULL ? installed(s, p->name) : NULL;
-    /* Close, at the right end of the top row. */
-    const int ccx = sx + sw - 30, ccy = 30 - s->sheet_scroll;
-    if (is_hover(s, K_CLOSE, 0)) {
-        gfx_diamond(&sc, ccx, ccy, 11, GFX_RGB(INK3));
-    }
-    gfx_diamond_stroke(&sc, ccx, ccy, 11, GFX_RGB(UI_TEXT3));
-    {
-        path_t         pa;
-        static int32_t segs[96][4];
-        path_init(&pa, segs, 96);
-        path_stroke(&pa, FX(ccx - 3), FX(ccy - 3), FX(ccx + 3), FX(ccy + 3), 300);
-        path_stroke(&pa, FX(ccx + 3), FX(ccy - 3), FX(ccx - 3), FX(ccy + 3), 300);
-        path_fill(&sc, &pa, GFX_RGB(UI_TEXT2));
-    }
-    hit_add(s, rect_make(ccx - 14, ccy - 14, 28, 28), K_CLOSE, 0);
-
     if (bi >= 0) {
         const app_t *app = gui_app_by_name(builtins[bi].name);
-        icon_draw(&sc, app != NULL ? app->icon : ICON_APP, x, y, 56);
+        icon_draw(c, app != NULL ? app->icon : ICON_APP, x, y, 112);
     } else {
-        pkg_icon(&sc, s, s->detail, x, y, 56);
+        pkg_icon(c, s, s->detail, x, y, 112);
     }
+    const int tx = x + 140;
+    text_draw_ex(c, face_bold, 28, tx, y + 34, GFX_RGB(UI_TEXT), bi >= 0 ? builtins[bi].name : title_of(p), 0, w - 140);
+    text_draw_ex(c, face_regular, 14, tx, y + 60, GFX_RGB(UI_TEXT2), bi >= 0 ? builtins[bi].summary : p->summary, 0, w - 140);
     char meta[160], size[24];
     if (bi >= 0) {
         ksnprintf(meta, sizeof(meta), "Built into nyrf  \xC2\xB7  nothing to install");
     } else {
         human(size, sizeof(size), p->size);
-        ksnprintf(meta, sizeof(meta), "%s  \xC2\xB7  %s  \xC2\xB7  %s", category_of(p), p->version, size);
+        ksnprintf(meta, sizeof(meta), "%s  \xC2\xB7  Version %s  \xC2\xB7  %s%s", p->category[0] ? p->category : "Utilities",
+                  p->version, size, in != NULL ? "  \xC2\xB7  Installed" : "");
     }
-    text_draw_ex(&sc, face_bold, 20, x + 72, y + 24, GFX_RGB(UI_TEXT), bi >= 0 ? builtins[bi].name : title_of(p), 0,
-                 w - 72 - 24);
-    text_draw_ex(&sc, face_regular, 12, x + 72, y + 46, GFX_RGB(UI_TEXT3), meta, 0, w - 72);
-    y += 56 + 24;
-    const int lines = two_lines(&sc, x, y + 4, w, 13, GFX_RGB(UI_TEXT2), bi >= 0 ? builtins[bi].summary : p->summary);
-    y += lines * 19 + 16;
-
-    /* What can be done, or how far it has got. */
+    text_draw(c, face_regular, 12, tx, y + 82, GFX_RGB(UI_TEXT3), meta);
+    const int by = y + 94;
     if (bi >= 0) {
-        const rect_t b = rect_make(x, y, 96, 30);
-        button(&sc, b, "Open", B_PRIMARY, is_hover(s, K_OPEN, -2 - bi));
+        const rect_t b = rect_make(tx, by, 110, 34);
+        pill(c, b, "Open", 1, is_hover(s, K_OPEN, -2 - bi));
         hit_add(s, b, K_OPEN, -2 - bi);
-        y += 30;
     } else {
         const int f = working_on(s, p->name);
         if (f >= 0) {
-            char words[96];
-            progress_text(s, words, sizeof(words));
-            const int pw = pips(&sc, x, y + 8, 16, f);
-            char      pc[16];
-            ksnprintf(pc, sizeof(pc), "%d%%", f / 10);
-            text_draw(&sc, face_bold, 12, x + pw + 8, y + 12, GFX_RGB(UI_TEXT), pc);
-            text_draw(&sc, face_regular, 12, x, y + 34, GFX_RGB(UI_TEXT2), words);
-            y += 40;
+            const job_t *j = s->job;
+            bar(c, rect_make(tx, by + 8, 260, 10), f);
+            char line[96], a[24], t[24];
+            human(a, sizeof(a), j->got);
+            human(t, sizeof(t), j->total);
+            if (j->kind == J_REMOVE) {
+                ksnprintf(line, sizeof(line), "Removing\xE2\x80\xA6");
+            } else if (j->phase == PKG_FETCHING) {
+                ksnprintf(line, sizeof(line), "Downloading %s of %s", a, t);
+            } else {
+                ksnprintf(line, sizeof(line), "%s", j->phase == PKG_VERIFYING ? "Checking its SHA-256\xE2\x80\xA6" : "Installing\xE2\x80\xA6");
+            }
+            text_draw(c, face_regular, 12, tx + 276, by + 18, GFX_RGB(UI_TEXT2), line);
         } else {
-            int bx = x;
+            int bx = tx;
             if (in == NULL || has_update(s, s->detail)) {
-                const rect_t b = rect_make(bx, y, 104, 30);
-                button(&sc, b, in == NULL ? "Install" : "Update", B_PRIMARY, is_hover(s, K_GET, s->detail));
+                const rect_t b = rect_make(bx, by, 120, 34);
+                pill(c, b, in == NULL ? "Install" : "Update", 1, is_hover(s, K_GET, s->detail));
                 hit_add(s, b, K_GET, s->detail);
-                bx += 104 + 8;
+                bx += 130;
             }
             if (in != NULL) {
-                const rect_t o = rect_make(bx, y, 80, 30);
-                button(&sc, o, "Open", B_SECONDARY, is_hover(s, K_OPEN, s->detail));
+                const rect_t o = rect_make(bx, by, 100, 34);
+                pill(c, o, "Open", in == NULL, is_hover(s, K_OPEN, s->detail));
                 hit_add(s, o, K_OPEN, s->detail);
-                const rect_t r = rect_make(x + w - 88, y, 88, 30);
-                button(&sc, r, "Remove", B_DANGER, is_hover(s, K_REMOVE, s->detail));
+                bx += 110;
+                const rect_t r = rect_make(bx, by, 100, 34);
+                pill(c, r, "Remove", 0, is_hover(s, K_REMOVE, s->detail));
                 hit_add(s, r, K_REMOVE, s->detail);
             }
-            y += 30;
         }
     }
+    y += 150;
+    gfx_fill(c, x, y, w, 1, GFX_RGB(UI_LINE));
     y += 24;
-    gfx_fill(&sc, x, y, w, 1, GFX_RGB(EDGE));
-    y += 20;
-
     /* What it needs, for the built-ins that need something. */
     if (bi >= 0 && builtins[bi].needs != NULL) {
         md_style_t st;
         md_style_default(&st);
-        st.plain   = 1;
-        st.size    = 13;
-        md_doc_t *d = md_layout(builtins[bi].needs, strlen(builtins[bi].needs), w - 36, &st);
-        const int h = md_height(d) + 52;
-        gfx_chamfer(&sc, x, y, w, h, FACET_CARD, CORNERS_ALL, GFX_RGB(INK2));
-        gfx_chamfer_stroke(&sc, x, y, w, h, FACET_CARD, CORNERS_ALL, GFX_RGB(EDGE));
-        gfx_fill(&sc, x + 1, y + FACET_CARD, 2, h - 2 * FACET_CARD, GFX_RGB(UI_AMBER));
-        text_draw(&sc, face_bold, 13, x + 18, y + 26, GFX_RGB(UI_TEXT), "What it needs");
-        md_draw(&sc, d, x + 18, y + 38, NULL, -1);
+        st.plain = 1;
+        st.size  = 13;
+        md_doc_t *d  = md_layout(builtins[bi].needs, strlen(builtins[bi].needs), w - 40, &st);
+        const int h  = md_height(d) + 54;
+        gfx_rrect(c, x, y, w, h, 12, gfx_rgba(builtins[bi].hue, 30));
+        gfx_rrect_stroke(c, x, y, w, h, 12, gfx_rgba(builtins[bi].hue, 90));
+        text_draw(c, face_bold, 13, x + 20, y + 28, GFX_RGB(UI_TEXT), "What it needs");
+        md_draw(c, d, x + 20, y + 40, NULL, -1);
         md_free(d);
         y += h + 24;
     }
-    y += heading(&sc, x, y, "About", -1);
     const char *about = bi >= 0 ? builtins[bi].about : p->description[0] ? p->description : p->summary;
     {
         md_style_t st;
         md_style_default(&st);
-        st.plain   = 1;
-        md_doc_t *d = md_layout(about, strlen(about), w, &st);
-        md_draw(&sc, d, x, y, NULL, -1);
+        st.plain = 1;
+        md_doc_t *d = md_layout(about, strlen(about), w > 680 ? 680 : w, &st);
+        md_draw(c, d, x, y, NULL, -1);
         y += md_height(d) + 24;
         md_free(d);
     }
     if (p != NULL) {
-        y += heading(&sc, x, y, "Details", -1);
+        ui_section(c, x, y + 4, "DETAILS");
+        y += 20;
         char dl[24];
         human(size, sizeof(size), p->size);
         human(dl, sizeof(dl), p->download);
-        y += detail_row(&sc, x, y, w, "Version", p->version);
-        y += detail_row(&sc, x, y, w, "Installed", in != NULL ? in->version : "No");
-        y += detail_row(&sc, x, y, w, "Size", size);
-        y += detail_row(&sc, x, y, w, "Download", p->download > 0 ? dl : "-");
-        y += detail_row(&sc, x, y, w, "Needs", p->depends[0] ? p->depends : "Nothing else");
-        y += detail_row(&sc, x, y, w, "From", p->source);
-        y += 20;
+        const char *rows[][2] = {
+            { "Version", p->version }, { "Installed", in != NULL ? in->version : "No" }, { "Size", size },
+            { "Download", p->download > 0 ? dl : "-" }, { "Runs", p->terminal ? "In the terminal" : "In a window of its own" },
+            { "Needs", p->depends[0] ? p->depends : "Nothing else" }, { "From", p->source },
+        };
+        for (unsigned k = 0; k < sizeof(rows) / sizeof(rows[0]); k++) {
+            text_draw(c, face_regular, 13, x, y + 20, GFX_RGB(UI_TEXT3), rows[k][0]);
+            text_draw_ex(c, face_regular, 13, x + 120, y + 20, GFX_RGB(UI_TEXT), rows[k][1], 0, w - 120);
+            y += 28;
+        }
     }
-    /* What it may touch: for a package, where it goes and how it runs. */
-    y += heading(&sc, x, y, "What it may touch", -1);
-    if (p != NULL) {
-        char line[160];
-        ksnprintf(line, sizeof(line), "Installs under ~/.local: bin and share/%s", p->name);
-        y += touch_row(&sc, x, y, w, line);
-        y += touch_row(&sc, x, y, w, p->terminal ? "Runs in the terminal, as your shell does" : "Opens a window of its own");
-        y += touch_row(&sc, x, y, w, "Your files and the network, as any program you run");
-        y += touch_row(&sc, x, y, w, "Checked against its index's SHA-256 before unpacking");
-    } else {
-        y += touch_row(&sc, x, y, w, builtins[bi].touches);
-        y += touch_row(&sc, x, y, w, "Part of nyrf: nothing is downloaded");
-    }
-    y += 28;
-    s->sheet_h = y + s->sheet_scroll;
-    ui_scrollbar(c, rect_make(cw - 8, 4, 4, ch - 8), s->sheet_h, ch, s->sheet_scroll);
+    return y - y0;
 }
 
 static void s_draw(window_t *w, canvas_t *c)
@@ -1203,73 +923,80 @@ static void s_draw(window_t *w, canvas_t *c)
         return;
     }
     s->nhits = 0;
-    clip_h   = ch;
-    gfx_fill(c, 0, 0, cw, ch, GFX_RGB(INK1));
+    gfx_fill(c, 0, 0, cw, ch, GFX_RGB(UI_WINDOW));
+    /* The side: the search, the pages, Sources at the bottom. */
+    ui_sidebar(c, rect_make(0, 0, SIDEBAR_W, ch));
+    icon_draw(c, ICON_STORE, 18, 16, 26);
+    text_draw(c, face_bold, 17, 52, 35, GFX_RGB(UI_TEXT), "Store");
+    const rect_t sf = rect_make(12, 58, SIDEBAR_W - 24, 32);
+    gfx_rrect(c, sf.x, sf.y, sf.w, sf.h, 9, GFX_RGB(UI_FIELD));
+    gfx_rrect_stroke(c, sf.x, sf.y, sf.w, sf.h, 9, gfx_rgba(UI_INK, s->focus == 1 ? 60 : 20));
+    tf_draw(c, &s->search, rect_make(sf.x + 12, sf.y, sf.w - 24, sf.h), "Search", s->focus == 1 && gui_focused(w));
+    hit_add(s, sf, K_SEARCH, 0);
     const int searching = tf_text(&s->search)[0] != '\0';
-    draw_column(c, s, ch, searching);
-
-    /* The page, scrolled, under the band at the top. */
-    const rect_t pr = rect_make(COL_W, HEAD_H, cw - COL_W, ch - HEAD_H);
-    canvas_t     pc = clip_to(c, pr);
-    const int    x0 = COL_W + 28, pw = cw - COL_W - 56;
-    const int    top = HEAD_H + 8 - s->scroll;
-    static const char *const subs[P_PAGES] = {
-        "Programs for nyrf, and the apps it comes with.",
-        "Apps that come with nyrf: nothing to install.",
-        "Games to install.",
-        "Tools for writing programs.",
-        "Small things that help.",
-        "Programs for the network.",
-        "What you have installed, and what is newer.",
-        "Where packages come from.",
-    };
-    int y = top;
-    const int first_hit = s->nhits;
-    text_draw(&pc, face_bold, 20, x0, y + 22, GFX_RGB(UI_TEXT), searching ? "Search" : pages[s->page]);
-    if (searching) {
-        char line[96];
-        ksnprintf(line, sizeof(line), "For \xE2\x80\x9C%s\xE2\x80\x9D", tf_text(&s->search));
-        text_draw_ex(&pc, face_regular, 13, x0, y + 44, GFX_RGB(UI_TEXT2), line, 0, pw);
-    } else {
-        text_draw(&pc, face_regular, 13, x0, y + 44, GFX_RGB(UI_TEXT2), subs[s->page]);
+    for (int i = 0; i < P_PAGES; i++) {
+        const rect_t r = i == P_SOURCES ? rect_make(10, ch - 46, SIDEBAR_W - 20, 32)
+                                        : rect_make(10, 104 + i * 34 + (i >= P_INSTALLED ? 14 : 0), SIDEBAR_W - 20, 32);
+        if (i == P_INSTALLED) {
+            gfx_fill(c, 22, r.y - 9, SIDEBAR_W - 44, 1, GFX_RGB(UI_LINE));
+        }
+        ui_sidebar_item(c, r, pages[i].icon, pages[i].label, !searching && s->page == i && s->detail == -1,
+                        is_hover(s, K_PAGE, i));
+        if (i == P_INSTALLED && updates(s) > 0) {
+            char n[8];
+            ksnprintf(n, sizeof(n), "%d", updates(s));
+            gfx_rrect(c, r.x + r.w - 32, r.y + 7, 24, 18, 9, GFX_RGB(0xffb454));
+            text_draw_centered(c, face_bold, 11, r.x + r.w - 20, r.y + 20, GFX_RGB(0x1b1d24), n);
+        }
+        hit_add(s, r, K_PAGE, i);
     }
-    y += 68;
+
+    /* The page, scrolled. */
+    const int x0 = SIDEBAR_W + 32, pw = cw - SIDEBAR_W - 64;
+    canvas_t  pc = canvas_sub(c, 0, 0, cw, ch);
+    const int top = -s->scroll;
+    const char *title = searching ? "Search" : s->detail != -1 ? "" : pages[s->page].label;
+    static const char *const subs[P_PAGES] = {
+        "Programs for nyrf, and the apps it comes with.", "Games to install.", "Tools for writing programs.",
+        "Small things that help.", "Programs for the network.", "What you have installed, and what is newer.",
+        "Apps that come with nyrf: nothing to install.", "Where packages come from.",
+    };
+    int y = top + 30;
+    const int first_hit = s->nhits;
+    if (title[0] != '\0') {
+        text_draw(&pc, face_bold, 24, x0, y + 24, GFX_RGB(UI_TEXT), title);
+        text_draw(&pc, face_regular, 13, x0, y + 46, GFX_RGB(UI_TEXT3), searching ? tf_text(&s->search) : subs[s->page]);
+        y += 76;
+    }
     int h;
     if (searching) {
         h = draw_search(&pc, s, x0, y, pw);
+    } else if (s->detail != -1) {
+        h = draw_detail(&pc, s, x0, y, pw);
     } else {
         switch (s->page) {
-        case P_ALL: h = draw_all(&pc, s, x0, y, pw); break;
-        case P_BUILTIN: h = grid(&pc, s, x0, y, pw, items, builtin_items(), 1); break;
+        case P_DISCOVER: h = draw_discover(&pc, s, x0, y, pw); break;
         case P_INSTALLED: h = draw_installed(&pc, s, x0, y, pw); break;
-        case P_SOURCES: h = draw_sources(&pc, w, s, x0, y, pw); break;
+        case P_BUILTIN: h = draw_builtins(&pc, s, x0, y, pw); break;
+        case P_SOURCES: h = draw_sources(&pc, s, x0, y, pw); break;
         default: h = draw_category(&pc, s, x0, y, pw, s->page - P_GAMES); break;
         }
     }
-    s->content_h = y + h + 32 - top + 8;
-    /* The page's hits are only where the page shows. */
+    s->content_h = y + h + 40 - top;
+    /* What is under the sidebar of the page's hits is not the page's. */
     for (int i = first_hit; i < s->nhits; i++) {
-        s->hits[i].r = rect_intersect(s->hits[i].r, pr);
-        if (rect_empty(s->hits[i].r)) {
+        if (s->hits[i].r.x < SIDEBAR_W) {
             s->hits[i].kind = K_NONE;
         }
     }
-    draw_band(c, w, s);
-    ui_scrollbar(c, rect_make(cw - 8, HEAD_H + 4, 4, ch - HEAD_H - 8), s->content_h, ch - HEAD_H, s->scroll);
-
-    /* What just happened, at the foot of the page, left-aligned. */
     if (s->status[0] != '\0' && now_ms() - s->status_ms < 6000) {
-        const int tw = text_width(face_regular, 13, s->status) + 52;
-        const int bx = x0, by = ch - 60;
-        gfx_chamfer(c, bx, by, tw, 40, FACET_BUTTON, CORNERS_ALL, GFX_RGB(INK3));
-        gfx_chamfer_stroke(c, bx, by, tw, 40, FACET_BUTTON, CORNERS_ALL,
-                           s->status_bad ? GFX_RGB(UI_EMBER) : GFX_RGB(EDGE));
-        gfx_diamond(c, bx + 20, by + 20, 4, GFX_RGB(s->status_bad ? UI_EMBER : UI_LEAF));
-        text_draw(c, face_regular, 13, bx + 34, by + 25, GFX_RGB(UI_TEXT), s->status);
+        const int tw = text_width(face_regular, 13, s->status) + 40;
+        const int bx = SIDEBAR_W + (cw - SIDEBAR_W - tw) / 2;
+        gfx_rrect(c, bx, ch - 56, tw, 38, 19, s->status_bad ? GFX_RGB(0x5a2326) : GFX_RGB(UI_RAISED));
+        gfx_rrect_stroke(c, bx, ch - 56, tw, 38, 19, gfx_rgba(UI_INK, 30));
+        text_draw(c, face_regular, 13, bx + 20, ch - 32, GFX_RGB(UI_TEXT), s->status);
     }
-    if (sheet_open(s)) {
-        draw_sheet(c, w, s);
-    }
+    ui_scrollbar(c, rect_make(cw - 8, 4, 4, ch - 8), s->content_h, ch, s->scroll);
 }
 
 /* -- input ------------------------------------------------------------------------------------------------ */
@@ -1279,16 +1006,6 @@ static void set_status(st_t *s, int bad, const char *text)
     ksnprintf(s->status, sizeof(s->status), "%s", text);
     s->status_bad = bad;
     s->status_ms  = now_ms();
-}
-
-static void show(st_t *s, int detail)
-{
-    if (s->detail == -1) {
-        s->sheet_ms = now_ms(); /* slides in only when it was not already open */
-    }
-    s->detail       = detail;
-    s->sheet_scroll = 0;
-    s->hover        = K_NONE; /* what was under the pointer is under the sheet now */
 }
 
 static void go(window_t *w, int page)
@@ -1306,8 +1023,21 @@ static void click(window_t *w, int kind, int index)
     st_t *s = S(w);
     switch (kind) {
     case K_PAGE: go(w, index); break;
-    case K_CARD: show(s, index); break;
-    case K_BUILTIN: show(s, -2 - index); break;
+    case K_CARD:
+        s->detail = index;
+        s->scroll = 0;
+        break;
+    case K_BUILTIN:
+        s->detail = -2 - index;
+        s->scroll = 0;
+        break;
+    case K_HERO: {
+        int pkg, bi;
+        hero_target(s, index, &pkg, &bi);
+        s->detail = bi >= 0 ? -2 - bi : pkg;
+        s->scroll = 0;
+        break;
+    }
     case K_GET:
         if (index >= 0 && index < s->avail.n) {
             if (installed(s, s->avail.p[index].name) != NULL && !has_update(s, index)) {
@@ -1338,14 +1068,25 @@ static void click(window_t *w, int kind, int index)
         }
         break;
     case K_UPDATE_ALL: start(w, J_UPGRADE, NULL); break;
-    case K_CLOSE:
-    case K_SCRIM: s->detail = -1; break;
+    case K_BACK:
+        s->detail = -1;
+        s->scroll = 0;
+        break;
+    case K_DOT:
+        s->hero    = index;
+        s->hero_ms = now_ms();
+        break;
+    case K_PREV:
+    case K_NEXT:
+        s->hero    = (s->hero + (kind == K_NEXT ? 1 : CAROUSEL - 1)) % CAROUSEL;
+        s->hero_ms = now_ms();
+        break;
     case K_SRC_X: {
         static char src[PKG_SOURCES_MAX][PKG_URL_MAX];
         const int   n = pkg_sources(src, PKG_SOURCES_MAX);
         if (index >= 0 && index < n) {
             pkg_source_remove(src[index]);
-            set_status(s, 0, "Removed. Read the sources again to forget its packages.");
+            set_status(s, 0, "Removed. Refresh to forget its packages.");
         }
         break;
     }
@@ -1370,8 +1111,7 @@ static void click(window_t *w, int kind, int index)
 
 static int hit_at(const st_t *s, int x, int y, int *index)
 {
-    /* The last drawn is on top: buttons over the tiles they sit on, the
-     * sheet over the page. */
+    /* The last drawn is on top: buttons over the cards they sit on. */
     for (int i = s->nhits - 1; i >= 0; i--) {
         if (s->hits[i].kind != K_NONE && rect_contains(s->hits[i].r, x, y)) {
             *index = s->hits[i].index;
@@ -1380,20 +1120,6 @@ static int hit_at(const st_t *s, int x, int y, int *index)
     }
     *index = -1;
     return K_NONE;
-}
-
-static void scroll_by(window_t *w, int dy)
-{
-    st_t *s = S(w);
-    if (sheet_open(s)) {
-        const int max   = s->sheet_h - w->content->h;
-        s->sheet_scroll = s->sheet_scroll + dy > max ? max : s->sheet_scroll + dy;
-        s->sheet_scroll = s->sheet_scroll < 0 ? 0 : s->sheet_scroll;
-        return;
-    }
-    const int max = s->content_h - (w->content->h - HEAD_H);
-    s->scroll     = s->scroll + dy > max ? max : s->scroll + dy;
-    s->scroll     = s->scroll < 0 ? 0 : s->scroll;
 }
 
 static void s_event(window_t *w, const gui_event_t *e)
@@ -1411,7 +1137,7 @@ static void s_event(window_t *w, const gui_event_t *e)
         }
         if (k == K_SEARCH) {
             s->focus = 1;
-            tf_mouse(&s->search, search_rect(w), e);
+            tf_mouse(&s->search, rect_make(24, 58, SIDEBAR_W - 48, 32), e);
         } else if (k != K_NONE) {
             click(w, k, index);
         }
@@ -1429,29 +1155,29 @@ static void s_event(window_t *w, const gui_event_t *e)
         gui_set_cursor(k == K_SEARCH || k == K_SRC_FIELD ? CURSOR_TEXT : CURSOR_ARROW);
         break;
     }
-    case GUI_MOUSE_UP: tf_mouse(&s->search, search_rect(w), e); break;
+    case GUI_MOUSE_UP: tf_mouse(&s->search, rect_make(24, 58, SIDEBAR_W - 48, 32), e); break;
     case GUI_LEAVE:
         s->hover = K_NONE;
         gui_redraw(w);
         break;
-    case GUI_WHEEL:
-        scroll_by(w, e->wheel * 60);
+    case GUI_WHEEL: {
+        const int max = s->content_h - w->content->h;
+        s->scroll += e->wheel * 60;
+        s->scroll = s->scroll > max ? max : s->scroll;
+        s->scroll = s->scroll < 0 ? 0 : s->scroll;
         gui_redraw(w);
         break;
+    }
     case GUI_KEY: {
         if (e->key == 0x06 || e->key == 0x0B) { /* Ctrl+F, Ctrl+K: search */
-            s->focus  = 1;
-            s->detail = -1;
+            s->focus = 1;
         } else if (s->focus == 1) {
             const int r = tf_key(&s->search, e);
             if (r == TF_ESCAPE) {
                 tf_set(&s->search, "");
                 s->focus = 0;
             }
-            if (r == TF_CHANGED) {
-                s->scroll = 0;
-                s->detail = -1;
-            }
+            s->scroll = r == TF_CHANGED ? 0 : s->scroll;
         } else if (s->focus == 2) {
             const int r = tf_key(&s->source, e);
             if (r == TF_ENTER) {
@@ -1463,11 +1189,13 @@ static void s_event(window_t *w, const gui_event_t *e)
             s->detail = -1;
         } else if (e->key >= 0x20 && e->key < 0x7F) {
             /* Typing anywhere searches. */
-            s->focus  = 1;
-            s->detail = -1;
+            s->focus = 1;
             tf_key(&s->search, e);
         } else if (e->key == KEY_PGDN || e->key == KEY_PGUP) {
-            scroll_by(w, (e->key == KEY_PGDN ? 1 : -1) * (w->content->h - 120));
+            s->scroll += (e->key == KEY_PGDN ? 1 : -1) * (w->content->h - 80);
+            const int max = s->content_h - w->content->h;
+            s->scroll = s->scroll > max ? max : s->scroll;
+            s->scroll = s->scroll < 0 ? 0 : s->scroll;
         }
         gui_redraw(w);
         break;
@@ -1482,8 +1210,7 @@ static void s_tick(window_t *w)
     if (s == NULL) {
         return;
     }
-    const uint64_t now = now_ms();
-    job_t         *j   = s->job;
+    job_t *j = s->job;
     if (j != NULL && j->done) {
         s->job = NULL;
         reload(s);
@@ -1502,15 +1229,15 @@ static void s_tick(window_t *w)
         }
         kfree(j);
         gui_redraw(w);
-    } else if (j != NULL && now - s->job_ms >= 100) {
-        s->job_ms = now; /* the pips, ten times a second */
+    } else if (j != NULL) {
+        gui_redraw(w); /* the bar */
+    }
+    if (s->page == P_DISCOVER && s->detail == -1 && now_ms() - s->hero_ms > 7000) {
+        s->hero    = (s->hero + 1) % CAROUSEL;
+        s->hero_ms = now_ms();
         gui_redraw(w);
     }
-    /* The sheet sliding in: every tick until it is there. */
-    if (sheet_open(s) && now - s->sheet_ms <= SHEET_MS + 20) {
-        gui_redraw(w);
-    }
-    if (s->status[0] != '\0' && now - s->status_ms > 6000 && now - s->status_ms < 6100) {
+    if (s->status[0] != '\0' && now_ms() - s->status_ms > 6000 && now_ms() - s->status_ms < 6300) {
         gui_redraw(w);
     }
 }
@@ -1524,6 +1251,7 @@ static void s_open(window_t *w)
     }
     s->detail  = -1;
     s->hover   = K_NONE;
+    s->hero_ms = now_ms();
     tf_init(&s->search, 0, 60);
     tf_init(&s->source, 0, PKG_URL_MAX - 1);
     reload(s);
@@ -1562,5 +1290,5 @@ static void s_close(window_t *w)
 
 const app_t app_store = {
     .name = "Store", .icon = ICON_STORE, .w = 1040, .h = 690, .min_w = 760, .min_h = 480, .flags = APP_SEAMLESS,
-    .open = s_open, .draw = s_draw, .event = s_event, .tick = s_tick, .tick_ms = 20, .close = s_close,
+    .open = s_open, .draw = s_draw, .event = s_event, .tick = s_tick, .tick_ms = 100, .close = s_close,
 };

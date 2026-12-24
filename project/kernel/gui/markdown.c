@@ -160,23 +160,6 @@ static face_t *face_of(int font)
     return font == FONT_BOLD ? face_bold : face_regular;
 }
 
-/* Code is set in JetBrains Mono (DESIGN.md 4), loaded the first time any
- * is drawn, at 13 px in cells 8 px apart - the bitmap font's own width, so
- * that the layout is the same whichever draws it. Without the face the
- * bitmap font draws instead. */
-#define MONO_SIZE 13
-
-static face_t *mono_face(void)
-{
-    static face_t *f;
-    static int     tried;
-    if (!tried) {
-        tried = 1;
-        f     = face_load("/usr/share/fonts/JetBrainsMono-Regular.ttf");
-    }
-    return f;
-}
-
 static int utf8_chars(const char *s, int n)
 {
     int k = 0;
@@ -1736,11 +1719,9 @@ void md_style_default(md_style_t *s)
     s->size      = 14;
     s->text      = UI_TEXT;
     s->muted     = UI_TEXT2;
-    /* Links in the accent, a step darker on light ink to stay readable;
-     * code on ink-0, the deepest panel; inline code in facet-2. */
-    s->link      = ui_light ? (gfx_lerp(GFX_RGB(ui_accent), GFX_RGB(UI_TEXT), 110) & 0xFFFFFF) : ui_accent;
-    s->code_bg   = UI_GLASS;
-    s->code_text = UI_FACET2;
+    s->link      = ui_light ? 0x1f6feb : 0x7cb4ff;
+    s->code_bg   = ui_light ? 0xf3f4f7 : 0x101116;
+    s->code_text = ui_light ? 0xb93815 : 0xf2a98b;
     s->line      = UI_LINE;
 }
 
@@ -1914,6 +1895,8 @@ static uint32_t role_color(const md_doc_t *d, int role)
     return k >= 0 && k < 8 ? (ui_light ? light[k] : dark[k]) : d->st.text;
 }
 
+static int32_t ring_segs[256][4];
+
 static void copy_glyph(canvas_t *c, int x, int y, uint32_t color)
 {
     gfx_rrect_stroke(c, x + 3, y, 8, 9, 2, color);
@@ -1936,24 +1919,38 @@ void md_draw(canvas_t *c, const md_doc_t *d, int ox, int oy, const md_hit_t *hov
         const int x = ox + b->x, y = oy + b->y;
         switch (b->kind) {
         case BX_CODE:
-            /* An ink-0 panel, its corners cut, the language over a line. */
-            gfx_chamfer(c, x, y, b->w, b->h, FACET_CARD, CORNERS_ALL, GFX_RGB(d->st.code_bg));
-            gfx_chamfer_stroke(c, x, y, b->w, b->h, FACET_CARD, CORNERS_ALL, GFX_RGB(UI_LINE));
-            gfx_fill(c, x + 1, y + CODE_HEAD, b->w - 2, 1, GFX_RGB(UI_LINE));
+            gfx_rrect(c, x, y, b->w, b->h, 10, GFX_RGB(d->st.code_bg));
+            gfx_rrect_stroke(c, x, y, b->w, b->h, 10, gfx_rgba(UI_INK, 18));
+            gfx_fill(c, x + 1, y + CODE_HEAD, b->w - 2, 1, gfx_rgba(UI_INK, 16));
             break;
-        case BX_INLINE: gfx_chamfer(c, x, y, b->w, b->h, 2, CORNERS_ALL, gfx_rgba(UI_INK, ui_light ? 16 : 20)); break;
-        case BX_QUOTE: gfx_fill(c, x, y, b->w, b->h, GFX_RGB(UI_FACET2)); break;
+        case BX_INLINE: gfx_rrect(c, x, y, b->w, b->h, 5, gfx_rgba(UI_INK, ui_light ? 16 : 20)); break;
+        case BX_QUOTE: gfx_rrect(c, x, y, b->w, b->h, 1, gfx_rgba(UI_INK, 60)); break;
         case BX_RULE:
         case BX_LINE: gfx_fill(c, x, y, b->w, b->h, GFX_RGB(d->st.line)); break;
         case BX_HEAD: gfx_fill(c, x, y, b->w, b->h, gfx_rgba(UI_INK, 10)); break;
-        case BX_DOT: gfx_diamond(c, x + b->w / 2, y + b->h / 2, b->w / 2 + 1, GFX_RGB(d->st.muted)); break;
+        case BX_DOT: gfx_circle(c, FX(x) + FX(b->w) / 2, FX(y) + FX(b->h) / 2, FX(b->w) / 2, GFX_RGB(d->st.text)); break;
         case BX_SQUARE: gfx_fill(c, x, y, b->w, b->h, GFX_RGB(d->st.text)); break;
-        case BX_RING: gfx_diamond_stroke(c, x + b->w / 2, y + b->h / 2, b->w / 2 + 1, GFX_RGB(d->st.muted)); break;
+        case BX_RING: {
+            path_t        p;
+            const int32_t cx = FX(x) + FX(b->w) / 2, cy = FX(y) + FX(b->h) / 2, r = FX(b->w) / 2;
+            path_init(&p, ring_segs, 256);
+            path_circle(&p, cx, cy, r);
+            /* The hole: a circle the other way round. */
+            const int32_t h = r - 340, k = (int32_t)((int64_t)h * 1131 / 2048);
+            path_move(&p, cx + h, cy);
+            path_cubic(&p, cx + h, cy - k, cx + k, cy - h, cx, cy - h);
+            path_cubic(&p, cx - k, cy - h, cx - h, cy - k, cx - h, cy);
+            path_cubic(&p, cx - h, cy + k, cx - k, cy + h, cx, cy + h);
+            path_cubic(&p, cx + k, cy + h, cx + h, cy + k, cx + h, cy);
+            path_close(&p);
+            path_fill(c, &p, GFX_RGB(d->st.text));
+            break;
+        }
         case BX_COPY: {
             const int on = hover != NULL && hover->kind == MD_HIT_COPY && hover->index == b->block;
             const int done = copied == b->block;
             if (on) {
-                gfx_chamfer(c, x, y, b->w, b->h, FACET_CHIP, CORNERS_ALL, GFX_RGB(UI_CARD));
+                gfx_rrect(c, x, y, b->w, b->h, 6, gfx_rgba(UI_INK, 26));
             }
             const uint32_t ink = GFX_RGB(on || done ? d->st.text : d->st.muted);
             if (done) {
@@ -1980,10 +1977,7 @@ void md_draw(canvas_t *c, const md_doc_t *d, int ox, int oy, const md_hit_t *hov
         tmp[n]               = '\0';
         const int      on    = hover != NULL && hover->kind == MD_HIT_LINK && hover->index == r->link && r->link >= 0;
         const uint32_t color = GFX_RGB(role_color(d, r->role));
-        if (r->font == FONT_MONO && mono_face() != NULL) {
-            text_draw_cells(c, mono_face(), MONO_SIZE, (int32_t)x * 64, y, color, tmp, n,
-                            (int32_t)ui_mono_width() * 64);
-        } else if (r->font == FONT_MONO) {
+        if (r->font == FONT_MONO) {
             ui_mono(c, x, y - mono_ascent, tmp, n, color);
         } else {
             text_draw_ex(c, face_of(r->font), r->size, x, y, color, tmp, (r->flags & RF_ITALIC) ? TEXT_ITALIC : 0, 0);

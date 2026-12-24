@@ -614,9 +614,9 @@ static void w_draw(window_t *w, canvas_t *c)
             break;
         }
         if (m->view == i) {
-            gfx_chamfer(c, r.x, r.y, r.w, r.h, FACET_BUTTON, CORNERS_ALL, gfx_rgba(ui_accent, 60));
+            gfx_rrect(c, r.x, r.y, r.w, r.h, 8, gfx_rgba(ui_accent, 60));
         } else if (m->hover_feed == i) {
-            gfx_chamfer(c, r.x, r.y, r.w, r.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_HOVER));
+            gfx_rrect(c, r.x, r.y, r.w, r.h, 8, GFX_RGB(UI_HOVER));
         }
         gfx_circle(c, FX(r.x + 16), FX(r.y + 16), FX(4),
                    f->state == 2 ? GFX_RGB(UI_RED) : f->state == 1 ? GFX_RGB(UI_GREEN) : gfx_rgba(UI_INK, 60));
@@ -629,8 +629,8 @@ static void w_draw(window_t *w, canvas_t *c)
         }
     }
     const rect_t fr = field_rect(w);
-    gfx_chamfer(c, fr.x, fr.y, fr.w, fr.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_FIELD));
-    gfx_chamfer_stroke(c, fr.x, fr.y, fr.w, fr.h, FACET_BUTTON, CORNERS_ALL, m->typing ? GFX_RGB(ui_accent) : gfx_rgba(UI_INK, 40));
+    gfx_rrect(c, fr.x, fr.y, fr.w, fr.h, 8, GFX_RGB(UI_FIELD));
+    gfx_rrect_stroke(c, fr.x, fr.y, fr.w, fr.h, 8, m->typing ? GFX_RGB(ui_accent) : gfx_rgba(UI_INK, 40));
     if (m->flen > 0) {
         /* The end of what is typed, if it is longer than the field. */
         const char *t  = m->field;
@@ -672,9 +672,9 @@ static void w_draw(window_t *w, canvas_t *c)
         const int     y    = r * ROW_H - m->scroll;
         const int     read = was_read(m, it->link);
         if (r == m->sel) {
-            gfx_chamfer(&lc, 10, y + 3, lw - 20, ROW_H - 6, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_HOVER));
+            gfx_rrect(&lc, 10, y + 3, lw - 20, ROW_H - 6, 10, GFX_RGB(UI_HOVER));
         } else if (r == m->hover) {
-            gfx_chamfer(&lc, 10, y + 3, lw - 20, ROW_H - 6, FACET_BUTTON, CORNERS_ALL, gfx_rgba(UI_INK, 14));
+            gfx_rrect(&lc, 10, y + 3, lw - 20, ROW_H - 6, 10, gfx_rgba(UI_INK, 14));
         }
         text_draw_ex(&lc, face_bold, 14, 24, y + 26, GFX_RGB(read ? UI_TEXT3 : UI_TEXT), it->title[0] != '\0' ? it->title : it->link, 0,
                      lw - 48);

@@ -8,20 +8,13 @@
  * half, so what the shell does in the terminal shows up here.
  *
  * A right click is a menu: open, rename (in place, as F2 does), move to the
- * Trash (as Delete does) - ~/.Trash, a place of its own, emptied from its
+ * Trash (as Delete does) - ~/.trash, a place of its own, emptied from its
  * menu - and on the empty space, a new folder or text file, or the folder
  * in the terminal.
  *
  * Anything can be dragged onto a folder, a place down the side or a crumb
  * of the path, and is moved there; with Ctrl held, copied. Onto the Trash,
- * it is thrown away.  *
- * It is laid out in Facet (DESIGN.md), not as another system's file
- * manager: places down the left as Facet rows - a 3 px accent bar and ink-4
- * for where you are - the path across the top as chamfered crumbs with
- * small diamonds between them, the grid or the list, and a details strip
- * along the foot that says what is selected: its kind, size, when it
- * changed and where it is.
- */
+ * it is thrown away. */
 
 #include "widgets.h"
 
@@ -35,7 +28,7 @@
 
 #define SIDEBAR_W 184
 #define TOOLBAR_H 50
-#define STATUS_H  44
+#define STATUS_H  28
 #define CELL_W    108
 #define CELL_H    100
 #define ROW_H     30
@@ -73,32 +66,25 @@ typedef struct {
 #define DROP_PLACE 2
 #define DROP_CRUMB 3
 
-/* The places: the home folder's own first - the same ones the desktop
- * shows - then the rest of the computer. Those under the home folder are
- * made when they are first opened. */
 static const struct {
     const char *label, *path;
 } places[] = {
     { "Home", NYSH_HOME },
-    { "Desktop", NYSH_HOME "/Desktop" },
-    { "Documents", NYSH_HOME "/Documents" },
-    { "Downloads", NYSH_HOME "/Downloads" },
-    { "Music", NYSH_HOME "/Music" },
     { "Pictures", NYSH_HOME "/Pictures" },
-    { "Projects", NYSH_HOME "/projects" },
+    { "Music", NYSH_HOME "/Music" },
+    { "Downloads", NYSH_HOME "/Downloads" },
     { "Notes", NYSH_HOME "/notes" },
-    { "Trash", NYSH_HOME "/.Trash" },
+    { "Projects", NYSH_HOME "/projects" },
     { "System", "/etc" },
     { "Fonts", "/usr/share/fonts" },
     { "Temporary", "/tmp" },
     { "Computer", "/" },
+    { "Trash", NYSH_HOME "/.trash" },
 };
 
-#define TRASH       NYSH_HOME "/.Trash"
-#define OLD_TRASH   NYSH_HOME "/.trash" /* where it was before; opening it opens the Trash */
-#define PLACE_TRASH 8
-#define PLACES_HOME 9 /* the first nine are the home folder's */
-#define PLACES      ((int)(sizeof(places) / sizeof(places[0])))
+#define TRASH NYSH_HOME "/.trash"
+#define PLACE_TRASH 7
+#define PLACES ((int)(sizeof(places) / sizeof(places[0])))
 
 static files_t *F(const window_t *w)
 {
@@ -149,14 +135,6 @@ static void go(window_t *w, const char *path, int remember)
     char     abs[VFS_PATH_MAX];
     if (vfs_absolute(path, f->path, abs, sizeof(abs)) != VFS_OK) {
         return;
-    }
-    if (strcmp(abs, OLD_TRASH) == 0) {
-        ksnprintf(abs, sizeof(abs), "%s", TRASH);
-    }
-    for (int i = 1; i < PLACES_HOME; i++) {
-        if (strcmp(abs, places[i].path) == 0) {
-            vfs_mkdir_p(abs, NULL); /* a place of the home folder's that is not there yet */
-        }
     }
     if (remember && strcmp(abs, f->path) != 0) {
         if (f->nback == HISTORY) {
@@ -656,7 +634,7 @@ static int content_height(const window_t *w)
 
 static rect_t place_rect(int i)
 {
-    return rect_make(0, 44 + i * 30 + (i >= PLACES_HOME ? 36 : 0), SIDEBAR_W - 1, 28);
+    return rect_make(10, 44 + i * 32, SIDEBAR_W - 20, 30);
 }
 
 #define TOOL_BACK 1
@@ -681,8 +659,8 @@ static rect_t tool_rect(const window_t *w, int t)
  * to its end once it is longer than the field. */
 static void name_field(canvas_t *v, rect_t r, const files_t *f, int size, int base, int centre)
 {
-    gfx_chamfer(v, r.x, r.y, r.w, r.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(UI_FIELD));
-    gfx_chamfer_stroke(v, r.x, r.y, r.w, r.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(ui_accent));
+    gfx_rrect(v, r.x, r.y, r.w, r.h, 5, GFX_RGB(UI_FIELD));
+    gfx_rrect_stroke(v, r.x, r.y, r.w, r.h, 5, GFX_RGB(ui_accent));
     canvas_t  in = canvas_sub(v, r.x + 3, r.y + 1, r.w - 6, r.h - 2);
     in.ox        = v->ox;
     in.oy        = v->oy;
@@ -690,7 +668,7 @@ static void name_field(canvas_t *v, rect_t r, const files_t *f, int size, int ba
     int       x  = centre && tw < r.w - 12 ? r.x + (r.w - tw) / 2 : r.x + 6;
     x            = tw > r.w - 12 ? r.x + r.w - 6 - tw : x;
     if (f->edit_fresh && tw > 0) {
-        gfx_fill(&in, x - 2, r.y + 3, tw + 4, r.h - 6, gfx_rgba(ui_accent, 110));
+        gfx_rrect(&in, x - 2, r.y + 3, tw + 4, r.h - 6, 3, gfx_rgba(ui_accent, 110));
     }
     text_draw(&in, face_regular, size, x, base, GFX_RGB(UI_TEXT), f->edit);
     if (!f->edit_fresh) {
@@ -708,18 +686,11 @@ static void draw_toolbar(window_t *w, canvas_t *c)
         const rect_t r       = tool_rect(w, t);
         const int    enabled = t == TOOL_BACK ? f->nback > 0 : t == TOOL_FWD ? f->nfwd > 0 : 1;
         const int    on      = (t == TOOL_GRID && !f->list) || (t == TOOL_LIST && f->list);
-        /* Back and on are quiet until hovered; the grid and the list a
-         * pair of chips, the one in use with the accent under it. */
-        if (t >= TOOL_GRID || (f->hover_tool == t && enabled)) {
-            gfx_chamfer(c, r.x, r.y, r.w, r.h, FACET_CHIP, CORNERS_ALL,
-                        GFX_RGB(f->hover_tool == t && enabled ? UI_HOVER : UI_CARD));
-        }
-        if (on) {
-            gfx_fill(c, r.x + FACET_CHIP, r.y + r.h - 2, r.w - 2 * FACET_CHIP, 2, GFX_RGB(ui_accent));
+        if (on || (f->hover_tool == t && enabled)) {
+            gfx_rrect(c, r.x, r.y, r.w, r.h, 7, on ? gfx_rgba(UI_INK, 26) : gfx_rgba(UI_INK, 14));
         }
         static const int glyph[] = { 0, GLYPH_BACK, GLYPH_FORWARD, GLYPH_GRID, GLYPH_LIST };
-        ui_glyph(c, glyph[t], r.x + r.w / 2, r.y + r.h / 2, 14,
-                 GFX_RGB(!enabled ? UI_TEXT3 : on ? ui_accent : UI_TEXT));
+        ui_glyph(c, glyph[t], r.x + r.w / 2, r.y + r.h / 2, 14, GFX_RGB(enabled ? UI_TEXT : UI_TEXT3));
     }
 
     /* The path, as crumbs: each a place to go back to. Under the home
@@ -746,23 +717,15 @@ static void draw_toolbar(window_t *w, canvas_t *c)
         }
         const int last = *rest == 0;
         const int tw   = text_width(last ? face_bold : face_regular, 13, label);
-        if (x + tw + 24 > cw - 100 || f->ncrumbs >= 16) {
+        if (x + tw > cw - 100 || f->ncrumbs >= 16) {
             break;
         }
         if (f->ncrumbs > 0) {
-            gfx_diamond(c, x + 7, 25, 2, GFX_RGB(UI_TEXT3));
-            x += 16;
+            ui_glyph(c, GLYPH_CHEVRON, x + 6, 25, 10, GFX_RGB(UI_TEXT3));
+            x += 20;
         }
-        /* A crumb: a chamfered chip; the folder you are in has the
-         * accent under it. */
-        const rect_t cr = rect_make(x, 11, tw + 22, 28);
-        gfx_chamfer(c, cr.x, cr.y, cr.w, cr.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(last ? UI_HOVER : UI_CARD));
-        if (last) {
-            gfx_fill(c, cr.x + FACET_CHIP, cr.y + cr.h - 2, cr.w - 2 * FACET_CHIP, 2, GFX_RGB(ui_accent));
-        }
-        text_draw(c, last ? face_bold : face_regular, 13, x + 11, base, GFX_RGB(last ? UI_TEXT : UI_TEXT2), label);
-        f->crumb[f->ncrumbs] = cr;
-        x += 22 - 4;
+        text_draw(c, last ? face_bold : face_regular, 13, x, base, GFX_RGB(last ? UI_TEXT : UI_TEXT2), label);
+        f->crumb[f->ncrumbs] = rect_make(x - 4, 10, tw + 8, 30);
         ksnprintf(f->crumb_path[f->ncrumbs], VFS_PATH_MAX, "%s", prefix[0] != 0 ? prefix : "/");
         f->ncrumbs++;
         x += tw + 4;
@@ -787,27 +750,14 @@ static void draw_toolbar(window_t *w, canvas_t *c)
 static void draw_sidebar(window_t *w, canvas_t *c)
 {
     files_t *f = F(w);
-    gfx_fill(c, 0, 0, SIDEBAR_W, w->content->h, GFX_RGB(UI_BAR));
-    gfx_fill(c, SIDEBAR_W - 1, 0, 1, w->content->h, GFX_RGB(UI_LINE));
-    text_draw(c, face_bold, 11, 20, 30, GFX_RGB(UI_TEXT3), "PLACES");
-    text_draw(c, face_bold, 11, 20, place_rect(PLACES_HOME).y - 12, GFX_RGB(UI_TEXT3), "THIS COMPUTER");
-    text_metrics_t m;
-    text_metrics(face_regular, 13, &m);
+    ui_sidebar(c, rect_make(0, 0, SIDEBAR_W, w->content->h));
+    ui_section(c, 20, 30, "PLACES");
     for (int i = 0; i < PLACES; i++) {
-        const rect_t r   = place_rect(i);
-        const int    sel = strcmp(f->path, places[i].path) == 0;
-        /* A Facet row: where you are is ink-4 with the accent bar. */
-        if (sel) {
-            gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(UI_HOVER));
-            gfx_fill(c, r.x, r.y, 3, r.h, GFX_RGB(ui_accent));
-        } else if (f->hover_place == i) {
-            gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(UI_CARD));
-        }
-        icon_draw(c, ICON_FOLDER, 18, r.y + 5, 18);
-        text_draw_ex(c, sel ? face_bold : face_regular, 13, 46, r.y + (r.h + m.cap) / 2,
-                     GFX_RGB(sel ? UI_TEXT : UI_TEXT2), places[i].label, 0, SIDEBAR_W - 56);
+        const int sel = strcmp(f->path, places[i].path) == 0;
+        ui_sidebar_item(c, place_rect(i), ICON_FOLDER, places[i].label, sel, f->hover_place == i);
         if (f->dragging && f->drop_kind == DROP_PLACE && f->drop_index == i) {
-            gfx_chamfer_stroke(c, r.x + 4, r.y, r.w - 8, r.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(ui_accent));
+            const rect_t r = place_rect(i);
+            gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 7, GFX_RGB(ui_accent));
         }
     }
 }
@@ -825,9 +775,7 @@ static void draw_items(window_t *w, canvas_t *c)
     v             = &clip;
 
     if (f->n == 0) {
-        gfx_diamond_stroke(v, a.x + 28, a.y + 36, 4, GFX_RGB(UI_TEXT3));
-        text_draw(v, face_regular, 13, a.x + 42, a.y + 41, GFX_RGB(UI_TEXT3),
-                  strcmp(f->path, TRASH) == 0 ? "The Trash is empty." : "This folder is empty.");
+        text_draw_centered(v, face_regular, 14, a.x + a.w / 2, a.y + a.h / 2, GFX_RGB(UI_TEXT3), "Nothing here");
         return;
     }
     text_metrics_t m;
@@ -848,15 +796,12 @@ static void draw_items(window_t *w, canvas_t *c)
         const int           tgt = f->dragging && f->drop_kind == DROP_ITEM && f->drop_index == i;
         if (tgt) {
             const rect_t b = f->list ? r : rect_make(r.x + 6, r.y + 2, r.w - 12, r.h - 4);
-            gfx_chamfer(v, b.x, b.y, b.w, b.h, FACET_BUTTON, CORNERS_ALL, gfx_rgba(ui_accent, 46));
-            gfx_chamfer_stroke(v, b.x, b.y, b.w, b.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(ui_accent));
+            gfx_rrect(v, b.x, b.y, b.w, b.h, 9, gfx_rgba(ui_accent, 46));
+            gfx_rrect_stroke(v, b.x, b.y, b.w, b.h, 9, GFX_RGB(ui_accent));
         }
         if (f->list) {
-            if (sel) {
-                gfx_fill(v, r.x, r.y, r.w, r.h, GFX_RGB(UI_HOVER));
-                gfx_fill(v, r.x, r.y, 3, r.h, GFX_RGB(ui_accent));
-            } else if (i == f->hover) {
-                gfx_fill(v, r.x, r.y, r.w, r.h, GFX_RGB(UI_CARD));
+            if (sel || i == f->hover) {
+                gfx_rrect(v, r.x, r.y, r.w, r.h, 7, sel ? gfx_rgba(ui_accent, 70) : gfx_rgba(UI_INK, 10));
             }
             icon_draw(v, icon_of(e), r.x + 12, r.y + 6, 18);
             const int b = r.y + (r.h + m.cap) / 2;
@@ -889,12 +834,9 @@ static void draw_items(window_t *w, canvas_t *c)
             text_draw(v, face_regular, 13, r.x + r.w - 240, b, GFX_RGB(UI_TEXT2), size);
             text_draw(v, face_regular, 13, r.x + r.w - 130, b, GFX_RGB(UI_TEXT2), date);
         } else {
-            if (sel) {
-                gfx_chamfer(v, r.x + 6, r.y + 2, r.w - 12, r.h - 4, FACET_BUTTON, CORNERS_ALL, gfx_rgba(ui_accent, 52));
-                gfx_chamfer_stroke(v, r.x + 6, r.y + 2, r.w - 12, r.h - 4, FACET_BUTTON, CORNERS_ALL,
-                                   gfx_rgba(ui_accent, 160));
-            } else if (i == f->hover) {
-                gfx_chamfer(v, r.x + 6, r.y + 2, r.w - 12, r.h - 4, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_CARD));
+            if (sel || i == f->hover) {
+                gfx_rrect(v, r.x + 6, r.y + 2, r.w - 12, r.h - 4, 10,
+                          sel ? gfx_rgba(ui_accent, 70) : gfx_rgba(UI_INK, 10));
             }
             icon_draw(v, icon_of(e), r.x + (r.w - 52) / 2, r.y + 10, 52);
             if (i == f->editing) {
@@ -903,62 +845,36 @@ static void draw_items(window_t *w, canvas_t *c)
                 const int tw = text_width(face_regular, 12, e->name);
                 const int mw = r.w - 14;
                 text_draw_ex(v, face_regular, 12, r.x + (r.w - (tw < mw ? tw : mw)) / 2, r.y + 80,
-                             GFX_RGB(UI_TEXT), e->name, 0, mw);
+                             GFX_RGB(sel ? 0xFFFFFF : UI_TEXT), e->name, 0, mw);
             }
         }
     }
     ui_scrollbar(v, rect_make(a.x + a.w - 8, a.y + 4, 4, a.h - 8), content_height(w), a.h, f->scroll);
 }
 
-/* The details strip: what is selected - its icon, name, kind, size, when
- * it changed and where it is - or what the folder holds. */
 static void draw_status(window_t *w, canvas_t *c)
 {
     files_t  *f = F(w);
-    const int y = w->content->h - STATUS_H, x = SIDEBAR_W + 16, wd = w->content->w - SIDEBAR_W - 32;
-    gfx_fill(c, SIDEBAR_W, y, w->content->w - SIDEBAR_W, STATUS_H, GFX_RGB(UI_BAR));
+    const int y = w->content->h - STATUS_H;
+    gfx_fill(c, SIDEBAR_W, y, w->content->w - SIDEBAR_W, STATUS_H, GFX_RGB(UI_TITLE));
     gfx_fill(c, SIDEBAR_W, y, w->content->w - SIDEBAR_W, 1, GFX_RGB(UI_LINE));
-    char     text[160];
+    char     text[128];
     uint64_t bytes = 0;
-    int      dirs  = 0;
     for (int i = 0; i < f->n; i++) {
         bytes += f->items[i].type == VFS_FILE ? f->items[i].size : 0;
-        dirs += f->items[i].type == VFS_DIR;
     }
     char size[24];
+    human(size, sizeof(size), bytes);
     if (f->selected >= 0 && f->selected < f->n) {
         const vfs_dirent_t *e = &f->items[f->selected];
-        icon_draw(c, icon_of(e), x, y + 10, 24);
-        const int nw = text_draw_ex(c, face_bold, 13, x + 34, y + 27, GFX_RGB(UI_TEXT), e->name, 0, wd / 2);
-        human(size, sizeof(size), e->size);
-        const uint64_t secs = e->mtime;
-        const char    *dot  = strrchr(e->name, '.');
-        /* The day, as the list shows it. */
-        int64_t        z   = (int64_t)(secs / 86400) + 719468;
-        const int64_t  era = (z >= 0 ? z : z - 146096) / 146097;
-        const unsigned doe = (unsigned)(z - era * 146097);
-        const unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-        const unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        const unsigned mp  = (5 * doy + 2) / 153;
-        const unsigned day = doy - (153 * mp + 2) / 5 + 1, mon = mp < 10 ? mp + 3 : mp - 9;
-        static const char *const mons[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-                                            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
-        ksnprintf(text, sizeof(text), "%s%s  \xC2\xB7  %s  \xC2\xB7  changed %u %s, %02u:%02u",
-                  e->type == VFS_DIR ? "Folder" : dot != NULL && dot != e->name ? dot + 1 : "File",
-                  e->type == VFS_DIR || dot == NULL || dot == e->name ? "" : " file",
-                  e->type == VFS_DIR ? "\xE2\x80\x94" : size, day, mons[(mon + 11) % 12],
-                  (unsigned)(secs % 86400 / 3600), (unsigned)(secs % 3600 / 60));
-        text_draw_ex(c, face_regular, 12, x + 34 + nw + 12, y + 27, GFX_RGB(UI_TEXT2), text, 0, wd - nw - 46);
+        char                s2[24];
+        human(s2, sizeof(s2), e->size);
+        ksnprintf(text, sizeof(text), "\xE2\x80\x9C%s\xE2\x80\x9D selected  \xC2\xB7  %s", e->name,
+                  e->type == VFS_DIR ? "folder" : s2);
     } else {
-        human(size, sizeof(size), bytes);
-        gfx_diamond_stroke(c, x + 6, y + 22, 4, GFX_RGB(ui_accent));
-        ksnprintf(text, sizeof(text), "%d item%s  \xC2\xB7  %d folder%s  \xC2\xB7  %s in files", f->n,
-                  f->n == 1 ? "" : "s", dirs, dirs == 1 ? "" : "s", size);
-        text_draw_ex(c, face_regular, 12, x + 20, y + 27, GFX_RGB(UI_TEXT2), text, 0, wd / 2);
-        char shown[VFS_PATH_MAX];
-        nysh_display_path(f->path, shown, sizeof(shown));
-        text_draw_right(c, face_regular, 12, x + wd, y + 27, GFX_RGB(UI_TEXT3), shown);
+        ksnprintf(text, sizeof(text), "%d item%s  \xC2\xB7  %s", f->n, f->n == 1 ? "" : "s", size);
     }
+    text_draw_ex(c, face_regular, 12, SIDEBAR_W + 16, y + 18, GFX_RGB(UI_TEXT2), text, 0, w->content->w - SIDEBAR_W - 32);
 }
 
 /* What is being carried, beside the pointer, and where it would go. */
@@ -967,7 +883,7 @@ static void draw_drag(window_t *w, canvas_t *c)
     files_t *f = F(w);
     if (f->drop_kind == DROP_CRUMB) {
         const rect_t r = f->crumb[f->drop_index];
-        gfx_chamfer_stroke(c, r.x, r.y, r.w, r.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(ui_accent));
+        gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 7, GFX_RGB(ui_accent));
     }
     const vfs_dirent_t *e    = &f->items[f->drag];
     const int           copy = (input_modifiers() & MOD_CTRL) != 0;
@@ -981,8 +897,8 @@ static void draw_drag(window_t *w, canvas_t *c)
     }
     const int tw = text_width(face_regular, 12, what);
     const int x = f->drag_x + 14, y = f->drag_y + 10, wd = 40 + (tw < 220 ? tw : 220);
-    gfx_chamfer(c, x, y, wd, 30, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_CARD));
-    gfx_chamfer_stroke(c, x, y, wd, 30, FACET_BUTTON, CORNERS_ALL, GFX_RGB(ui_accent));
+    gfx_rrect(c, x, y, wd, 30, 8, gfx_rgba(UI_RAISED, 235));
+    gfx_rrect_stroke(c, x, y, wd, 30, 8, gfx_rgba(UI_INK, 30));
     icon_draw(c, icon_of(e), x + 8, y + 6, 18);
     text_draw_ex(c, face_regular, 12, x + 32, y + 19, GFX_RGB(f->drop_kind ? UI_TEXT : UI_TEXT2), what, 0, 220);
 }
