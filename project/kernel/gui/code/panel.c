@@ -1,5 +1,6 @@
-/* Code's panel, under the editors: Problems, Output, the terminals, and
- * References when there are some.
+/* Code's console: a sheet that slides up over the bottom of the editors,
+ * with Problems, Output, the terminals, and References when there are
+ * some, switched between by a row of chips at its head.
  *
  * A terminal here is the Terminal app's machinery - a terminal emulator
  * (term_t), an input queue and a shell of its own (nysh_spawn_in), started
@@ -8,7 +9,7 @@
  * the window the next time Code draws. Keys go to its queue raw, presses
  * and releases, as the Terminal app sends them; the mouse goes too, so
  * selecting and the wheel work as they do there. There may be several,
- * picked from a list at the side, as in VS Code.
+ * each a chip of its own in the sheet's head.
  *
  * Run (F5) types the command for the file in front into a terminal - cc
  * for C, python, lua, js, the shell for scripts - after saving it; Build
@@ -22,9 +23,10 @@
 #include <kernel/nysh.h>
 #include <kernel/sched.h>
 #include <kernel/terminal.h>
+#include <kernel/theme.h>
 
-#define HEAD_H   35
-#define ROW_H    22
+#define HEAD_H   36
+#define ROW_H    26
 #define TERMS_MAX 6
 #define OUTPUT_MAX (64 * 1024)
 
@@ -109,6 +111,8 @@ static void retarget(pterm_t *t, int w, int h)
     sched_preempt_enable();
 }
 
+static const char *console_theme(void);
+
 static void theme_to(pterm_t *t, const char *name)
 {
     sched_preempt_disable();
@@ -149,8 +153,8 @@ void terminal_new(void)
     ksnprintf(t->name, sizeof(t->name), "nysh");
     term_set_damage_of(t->term, on_damage, t);
     term_set_target_of(t->term, t->surface->px, w, h, t->surface->stride);
-    term_request_theme_of(t->term, T->dark ? "vscode" : "vscode-light");
-    term_request_font_of(t->term, "8x16"); /* a panel's size, as VS Code's terminal is the editor's */
+    term_request_theme_of(t->term, console_theme());
+    term_request_font_of(t->term, "8x16"); /* the console's size: small, as the text beside it */
     if (nysh_spawn_in(t->term, t->queue, C->folder[0] != '\0' ? C->folder : NYSH_HOME, 1, shell_gone, t) < 0) {
         term_destroy(t->term);
         input_queue_free(t->queue);
@@ -501,13 +505,50 @@ static void problem_rows(void)
 
 /* -- drawing --------------------------------------------------------------------------------------------- */
 
+/* The terminals' colours: nyrf's own in the dark, a light one by day, so
+ * that a terminal's ground is the sheet's. */
+static const char *console_theme(void)
+{
+    return T->dark ? "nyrf" : "latte";
+}
+
+static uint32_t term_ground(void)
+{
+    const theme_t *th = theme_by_name(console_theme());
+    return th != NULL ? th->bg : T->input_bg;
+}
+
+/* A problem's severity as a diamond: filled ember for an error, outlined
+ * amber for a warning, outlined in the info colour for the rest. */
+static void severity(canvas_t *c, int cx, int cy, int sev)
+{
+    if (sev == SEV_ERROR) {
+        gfx_diamond(c, cx, cy, 5, GFX_RGB(T->error));
+    } else {
+        const uint32_t col = GFX_RGB(sev == SEV_WARNING ? T->warning : T->info);
+        gfx_diamond_stroke(c, cx, cy, 5, col);
+        gfx_diamond_stroke(c, cx, cy, 4, col);
+    }
+}
+
+static void list_row(canvas_t *c, rect_t rr, int selected, int hover)
+{
+    if (selected) {
+        gfx_fill(c, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->select));
+        gfx_fill(c, rr.x, rr.y, 3, rr.h, GFX_RGB(T->accent));
+    } else if (hover) {
+        gfx_fill(c, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->hover));
+    }
+}
+
 static void draw_list_rows(canvas_t *c, rect_t r)
 {
     const int vis = r.h / ROW_H;
     if (C->panel == PANEL_PROBLEMS) {
         problem_rows();
         if (nprows == 0) {
-            ui_text(c, r.x + 20, r.y + 20, GFX_RGB(T->fg2), "No problems have been detected in the workspace.", r.w - 40);
+            gfx_diamond_stroke(c, r.x + 24, r.y + 22, 4, GFX_RGB(T->ok));
+            ui_text(c, r.x + 38, r.y + 27, GFX_RGB(T->fg2), "No problems in the open files.", r.w - 60);
             return;
         }
         list_scroll = list_scroll > nprows - vis ? (nprows - vis > 0 ? nprows - vis : 0) : list_scroll;
@@ -515,49 +556,37 @@ static void draw_list_rows(canvas_t *c, rect_t r)
             const int    y  = r.y + (k - list_scroll) * ROW_H;
             const rect_t rr = rect_make(r.x, y, r.w, ROW_H);
             const prow_t *p = &prows[k];
-            if (k == sel_problem && C->focus == F_PANEL) {
-                gfx_fill(c, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->select));
-            } else if (hit_hover(H_PANEL_ROW, k, 0)) {
-                gfx_fill(c, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->hover));
-            }
+            list_row(c, rr, k == sel_problem && C->focus == F_PANEL, hit_hover(H_PANEL_ROW, k, 0));
             if (p->i < 0) {
-                icon(c, IC_CHEVRON_D, r.x + 14, y + 11, 16, GFX_RGB(T->fg));
-                uint32_t col;
-                const uint32_t ic = code_file_icon(p->d->name, &col);
-                icon(c, ic, r.x + 32, y + 11, 16, GFX_RGB(col));
-                const int nw = text_draw(c, face_regular, UI_SIZE, r.x + 44, ui_baseline(y, ROW_H), GFX_RGB(T->fg), p->d->name);
+                /* the file: its name, where it is, how many */
+                const int nw = text_draw(c, face_bold, UI_SIZE, r.x + 16, ui_baseline(y, ROW_H), GFX_RGB(T->fg), p->d->name);
                 char dir[VFS_PATH_MAX], rel[VFS_PATH_MAX];
                 path_dir(p->d->path, dir, sizeof(dir));
                 code_display_path(dir, rel, sizeof(rel));
-                text_draw(c, face_regular, 12, r.x + 50 + nw, ui_baseline(y, ROW_H), GFX_RGB(T->fg2), rel);
-                char count[12];
+                const int dw = text_draw(c, face_regular, 12, r.x + 24 + nw, ui_baseline(y, ROW_H), GFX_RGB(T->fg3), rel);
+                char count[24];
                 ksnprintf(count, sizeof(count), "%d", p->d->ndiags);
-                const int cw = text_width(face_regular, 11, count) + 12;
-                const int bx = r.x + 60 + nw + text_width(face_regular, 12, rel);
-                gfx_rrect(c, bx, y + 3, cw, 16, 8, GFX_RGB(T->dark ? 0x616161 : 0xc4c4c4));
-                text_draw_centered(c, face_regular, 11, bx + cw / 2, y + 15, GFX_RGB(T->dark ? 0xffffff : 0x333333), count);
+                text_draw(c, face_regular, 12, r.x + 36 + nw + dw, ui_baseline(y, ROW_H), GFX_RGB(T->fg3), count);
             } else {
                 const diag_t *dg = &p->d->diags[p->i];
-                const uint32_t col = dg->sev == SEV_ERROR ? T->error : dg->sev == SEV_WARNING ? T->warning : T->info;
-                icon(c, dg->sev == SEV_ERROR ? IC_ERROR : dg->sev == SEV_WARNING ? IC_WARNING : IC_INFO, r.x + 40, y + 11, 16,
-                     GFX_RGB(col));
-                const int mw = text_draw_ex(c, face_regular, UI_SIZE, r.x + 54, ui_baseline(y, ROW_H),
-                                            GFX_RGB(k == sel_problem && C->focus == F_PANEL ? T->select_fg : T->fg), dg->msg,
-                                            0, r.w - 200);
+                severity(c, r.x + 30, y + ROW_H / 2, dg->sev);
                 char where[48];
-                ksnprintf(where, sizeof(where), "cc  [Ln %d, Col %d]", dg->line + 1, dg->col + 1);
-                text_draw(c, face_regular, 12, r.x + 62 + mw, ui_baseline(y, ROW_H), GFX_RGB(T->fg2), where);
+                ksnprintf(where, sizeof(where), "%d:%d", dg->line + 1, dg->col + 1);
+                text_draw(c, face_regular, 12, r.x + 44, ui_baseline(y, ROW_H), GFX_RGB(T->fg3), where);
+                text_draw_ex(c, face_regular, UI_SIZE, r.x + 96, ui_baseline(y, ROW_H), GFX_RGB(T->fg), dg->msg, 0,
+                             r.w - 96 - 40);
+                text_draw_right(c, face_regular, 12, r.x + r.w - 16, ui_baseline(y, ROW_H), GFX_RGB(T->fg3), "cc");
             }
             hit_add(rr, H_PANEL_ROW, k, 0, CURSOR_ARROW);
         }
         if (nprows > vis) {
-            ui_scrollbar(c, rect_make(r.x + r.w - 8, r.y, 5, r.h), nprows, vis, list_scroll);
+            ui_scrollbar(c, rect_make(r.x + r.w - 8, r.y, 6, r.h), nprows, vis, list_scroll);
         }
         return;
     }
     if (C->panel == PANEL_REFS) {
         if (nrefs == 0) {
-            ui_text(c, r.x + 20, r.y + 20, GFX_RGB(T->fg2), refs_title[0] != '\0' ? "Looking for references..." : "No references.",
+            ui_text(c, r.x + 16, r.y + 24, GFX_RGB(T->fg2), refs_title[0] != '\0' ? "Looking for references..." : "No references.",
                     r.w - 40);
             return;
         }
@@ -566,19 +595,17 @@ static void draw_list_rows(canvas_t *c, rect_t r)
             const loc_t *l  = &refs[k];
             const int    y  = r.y + (k - list_scroll) * ROW_H;
             const rect_t rr = rect_make(r.x, y, r.w, ROW_H);
-            if (hit_hover(H_PANEL_ROW, k, 1)) {
-                gfx_fill(c, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->hover));
-            }
+            list_row(c, rr, 0, hit_hover(H_PANEL_ROW, k, 1));
             uint32_t col;
             const uint32_t ic = code_file_icon(base_name(l->path), &col);
-            icon(c, ic, r.x + 20, y + 11, 16, GFX_RGB(col));
+            icon(c, ic, r.x + 22, y + ROW_H / 2, 14, GFX_RGB(col));
             char where[VFS_NAME_MAX + 24];
             ksnprintf(where, sizeof(where), "%s:%d", base_name(l->path), l->line + 1);
             const int ww = text_draw(c, face_regular, UI_SIZE, r.x + 34, ui_baseline(y, ROW_H), GFX_RGB(T->fg2), where);
             const int x  = r.x + 44 + (ww > 160 ? ww : 160);
             const int pre = text_width_n(face_regular, UI_SIZE, l->text, l->text_at, 0);
             const int mw  = text_width_n(face_regular, UI_SIZE, l->text + l->text_at, l->len, 0);
-            gfx_fill(c, x + pre, y + 3, mw, ROW_H - 6, gfx_rgba(T->find_hl, 90));
+            gfx_fill(c, x + pre, y + 4, mw, ROW_H - 8, gfx_rgba(T->find_hl, 150));
             text_draw_ex(c, face_regular, UI_SIZE, x, ui_baseline(y, ROW_H), GFX_RGB(T->fg), l->text, 0, r.x + r.w - x - 10);
             hit_add(rr, H_PANEL_ROW, k, 1, CURSOR_ARROW);
         }
@@ -599,90 +626,122 @@ static void draw_list_rows(canvas_t *c, rect_t r)
         while (line < top && i < out_n) {
             line += out[i++] == '\n';
         }
-        int y = r.y + 4;
+        int y = r.y + 6;
         while (i < out_n && y < r.y + r.h) {
             size_t e = i;
             while (e < out_n && out[e] != '\n') {
                 e++;
             }
-            text_draw_cells(c, code_face, M.size, (r.x + 16) << 6, y + M.ascent, GFX_RGB(T->fg), out + i, (int)(e - i), M.cell26);
+            text_draw_cells(c, code_face, M.size, (r.x + 16) << 6, y + M.ascent, GFX_RGB(T->fg2), out + i, (int)(e - i), M.cell26);
             y += lh;
             i = e + 1;
         }
         if (out_n == 0) {
-            ui_text(c, r.x + 20, r.y + 20, GFX_RGB(T->fg2), "Problems checks, Claude's requests and runs are logged here.",
+            ui_text(c, r.x + 16, r.y + 24, GFX_RGB(T->fg3), "Problem checks, Claude's requests and runs are logged here.",
                     r.w - 40);
         }
     }
 }
 
+/* A chip of the console's switcher, as the editors' chips are. */
+static int sheet_chip(canvas_t *c, int x, int y, const char *label, const char *count, uint32_t count_col, int on, int id,
+                      int a)
+{
+    const int lw = text_width(face_regular, UI_SIZE, label);
+    const int cw = count != NULL ? text_width(face_bold, 12, count) + 6 : 0;
+    const int w  = 12 + lw + cw + 12;
+    const int hv = hit_hover(id, a, 0);
+    gfx_chamfer(c, x, y, w, 24, FACET_CHIP, CORNERS_ALL, GFX_RGB(on ? T->tab_active : hv ? T->hover : T->bar));
+    if (!on && !hv) {
+        gfx_chamfer_stroke(c, x, y, w, 24, FACET_CHIP, CORNERS_ALL, GFX_RGB(T->border));
+    }
+    if (on) {
+        gfx_fill(c, x + FACET_CHIP, y + 22, w - 2 * FACET_CHIP, 2, GFX_RGB(C->focus == F_PANEL ? T->accent : T->fg3));
+    }
+    text_draw(c, face_regular, UI_SIZE, x + 12, ui_baseline(y, 24) - 1,
+              GFX_RGB(on ? (C->focus == F_PANEL ? T->accent : T->fg) : hv ? T->fg : T->fg2), label);
+    if (count != NULL) {
+        text_draw(c, face_bold, 12, x + 12 + lw + 6, ui_baseline(y, 24) - 1, GFX_RGB(count_col), count);
+    }
+    hit_add(rect_make(x, y, w, 24), id, a, 0, CURSOR_ARROW);
+    return x + w + 4;
+}
+
+/* The console: a sheet that rises over the bottom of the editors, its top
+ * corners cut, its head a row of chips - Problems, Output, a chip for each
+ * terminal and one to start another, References when there are some - and
+ * the sheet's own actions at the right end of that row. */
 void panel_draw(canvas_t *c, rect_t r)
 {
-    gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(T->bar));
-    gfx_fill(c, r.x, r.y, r.w, 1, GFX_RGB(T->border));
+    const uint32_t ground = term_ground();
+    gfx_chamfer(c, r.x, r.y, r.w, r.h + FACET_CARD, FACET_CARD, CORNER_TL | CORNER_TR, GFX_RGB(T->border));
+    gfx_chamfer(c, r.x + 1, r.y + 1, r.w - 2, r.h + FACET_CARD, FACET_CARD - 1, CORNER_TL | CORNER_TR, GFX_RGB(T->bar));
+    gfx_fill(c, r.x + 1, r.y + HEAD_H, r.w - 2, r.h - HEAD_H, GFX_RGB(C->panel == PANEL_TERMINAL ? ground : T->bg));
+    gfx_fill(c, r.x + 1, r.y + HEAD_H - 1, r.w - 2, 1, GFX_RGB(T->border));
     hit_add(r, H_PANEL_BODY, -1, 0, CURSOR_ARROW);
-    /* The tabs: PROBLEMS  OUTPUT  TERMINAL  [REFERENCES] */
     int errors = 0, warnings = 0;
     diag_counts(&errors, &warnings);
-    static const char *const names[] = { "PROBLEMS", "OUTPUT", "TERMINAL", "REFERENCES" };
-    int x = r.x + 18;
-    for (int i = 0; i < 4; i++) {
-        if (i == PANEL_REFS && nrefs == 0 && C->panel != PANEL_REFS) {
-            continue;
-        }
-        const int on = C->panel == i;
-        const int w  = text_width(face_regular, 11, names[i]);
-        const int hv = hit_hover(H_PANEL_TAB, i, 0);
-        text_draw(c, face_regular, 11, x, r.y + 22, GFX_RGB(on || hv ? T->fg : T->fg2), names[i]);
-        int tw = w;
-        if (i == PANEL_PROBLEMS && errors + warnings > 0) {
-            char n[12];
-            ksnprintf(n, sizeof(n), "%d", errors + warnings);
-            const int bw = text_width(face_regular, 11, n) + 10;
-            gfx_rrect(c, x + w + 6, r.y + 10, bw < 18 ? 18 : bw, 18, 9, GFX_RGB(T->dark ? 0x616161 : 0xc4c4c4));
-            text_draw_centered(c, face_regular, 11, x + w + 6 + (bw < 18 ? 18 : bw) / 2, r.y + 23,
-                               GFX_RGB(T->dark ? 0xffffff : 0x333333), n);
-            tw += 6 + (bw < 18 ? 18 : bw);
-        }
-        if (on) {
-            gfx_fill(c, x, r.y + HEAD_H - 4, tw, 1, GFX_RGB(T->accent));
-        }
-        hit_add(rect_make(x - 8, r.y, tw + 16, HEAD_H), H_PANEL_TAB, i, 0, CURSOR_ARROW);
-        x += tw + 26;
+    int  x = r.x + 12;
+    const int cy = r.y + 6;
+    char n[16];
+    ksnprintf(n, sizeof(n), "%d", errors + warnings);
+    x = sheet_chip(c, x, cy, "Problems", errors + warnings > 0 ? n : NULL, errors > 0 ? T->error : T->warning,
+                   C->panel == PANEL_PROBLEMS, H_PANEL_TAB, PANEL_PROBLEMS);
+    x = sheet_chip(c, x, cy, "Output", NULL, 0, C->panel == PANEL_OUTPUT, H_PANEL_TAB, PANEL_OUTPUT);
+    for (int i = 0; i < nterms; i++) {
+        char name[40];
+        ksnprintf(name, sizeof(name), "%s %d", terms[i]->name, terms[i]->number);
+        x = sheet_chip(c, x, cy, name, NULL, 0, C->panel == PANEL_TERMINAL && i == cur_term, H_TERM_TAB, i);
     }
-    /* Actions at the right. */
-    int ax = r.x + r.w - 32;
+    if (nterms == 0) {
+        x = sheet_chip(c, x, cy, "Terminal", NULL, 0, C->panel == PANEL_TERMINAL, H_PANEL_TAB, PANEL_TERMINAL);
+    }
+    {
+        const rect_t b  = rect_make(x, cy, 24, 24);
+        const int    hv = hit_hover(H_PANEL_ACTION, 4, 0);
+        if (hv) {
+            gfx_chamfer(c, b.x, b.y, b.w, b.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(T->hover));
+        }
+        icon(c, IC_ADD, b.x + 12, b.y + 12, 14, GFX_RGB(hv ? T->fg : T->fg3));
+        hit_add(b, H_PANEL_ACTION, 4, 0, CURSOR_ARROW);
+        x += 32;
+    }
+    if (nrefs > 0 || C->panel == PANEL_REFS) {
+        x = sheet_chip(c, x, cy, "References", NULL, 0, C->panel == PANEL_REFS, H_PANEL_TAB, PANEL_REFS);
+    }
+    /* Actions at the right: shut, taller or shorter, end the terminal, clear. */
+    int ax = r.x + r.w - 12 - 24;
     const struct {
         uint32_t ic;
         int      id;
-    } acts[] = { { IC_CLOSE, 1 }, { IC_MAXIMIZE, 2 }, { IC_TRASH, 3 }, { IC_ADD, 4 }, { IC_CLEAR_ALL, 5 } };
-    for (int k = 0; k < 5; k++) {
-        if ((acts[k].id == 3 || acts[k].id == 4) && C->panel != PANEL_TERMINAL) {
+    } acts[] = { { IC_CHEVRON_D, 1 }, { C->panel_max ? IC_COLLAPSE : IC_MAXIMIZE, 2 }, { IC_TRASH, 3 }, { IC_CLEAR_ALL, 5 } };
+    for (int k = 0; k < 4; k++) {
+        if (acts[k].id == 3 && (C->panel != PANEL_TERMINAL || nterms == 0)) {
             continue;
         }
         if (acts[k].id == 5 && C->panel != PANEL_OUTPUT) {
             continue;
         }
-        const rect_t b = rect_make(ax, r.y + 7, 22, 22);
-        if (hit_hover(H_PANEL_ACTION, acts[k].id, 0)) {
-            gfx_rrect(c, b.x, b.y, b.w, b.h, 4, gfx_rgba(T->fg, 30));
+        const rect_t b  = rect_make(ax, cy, 24, 24);
+        const int    hv = hit_hover(H_PANEL_ACTION, acts[k].id, 0);
+        if (hv) {
+            gfx_chamfer(c, b.x, b.y, b.w, b.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(T->hover));
         }
-        icon(c, acts[k].ic, b.x + 11, b.y + 11, 16, GFX_RGB(T->fg));
+        icon(c, acts[k].ic, b.x + 12, b.y + 12, 16, GFX_RGB(hv ? (acts[k].id == 3 ? T->error : T->fg) : T->fg3));
         hit_add(b, H_PANEL_ACTION, acts[k].id, 0, CURSOR_ARROW);
-        ax -= 26;
+        ax -= 28;
     }
-    body_r = rect_make(r.x, r.y + HEAD_H, r.w, r.h - HEAD_H);
+    body_r = rect_make(r.x + 1, r.y + HEAD_H, r.w - 2, r.h - HEAD_H);
     if (C->panel != PANEL_TERMINAL) {
         canvas_t lc = *c;
         lc.clip     = rect_intersect(c->clip, rect_make(c->ox + body_r.x, c->oy + body_r.y, body_r.w, body_r.h));
-        draw_list_rows(&lc, body_r);
+        draw_list_rows(&lc, rect_make(body_r.x, body_r.y + 4, body_r.w, body_r.h - 4));
         return;
     }
-    /* The terminal, and a list of them at the side when there are several. */
-    const int list_w = nterms > 1 ? 160 : 0;
-    term_r = rect_make(body_r.x + 14, body_r.y, body_r.w - 14 - list_w, body_r.h - 2);
+    /* The terminal, on its own ground. */
+    term_r = rect_make(body_r.x + 12, body_r.y + 6, body_r.w - 24, body_r.h - 8);
     if (nterms == 0) {
-        ui_text(c, body_r.x + 20, body_r.y + 24, GFX_RGB(T->fg2), "Starting a terminal...", 300);
+        ui_text(c, body_r.x + 16, body_r.y + 26, GFX_RGB(T->fg3), "Starting a terminal...", 300);
         terminal_new();
         return;
     }
@@ -696,26 +755,9 @@ void panel_draw(canvas_t *c, rect_t r)
         gfx_copy(c, term_r.x, term_r.y, t->surface, rect_make(0, 0, w, h));
         t->dirty = 0;
     } else {
-        ui_text(c, term_r.x + 6, term_r.y + 20, GFX_RGB(T->fg2), "The shell has ended.", 300);
+        ui_text(c, term_r.x + 4, term_r.y + 20, GFX_RGB(T->fg3), "The shell has ended.", 300);
     }
     hit_add(term_r, H_PANEL_BODY, 1, 0, CURSOR_TEXT);
-    if (list_w > 0) {
-        const rect_t lr = rect_make(body_r.x + body_r.w - list_w, body_r.y, list_w, body_r.h);
-        gfx_fill(c, lr.x, lr.y, 1, lr.h, GFX_RGB(T->border));
-        for (int i = 0; i < nterms; i++) {
-            const rect_t rr = rect_make(lr.x + 1, lr.y + i * ROW_H, lr.w - 1, ROW_H);
-            if (i == cur_term) {
-                gfx_fill(c, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->select_inactive));
-            } else if (hit_hover(H_TERM_TAB, i, 0)) {
-                gfx_fill(c, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->hover));
-            }
-            icon(c, IC_TERMINAL, rr.x + 16, rr.y + 11, 16, GFX_RGB(T->fg));
-            char name[40];
-            ksnprintf(name, sizeof(name), "%d: %s", terms[i]->number, terms[i]->name);
-            ui_text(c, rr.x + 30, ui_baseline(rr.y, rr.h), GFX_RGB(T->fg), name, rr.w - 40);
-            hit_add(rr, H_TERM_TAB, i, 0, CURSOR_ARROW);
-        }
-    }
 }
 
 /* -- input ------------------------------------------------------------------------------------------------- */
@@ -838,7 +880,10 @@ void panel_mouse(const gui_event_t *e, int id, int a, int b)
         sel_problem = a;
         open_problem(a);
         break;
-    case H_TERM_TAB: cur_term = a; break;
+    case H_TERM_TAB:
+        cur_term = a;
+        C->panel = PANEL_TERMINAL;
+        break;
     default: break;
     }
 }
@@ -888,7 +933,7 @@ void panel_tick(void)
     if (was_dark != T->dark) {
         was_dark = T->dark;
         for (int i = 0; i < nterms; i++) {
-            theme_to(terms[i], T->dark ? "vscode" : "vscode-light");
+            theme_to(terms[i], console_theme());
         }
     }
 }

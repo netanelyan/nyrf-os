@@ -154,19 +154,20 @@ project/
     ├── gui/field.c               text fields, one line or several, wrapped
     ├── gui/app_*.c               Terminal, Files, Text, Viewer, Monitor,
     │                             Settings, Calculator, About, Comet
-    ├── gui/app_code.c            Code: the workbench - layout, tabs, groups,
-    │                             status bar, keys, state, dialogs
+    ├── gui/app_code.c            Code: the window - the spine, drawers, chips,
+    │                             groups, status line, keys, state, dialogs
     ├── gui/code/                 Code's parts, sharing code.h:
     │     buf.c                   gap buffer, documents, undo, saving, folds
     │     lang.c, regex.c         tokenizers for 13 languages; a backtracking regex
     │     view.c                  the editor: cursors, edits, keys, mouse, drawing
-    │     find.c, palette.c       the find widget; the palette and Quick Open
-    │     side.c, panel.c         Explorer, Search, Outline, Run; terminals,
-    │                             Problems, Output, References, running
+    │     find.c, palette.c       the find shelf; the palette and Quick Open
+    │     side.c, panel.c         the drawer: Files, Find, Outline, Run; the
+    │                             console: terminals, Problems, Output, References
     │     diag.c, intel.c         problems from cc; C index, completion,
     │                             signatures, hovers, definitions, rename
-    │     ai.c, chat.c            Claude: suggestions, inline edits, the chat
-    │     settings.c, ui.c        settings and their page; themes, icons, fields
+    │     ai.c, chat.c            Claude: suggestions, inline edits, the conversation
+    │     settings.c, ui.c        settings and their page; themes, fields
+    │     glyph.c                 Code's glyphs, from Facet's chamfers and diamonds
     ├── gui/apps.c                every app, in one list: the launcher's and open's
     ├── gui/userwin.c             programs' windows: their pixels, events, text, sound
     ├── gui/entries.c             .app entries: programs the desktop can start

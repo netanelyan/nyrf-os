@@ -2107,15 +2107,45 @@ what is the terminal's. COM1 still goes straight to the shell, so a script on
 the serial line drives it whatever has the focus - which is how `make check`
 still works. `desktop off` returns to the plain full-screen terminal.
 
-### Code: an editor after VS Code, with Claude in it
+### Code: nyrf's code editor, with Claude in it
 
 **Code** ([`kernel/gui/app_code.c`](kernel/gui/app_code.c) and
-[`kernel/gui/code/`](kernel/gui/code/)) is nyrf's own VS Code: the same
-workbench in Dark Modern, or Light Modern when Settings is light - the
-activity bar, the side bar, tabs, the editor groups, the panel and the
-status bar - its text in JetBrains Mono and its icons from VS Code's own
-Codicons, through `ttf.c`. `code [file|folder]...` opens it from the shell,
-and Files has Open with Code.
+[`kernel/gui/code/`](kernel/gui/code/)) is nyrf's code editor, laid out and
+drawn in Facet, nyrf's design language ([DESIGN.md](DESIGN.md), section 6
+has Code's own part): its text in JetBrains Mono, its glyphs its own, made
+from Facet's chamfers and diamonds ([`glyph.c`](kernel/gui/code/glyph.c)).
+`code [file|folder]...` opens it from the shell, and Files has Open with
+Code.
+
+**The window.** Left to right: the editors, the drawers, the spine.
+
+- *The spine* is a strip of modes down the right edge - Files, Find, Run
+  and Claude at the top, Console and Settings at its foot - each a diamond
+  with its name under it; the open one's diamond is filled and a bar of the
+  accent joins it to what it opened. It is on the right because the
+  screen's rail is already on the left, and because code is ragged on the
+  right: what the spine opens slides out over the space lines rarely
+  reach, and the left edge of the text, where the eye returns on every
+  line, never moves. Its top tile, the folder's initial, opens Quick Open.
+- *The drawer* slides out from the spine with Files (the folder's tree:
+  a diamond before each folder, outlined shut and filled open, the
+  selected row ink-4 with a bar of the accent), Find (in every file of the
+  folder) or Run; Ctrl+B brings it out with the keys in it, Esc gives
+  them back, Ctrl+B again puts it away. *The conversation* with Claude
+  slides out beside it.
+- *Chips*: each group's open files are chips in a row, the one in front
+  with the accent's text and a line under it, an amber diamond on one with
+  unsaved changes, a cross under the pointer. At the row's right end, in
+  the quietest text, where the file is: its folder, then the symbol the
+  cursor is in.
+- *The console* rises over the bottom of the editors as a sheet with its
+  top corners cut, its head a row of chips: Problems with their count,
+  Output, a chip for each terminal and one to start another, References
+  when there are some.
+- *The status line* is not a bar: a quiet line under the editors - line
+  and column, the language, UTF-8, the line ends, the indentation; at the
+  right the problems as an ember and an amber diamond with their counts,
+  and Claude's spark with its state.
 
 **The editor.** The text is a gap buffer with the start of every line
 kept; undo and redo go by transactions, typing grouped, and a document
@@ -2124,78 +2154,104 @@ Ctrl+Shift+L, Alt+click, Ctrl+Alt+Up/Down), box selection (Shift+Alt+drag),
 auto-closing and overtyped brackets and quotes, smart indent and dedent,
 Ctrl+/ and Shift+Alt+A, Alt+Up/Down to move lines and Shift+Alt+Up/Down to
 copy them, Ctrl+Shift+K, Ctrl+Enter, smart Home, word moves, Alt+Z for
-wrap, folding by indent, brackets and Markdown headings (chevrons, Ctrl+Shift+[
-and ], Ctrl+K Ctrl+0 and Ctrl+K Ctrl+J), the minimap, smooth scrolling, a
-scrollbar marked with the selections, matches and problems, drag and drop
-of text, zoom. Lines are coloured by tokenizers for C, Python, JavaScript
-and TypeScript, JSON, Lua, Markdown (fenced code in its own language), HTML
-(with its scripts and styles), CSS, shell and nysh, Makefiles and x86
-assembly, each line's state kept so an edit re-colours from where it is.
-Brackets are coloured in pairs, the one at the cursor matched, the indent
-guide it is in lit.
+wrap, folding by indent, brackets and Markdown headings (a diamond in the
+gutter, Ctrl+Shift+[ and ], Ctrl+K Ctrl+0 and Ctrl+K Ctrl+J), smooth
+scrolling, a scrollbar marked with the cursors, the matches and the
+problems, drag and drop of text, zoom; an overview strip of the whole file
+beside the scrollbar if Settings ask for it. The gutter has at its left a
+margin rail, where a line with a problem gets a diamond - filled ember for
+an error, an amber outline for a warning - then the numbers in the third
+text tone; the line the cursor is on is a faint band of ink-2 with a bar of
+the accent at the gutter's edge. Lines are coloured by tokenizers for C,
+Python, JavaScript and TypeScript, JSON, Lua, Markdown (fenced code in its
+own language), HTML (with its scripts and styles), CSS, shell and nysh,
+Makefiles and x86 assembly, each line's state kept so an edit re-colours
+from where it is. The colours are Code's own, from Facet's hues: keywords
+in the accent's teal, storage words steel blue, types mint, functions by
+brightness alone, strings sand, numbers and constants rose, the
+preprocessor a muted lavender, comments slate, punctuation stepped back;
+the light theme keeps the roles and darkens each hue. Brackets are coloured
+in pairs, the one at the cursor matched, the indent guide it is in lit.
 
-**The workbench.** Explorer (new, rename and delete in place, drag a file
-onto an editor, a context menu with Run, Open in Terminal and Reveal in
-Files), Search across the folder with regular expressions, case and whole
-words and replace in files, Outline; preview tabs, drag to reorder or
-across groups, Ctrl+Tab in recently used order, Ctrl+\ to split;
-breadcrumbs; the command palette (Ctrl+Shift+P, fuzzy, the matched letters
-bold, each command's keys shown), Quick Open (Ctrl+P, `:line`, `@symbol`),
-Ctrl+G, Ctrl+Shift+O, Ctrl+T; the find widget (Ctrl+F, Ctrl+H, "3 of 11",
-preserve case); settings with VS Code's names in `~/.config/code/settings`,
-and a page to change them; the open files, layout and unsaved text kept in
-`~/.config/code/state` and `backups/` and back on the next start; auto-save;
-a prompt for unsaved changes. A file changed on the disk is reloaded, or
-its tab struck through if it was deleted; a binary file asks before it is
-opened as text; a file over 256 KiB is saved by a task of its own, and a
-full disk leaves the text dirty and says so.
+**Files, Find, the palette.** Files: new, rename and delete in place, drag
+a file onto an editor, a menu with Run, Open in Terminal and Reveal in
+Files, and the Outline of the file in front under the tree. Find across the
+folder with regular expressions, case and whole words and replace in files.
+Preview chips, drag a chip to reorder or to the other group, Ctrl+Tab in
+recently used order, Ctrl+\ to split. The command palette (Ctrl+Shift+P) is
+a card that drops from the chips at their left, the commands in sections -
+Recent, File, Edit, Go, View, Console, Run, Claude, Settings - named once
+where each starts, fuzzy, the matched letters in the accent, the keys in
+plain text at the right; Quick Open (Ctrl+P, `:line`, `@symbol`), Ctrl+G,
+Ctrl+Shift+O, Ctrl+T. Find in the file (Ctrl+F, Ctrl+H) is a shelf along
+the bottom of the editor - "3 of 11", case, words, expressions, preserve
+case - so that what is found is not under it. Settings are kept in
+`~/.config/code/settings` with the names VS Code's settings.json uses, so
+that the file reads as it would there, and the Settings page changes them -
+each a row, its control at the right end. The open files, the layout and
+unsaved text are kept in `~/.config/code/state` and `backups/` and come
+back on the next start; auto-save; a question for unsaved changes. A file
+changed on the disk is reloaded, or its chip struck through if it was
+deleted; a binary file asks before it is opened as text; a file over
+256 KiB is saved by a task of its own, and a full disk leaves the text
+dirty and says so.
 
-**Terminal, run, problems.** Ctrl+` opens nysh in the panel, as many as
-wanted. F5 runs the file in front by its language (cc for C, then the
-program; python, lua, nysh; a language whose interpreter is missing says
-so), Ctrl+Shift+B runs make. A C file is checked by `cc -fsyntax-only` when
-it is saved and when typing pauses - a file with unsaved changes from a
-hidden copy beside it - on a task of Code's own (`proc_run_captured`);
-`file:line:col: error:` lines become squiggles, gutter marks, hovers and
-the Problems panel (Ctrl+Shift+M, F8 and Shift+F8).
+**The console: terminals, run, problems.** Ctrl+` raises the console with
+nysh in it, as many as wanted, each a chip. F5 runs the file in front by its
+language (cc for C, then the program; python, lua, nysh; a language whose
+interpreter is missing says so), Ctrl+Shift+B runs make. A C file is
+checked by `cc -fsyntax-only` when it is saved and when typing pauses - a
+file with unsaved changes from a hidden copy beside it - on a task of
+Code's own (`proc_run_captured`); `file:line:col: error:` lines become the
+rail's diamonds, a stitched line under the range, hovers, and Problems
+(Ctrl+Shift+M, F8 and Shift+F8): a row per problem with its severity's
+diamond, where it is, and what cc said.
 
 **IntelliSense for C** ([`intel.c`](kernel/gui/code/intel.c)): a parser of
 its own indexes the folder and `/usr/include` on a task - functions with
 their parameters, prototypes, macros, structs, unions and enums with their
 fields, typedefs, globals, locals by scope, the comment above each. From
-it: the completion list as you type or with Ctrl+Space, ranked, with
-icons, details and the comment (fields after `.` and `->`, through
-typedefs and pointers), snippets with tab stops, signature help with the
-parameter in bold, hovers, F12 and Ctrl+click, Alt+F12 to peek, Shift+F12
-for references, F2 to rename with a count first. Other languages complete
-from the words in their open files.
+it: the completion list as you type or with Ctrl+Space, ranked, each kind a
+small tag with its letter (f a function, S a struct, T a type, # a macro,
+v a variable, m a member), details and the comment (fields after `.` and
+`->`, through typedefs and pointers), snippets with tab stops, signature
+help with the parameter in bold, hovers, F12 and Ctrl+click, Alt+F12 to
+peek, Shift+F12 for references, F2 to rename with a count first. Other
+languages complete from the words in their open files.
 
 **Claude** ([`ai.c`](kernel/gui/code/ai.c),
 [`chat.c`](kernel/gui/code/chat.c)) is called through `claude.c` and the
 Messages API, every request a job on a task of its own, streamed, with a
-cancel flag:
+cancel flag. In Code facet-2, Facet's second accent, means Claude and
+nothing else: its spark on the spine and in the status line, its
+conversation, its suggestions.
 - *Suggestions as you type:* half a second after typing stops, 6 KiB
   before the cursor and 2 KiB after go to `complete_model` at effort
   "low" for at most 256 tokens, with a system prompt asking for only the
-  text to insert. It shows grey at the cursor as it streams, its further
-  lines in a zone of their own; Tab takes it, Ctrl+Right a word of it,
-  Escape puts it away; typing what it says takes that much; answers are
-  kept by their context.
-- *The chat* (Ctrl+Shift+I or Ctrl+L): the file in front, the selection,
-  the problems and @-mentioned files go as context; the answer streams as
-  Markdown, code blocks with Copy, Insert and Apply (shown as a diff to
-  accept); Stop, New Chat, a model picker, a history per folder in
-  `~/.config/code/chats/`; thinking blocks are kept and sent back.
-- *Inline edits* (Ctrl+K): the selection rewritten as asked, shown as a
-  diff in the text - old lines red, new green - until Ctrl+Enter or Escape.
-  Explain, Fix (from a problem's hover too), Add Comments, Generate Tests and
-  Summarize Changes are commands.
-- *Signing in:* a card in the chat takes an API key from
+  text to insert. It shows at the cursor in facet-2 at low contrast, a
+  dotted line under it, as it streams, its further lines in a zone of
+  their own marked at the gutter's edge; Tab takes it, Ctrl+Right a word
+  of it, Escape puts it away; typing what it says takes that much; answers
+  are kept by their context.
+- *The conversation* (Ctrl+Shift+I or Ctrl+L) is a drawer from the spine:
+  Claude's turns unboxed under its spark, the person's in ink-3 cards, the
+  composer docked at the bottom with a diamond that sends. The file in
+  front, the selection, the problems and @-mentioned files go as context;
+  the answer streams as Markdown, code blocks with Copy, Insert and Apply
+  (shown as a diff to accept); Stop, New, a model picker, a history per
+  folder in `~/.config/code/chats/`; thinking blocks are kept and sent
+  back.
+- *Inline edits* (Ctrl+K): the selection rewritten as asked, in a card of
+  Claude's over the lines, shown as a diff in the text - old lines ember,
+  new ones leaf - until Ctrl+Enter or Escape. Explain, Fix (from a
+  problem's hover too), Add Comments, Generate Tests and Summarize Changes
+  are commands.
+- *Signing in:* a card in the conversation takes an API key from
   console.anthropic.com (the link opens Web), tests it with a few tokens
   and keeps it in `~/.config/claude/config`. Errors - a key refused, no
   network, rate limits, a reply cut off - are said, never silence.
 
-The chat uses `model` and suggestions `complete_model`, both
+The conversation uses `model` and suggestions `complete_model`, both
 `claude-opus-5-5` unless Settings changes them; `claude-haiku-4-5` is the
 fastest for suggestions. [`tools/mock_claude.py`](tools/mock_claude.py)
 stands in for the API in tests: `python tools/mock_claude.py --port 8791`,
@@ -2623,11 +2679,8 @@ holds their glyphs as bitmaps, made by `python3 tools/pixfont2c.py
 Tiny5.ttf Jersey15.ttf`, with the licence beside it in
 [`OFL.txt`](userland/apps/lastember/OFL.txt).
 Code's editor font is JetBrains Mono by JetBrains, under the SIL Open Font
-License 1.1, and its icons are Microsoft's Codicons, under CC BY 4.0
-(https://github.com/microsoft/vscode-codicons); both are in
-[`rootfs/usr/share/fonts/`](rootfs/usr/share/fonts/) with their licences.
-Code's Dark Modern and Light Modern colours follow VS Code's themes of those
-names (MIT).
+License 1.1, in [`rootfs/usr/share/fonts/`](rootfs/usr/share/fonts/) with
+its licence. Code's glyphs and colours are its own (Facet's, DESIGN.md).
 
 The colour themes other than `nyrf` follow the published palettes of
 Catppuccin (MIT), Tokyo Night (Apache-2.0), Gruvbox (MIT), Nord (MIT),

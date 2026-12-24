@@ -1,7 +1,13 @@
-/* The quick input, at the top of the window: the command palette, Quick
- * Open, Go to Line and to Symbol, and every list Code asks something from.
+/* The quick input: the command palette, Quick Open, Go to Line and to
+ * Symbol, and every list Code asks something from.
  *
- * What is typed is matched against each item fuzzily, VS Code's way: its
+ * It is a Facet card that drops from the chips row of the editors in front,
+ * at their left, where the eye already is - not a box in the middle of the
+ * top. Its rows are 28 pixels; a command's category is a column of its own
+ * at the left, named once at the head of each run of the same category,
+ * so the list reads in sections; its keys are plain text at the right.
+ *
+ * What is typed is matched against each item fuzzily: its
  * letters in order, anywhere, scored higher where they run together and
  * where they start words ("ofi" finds Open FIle, and "app_c" app_code.c),
  * and the letters that matched are drawn bold in the list. A first
@@ -18,9 +24,10 @@
 #include <kernel/input.h>
 #include <kernel/nysh.h>
 
-#define ROWS_MAX 13
-#define ROW_H    22
-#define QW_MAX   620
+#define ROWS_MAX 12
+#define ROW_H    28
+#define QW_MAX   640
+#define CAT_W    84 /* the column of commands' categories */
 
 typedef struct {
     const char *id, *title, *keys;
@@ -185,14 +192,14 @@ static void c_theme(void)
 {
     qitem_t items[3];
     memset(items, 0, sizeof(items));
-    static const char *const names[] = { "Follow the Desktop", "Dark Modern", "Light Modern" };
+    static const char *const names[] = { "Follow the Desktop", "Dark", "Light" };
     static const char *const about[] = { "light or dark as Settings say", "", "" };
     for (int i = 0; i < 3; i++) {
         ksnprintf(items[i].label, sizeof(items[i].label), "%s", names[i]);
         ksnprintf(items[i].detail, sizeof(items[i].detail), "%s%s", about[i], S.theme == i ? "  (current)" : "");
         items[i].a = i;
     }
-    quick_pick("Select Color Theme", items, 3, theme_picked);
+    quick_pick("Dark or Light", items, 3, theme_picked);
 }
 
 static void lang_picked(int a, int b, const char *text)
@@ -253,7 +260,7 @@ static void c_indentation(void)
         ksnprintf(items[2 + i].label, sizeof(items[2 + i].label), "Tab Size: %d", sizes[i]);
         items[2 + i].a = 10 + sizes[i];
     }
-    quick_pick("Change Indentation", items, 5, indent_picked);
+    quick_pick("Edit: Indentation", items, 5, indent_picked);
 }
 
 static void c_bench(void)
@@ -280,88 +287,88 @@ static void c_reopen(void);
 static void c_model(void);
 
 static const ccmd_t commands[] = {
-    { "workbench.palette", "Show All Commands", "Ctrl+Shift+P", c_palette },
-    { "workbench.quickOpen", "Go to File...", "Ctrl+P", c_quick_open },
-    { "file.new", "File: New Text File", "Ctrl+N", c_new },
+    { "workbench.palette", "Go: Every Command", "Ctrl+Shift+P", c_palette },
+    { "workbench.quickOpen", "Go: File...", "Ctrl+P", c_quick_open },
+    { "file.new", "File: New File", "Ctrl+N", c_new },
     { "file.open", "File: Open File...", "Ctrl+O", c_open_file },
     { "file.openFolder", "File: Open Folder...", "Ctrl+K Ctrl+O", c_open_folder },
     { "file.save", "File: Save", "Ctrl+S", c_save },
     { "file.saveAs", "File: Save As...", "Ctrl+Shift+S", c_save_as },
     { "file.saveAll", "File: Save All", "Ctrl+K S", c_save_all },
-    { "file.revert", "File: Revert File", "", c_revert },
-    { "file.close", "View: Close Editor", "Ctrl+W", c_close },
-    { "file.closeAll", "View: Close All Editors", "Ctrl+K Ctrl+W", c_close_all },
-    { "file.reopen", "View: Reopen Closed Editor", "Ctrl+Shift+T", c_reopen },
-    { "workbench.split", "View: Split Editor", "Ctrl+\\", c_split },
-    { "workbench.toggleSidebar", "View: Toggle Primary Side Bar Visibility", "Ctrl+B", c_toggle_side },
-    { "workbench.togglePanel", "View: Toggle Panel Visibility", "Ctrl+J", c_toggle_panel },
-    { "workbench.maximizePanel", "View: Toggle Maximized Panel", "", c_max_panel },
-    { "workbench.explorer", "View: Show Explorer", "Ctrl+Shift+E", c_explorer },
-    { "workbench.search", "View: Show Search", "Ctrl+Shift+F", c_search },
-    { "workbench.runView", "View: Show Run and Build", "", c_run_view },
-    { "workbench.problems", "View: Show Problems", "Ctrl+Shift+M", c_problems },
-    { "workbench.output", "View: Show Output", "Ctrl+Shift+U", c_output },
-    { "workbench.terminal", "View: Toggle Terminal", "Ctrl+`", c_terminal },
-    { "terminal.new", "Terminal: Create New Terminal", "Ctrl+Shift+`", c_new_terminal },
-    { "workbench.zoomIn", "View: Zoom In", "Ctrl+=", c_zoom_in },
-    { "workbench.zoomOut", "View: Zoom Out", "Ctrl+-", c_zoom_out },
-    { "workbench.zoomReset", "View: Reset Zoom", "Ctrl+0", c_zoom_reset },
-    { "editor.toggleWrap", "View: Toggle Word Wrap", "Alt+Z", c_toggle_wrap },
-    { "editor.toggleMinimap", "View: Toggle Minimap", "", c_toggle_minimap },
-    { "editor.toggleWhitespace", "View: Toggle Render Whitespace", "", c_toggle_whitespace },
-    { "workbench.theme", "Preferences: Color Theme", "Ctrl+K Ctrl+T", c_theme },
-    { "code.settings", "Preferences: Open Settings", "Ctrl+,", c_settings },
-    { "code.openSettingsFile", "Preferences: Open Settings (JSON)", "", c_settings_file },
-    { "code.keyboard", "Preferences: Keyboard Shortcuts", "Ctrl+K Ctrl+S", c_keyboard },
-    { "editor.language", "Change Language Mode", "Ctrl+K M", c_language },
-    { "editor.indentation", "Change Indentation", "", c_indentation },
-    { "editor.find", "Find", "Ctrl+F", c_find },
-    { "editor.replace", "Replace", "Ctrl+H", c_replace },
-    { "editor.gotoLine", "Go to Line/Column...", "Ctrl+G", c_goto_line },
-    { "editor.gotoSymbol", "Go to Symbol in Editor...", "Ctrl+Shift+O", c_goto_symbol },
-    { "workbench.symbols", "Go to Symbol in Workspace...", "Ctrl+T", c_wsymbols },
-    { "editor.definition", "Go to Definition", "F12", c_definition },
-    { "editor.peek", "Peek Definition", "Alt+F12", c_peek },
-    { "editor.references", "Find All References", "Shift+F12", c_references },
-    { "editor.rename", "Rename Symbol", "F2", c_rename },
-    { "editor.suggest", "Trigger Suggest", "Ctrl+Space", c_suggest },
-    { "editor.signature", "Trigger Parameter Hints", "Ctrl+Shift+Space", c_signature },
-    { "editor.nextProblem", "Go to Next Problem", "F8", c_next_problem },
-    { "editor.prevProblem", "Go to Previous Problem", "Shift+F8", c_prev_problem },
-    { "editor.undo", "Undo", "Ctrl+Z", c_undo },
-    { "editor.redo", "Redo", "Ctrl+Y", c_redo },
-    { "editor.selectAll", "Select All", "Ctrl+A", c_select_all },
-    { "editor.copy", "Copy", "Ctrl+C", c_copy },
-    { "editor.cut", "Cut", "Ctrl+X", c_cut },
-    { "editor.paste", "Paste", "Ctrl+V", c_paste },
-    { "editor.deleteLine", "Delete Line", "Ctrl+Shift+K", c_delete_line },
-    { "editor.moveUp", "Move Line Up", "Alt+Up", c_move_up },
-    { "editor.moveDown", "Move Line Down", "Alt+Down", c_move_down },
-    { "editor.copyUp", "Copy Line Up", "Shift+Alt+Up", c_copy_up },
-    { "editor.copyDown", "Copy Line Down", "Shift+Alt+Down", c_copy_down },
-    { "editor.insertBelow", "Insert Line Below", "Ctrl+Enter", c_insert_below },
-    { "editor.insertAbove", "Insert Line Above", "Ctrl+Shift+Enter", c_insert_above },
-    { "editor.comment", "Toggle Line Comment", "Ctrl+/", c_comment },
-    { "editor.blockComment", "Toggle Block Comment", "Shift+Alt+A", c_block_comment },
-    { "editor.indent", "Indent Line", "Ctrl+]", c_indent },
-    { "editor.outdent", "Outdent Line", "Ctrl+[", c_outdent },
-    { "editor.addNext", "Add Selection to Next Find Match", "Ctrl+D", c_add_next },
-    { "editor.addAll", "Select All Occurrences of Find Match", "Ctrl+Shift+L", c_add_all },
-    { "editor.cursorUp", "Add Cursor Above", "Ctrl+Alt+Up", c_cursor_up },
-    { "editor.cursorDown", "Add Cursor Below", "Ctrl+Alt+Down", c_cursor_down },
-    { "editor.cursorsEnds", "Add Cursors to Line Ends", "Shift+Alt+I", c_cursors_ends },
-    { "editor.fold", "Fold", "Ctrl+Shift+[", c_fold },
-    { "editor.unfold", "Unfold", "Ctrl+Shift+]", c_unfold },
-    { "editor.foldAll", "Fold All", "Ctrl+K Ctrl+0", c_fold_all },
-    { "editor.unfoldAll", "Unfold All", "Ctrl+K Ctrl+J", c_unfold_all },
-    { "editor.bracket", "Go to Bracket", "Ctrl+Shift+\\", c_bracket },
-    { "editor.expandLine", "Expand Line Selection", "", c_expand_line },
-    { "editor.trim", "Trim Trailing Whitespace", "Ctrl+K Ctrl+X", c_trim },
-    { "editor.upper", "Transform to Uppercase", "", c_upper },
-    { "editor.lower", "Transform to Lowercase", "", c_lower },
-    { "editor.sort", "Sort Lines Ascending", "", c_sort },
-    { "editor.join", "Join Lines", "", c_join },
-    { "run.file", "Run: Run File", "F5", c_run },
+    { "file.revert", "File: Back to the Saved Text", "", c_revert },
+    { "file.close", "File: Close", "Ctrl+W", c_close },
+    { "file.closeAll", "File: Close All", "Ctrl+K Ctrl+W", c_close_all },
+    { "file.reopen", "File: Reopen the Last Closed", "Ctrl+Shift+T", c_reopen },
+    { "workbench.split", "View: Split the Editors", "Ctrl+\\", c_split },
+    { "workbench.toggleSidebar", "View: Show or Hide the Drawer", "Ctrl+B", c_toggle_side },
+    { "workbench.togglePanel", "Console: Show or Hide", "Ctrl+J", c_toggle_panel },
+    { "workbench.maximizePanel", "Console: Full Height or Back", "", c_max_panel },
+    { "workbench.explorer", "View: Files", "Ctrl+Shift+E", c_explorer },
+    { "workbench.search", "View: Find in the Folder", "Ctrl+Shift+F", c_search },
+    { "workbench.runView", "View: Run and Build", "", c_run_view },
+    { "workbench.problems", "Console: Problems", "Ctrl+Shift+M", c_problems },
+    { "workbench.output", "Console: Output", "Ctrl+Shift+U", c_output },
+    { "workbench.terminal", "Console: Terminal", "Ctrl+`", c_terminal },
+    { "terminal.new", "Console: New Terminal", "Ctrl+Shift+`", c_new_terminal },
+    { "workbench.zoomIn", "View: Larger Text", "Ctrl+=", c_zoom_in },
+    { "workbench.zoomOut", "View: Smaller Text", "Ctrl+-", c_zoom_out },
+    { "workbench.zoomReset", "View: Text at Its Own Size", "Ctrl+0", c_zoom_reset },
+    { "editor.toggleWrap", "View: Wrap Long Lines", "Alt+Z", c_toggle_wrap },
+    { "editor.toggleMinimap", "View: Overview Strip", "", c_toggle_minimap },
+    { "editor.toggleWhitespace", "View: Show Spaces and Tabs", "", c_toggle_whitespace },
+    { "workbench.theme", "Settings: Dark or Light", "Ctrl+K Ctrl+T", c_theme },
+    { "code.settings", "Settings: Open Settings", "Ctrl+,", c_settings },
+    { "code.openSettingsFile", "Settings: Open the Settings File", "", c_settings_file },
+    { "code.keyboard", "Settings: Keyboard Shortcuts", "Ctrl+K Ctrl+S", c_keyboard },
+    { "editor.language", "Edit: Language of the File", "Ctrl+K M", c_language },
+    { "editor.indentation", "Edit: Indentation", "", c_indentation },
+    { "editor.find", "Edit: Find", "Ctrl+F", c_find },
+    { "editor.replace", "Edit: Replace", "Ctrl+H", c_replace },
+    { "editor.gotoLine", "Go: Line and Column...", "Ctrl+G", c_goto_line },
+    { "editor.gotoSymbol", "Go: Symbol in the File...", "Ctrl+Shift+O", c_goto_symbol },
+    { "workbench.symbols", "Go: Symbol in the Folder...", "Ctrl+T", c_wsymbols },
+    { "editor.definition", "Go: Definition", "F12", c_definition },
+    { "editor.peek", "Go: Peek at the Definition", "Alt+F12", c_peek },
+    { "editor.references", "Go: References", "Shift+F12", c_references },
+    { "editor.rename", "Edit: Rename Symbol", "F2", c_rename },
+    { "editor.suggest", "Edit: Suggest", "Ctrl+Space", c_suggest },
+    { "editor.signature", "Edit: Parameter Hints", "Ctrl+Shift+Space", c_signature },
+    { "editor.nextProblem", "Go: Next Problem", "F8", c_next_problem },
+    { "editor.prevProblem", "Go: Previous Problem", "Shift+F8", c_prev_problem },
+    { "editor.undo", "Edit: Undo", "Ctrl+Z", c_undo },
+    { "editor.redo", "Edit: Redo", "Ctrl+Y", c_redo },
+    { "editor.selectAll", "Edit: Select All", "Ctrl+A", c_select_all },
+    { "editor.copy", "Edit: Copy", "Ctrl+C", c_copy },
+    { "editor.cut", "Edit: Cut", "Ctrl+X", c_cut },
+    { "editor.paste", "Edit: Paste", "Ctrl+V", c_paste },
+    { "editor.deleteLine", "Edit: Delete Line", "Ctrl+Shift+K", c_delete_line },
+    { "editor.moveUp", "Edit: Move Line Up", "Alt+Up", c_move_up },
+    { "editor.moveDown", "Edit: Move Line Down", "Alt+Down", c_move_down },
+    { "editor.copyUp", "Edit: Copy Line Up", "Shift+Alt+Up", c_copy_up },
+    { "editor.copyDown", "Edit: Copy Line Down", "Shift+Alt+Down", c_copy_down },
+    { "editor.insertBelow", "Edit: Insert Line Below", "Ctrl+Enter", c_insert_below },
+    { "editor.insertAbove", "Edit: Insert Line Above", "Ctrl+Shift+Enter", c_insert_above },
+    { "editor.comment", "Edit: Comment Lines", "Ctrl+/", c_comment },
+    { "editor.blockComment", "Edit: Comment as a Block", "Shift+Alt+A", c_block_comment },
+    { "editor.indent", "Edit: Indent", "Ctrl+]", c_indent },
+    { "editor.outdent", "Edit: Outdent", "Ctrl+[", c_outdent },
+    { "editor.addNext", "Edit: Add the Next Match", "Ctrl+D", c_add_next },
+    { "editor.addAll", "Edit: Select Every Match", "Ctrl+Shift+L", c_add_all },
+    { "editor.cursorUp", "Edit: Add a Cursor Above", "Ctrl+Alt+Up", c_cursor_up },
+    { "editor.cursorDown", "Edit: Add a Cursor Below", "Ctrl+Alt+Down", c_cursor_down },
+    { "editor.cursorsEnds", "Edit: Cursors at Line Ends", "Shift+Alt+I", c_cursors_ends },
+    { "editor.fold", "Edit: Fold", "Ctrl+Shift+[", c_fold },
+    { "editor.unfold", "Edit: Unfold", "Ctrl+Shift+]", c_unfold },
+    { "editor.foldAll", "Edit: Fold All", "Ctrl+K Ctrl+0", c_fold_all },
+    { "editor.unfoldAll", "Edit: Unfold All", "Ctrl+K Ctrl+J", c_unfold_all },
+    { "editor.bracket", "Go: Matching Bracket", "Ctrl+Shift+\\", c_bracket },
+    { "editor.expandLine", "Edit: Select the Line", "", c_expand_line },
+    { "editor.trim", "Edit: Trim Trailing Spaces", "Ctrl+K Ctrl+X", c_trim },
+    { "editor.upper", "Edit: Uppercase", "", c_upper },
+    { "editor.lower", "Edit: Lowercase", "", c_lower },
+    { "editor.sort", "Edit: Sort Lines", "", c_sort },
+    { "editor.join", "Edit: Join Lines", "", c_join },
+    { "run.file", "Run: The File", "F5", c_run },
     { "run.build", "Run: Build with make", "Ctrl+Shift+B", c_build },
     { "claude.chat", "Claude: Open Chat", "Ctrl+L", c_chat },
     { "claude.newChat", "Claude: New Chat", "", c_new_chat },
@@ -1254,51 +1261,14 @@ int quick_key(const gui_event_t *e)
 
 static int box_x, box_y, box_w;
 
-/* Keys as keycaps: "Ctrl+Shift+P" as three, "Ctrl+K Ctrl+O" as two pairs. */
-static int keycaps(canvas_t *c, int right, int y, const char *keys, uint32_t fg)
-{
-    char parts[8][16];
-    int  seps[8];
-    int  n = 0;
-    for (const char *k = keys; *k != '\0' && n < 8;) {
-        int m = 0;
-        while (k[m] != '\0' && k[m] != '+' && k[m] != ' ' && m < 15) {
-            m++;
-        }
-        if (m == 0 && *k == '+') {
-            m = 1; /* the key itself is + */
-        }
-        ksnprintf(parts[n], sizeof(parts[n]), "%.*s", m, k);
-        k += m;
-        seps[n] = *k == ' ' ? 2 : 1;
-        n++;
-        if (*k == '+' || *k == ' ') {
-            k++;
-        }
-    }
-    int w = 0;
-    for (int i = 0; i < n; i++) {
-        w += text_width(face_regular, 11, parts[i]) + 10 + (i + 1 < n ? (seps[i] == 2 ? 8 : 3) : 0);
-    }
-    int x = right - w;
-    for (int i = 0; i < n; i++) {
-        const int kw = text_width(face_regular, 11, parts[i]) + 10;
-        gfx_rrect(c, x, y + 2, kw, 17, 3, gfx_rgba(T->fg, 26));
-        gfx_fill(c, x + 2, y + 18, kw - 4, 1, gfx_rgba(0x000000, T->dark ? 120 : 40));
-        text_draw(c, face_regular, 11, x + 5, y + 14, GFX_RGB(fg), parts[i]);
-        x += kw + (i + 1 < n ? (seps[i] == 2 ? 8 : 3) : 0);
-    }
-    return w;
-}
-
 /* A label with its matched letters bold and in the highlight colour. */
-static void label_hl(canvas_t *c, int x, int y, const qitem_t *it, uint32_t fg, int max_w)
+static void label_hl(canvas_t *c, int x, int y, const qitem_t *it, uint32_t fg, int max_w, int from)
 {
-    const uint32_t hl = T->dark ? 0x2aaaff : 0x0066bf;
+    const uint32_t hl = T->accent;
     const char    *s  = it->label;
     const int      n  = (int)strlen(s);
     int            px = x;
-    for (int i = 0; i < n;) {
+    for (int i = from; i < n;) {
         int on = 0;
         for (int k = 0; k < it->nhl; k++) {
             on |= it->hl[k] == i;
@@ -1328,94 +1298,141 @@ static void label_hl(canvas_t *c, int x, int y, const qitem_t *it, uint32_t fg, 
     }
 }
 
+/* A command's category: what is before ": " in its title, and where the
+ * rest starts. */
+static int category(const char *label, char *out, size_t cap)
+{
+    const char *colon = strstr(label, ": ");
+    if (colon == NULL || colon - label > 12) {
+        out[0] = '\0';
+        return 0;
+    }
+    ksnprintf(out, cap, "%.*s", (int)(colon - label), label);
+    return (int)(colon - label) + 2;
+}
+
+static int field_y(void)
+{
+    return box_y + 10 + (Q()->title[0] != '\0' ? 28 : 0);
+}
+
 void quick_draw(canvas_t *c)
 {
     quick_t *q = Q();
     if (!q->open) {
         return;
     }
-    box_w = C->cw - 40 < QW_MAX ? C->cw - 40 : QW_MAX;
-    box_x = (C->cw - box_w) / 2;
-    box_y = 6;
-    const int title_h = q->title[0] != '\0' ? 26 : 0;
-    const int rows    = q->n < ROWS_MAX ? q->n : ROWS_MAX;
-    const int prompt_h = q->n == 0 && q->prompt[0] != '\0' ? 30 : 0;
-    const int h       = 8 + title_h + 26 + 6 + rows * ROW_H + prompt_h + (rows > 0 ? 6 : 2);
-    const rect_t r    = rect_make(box_x, box_y, box_w, h);
+    /* Under the chips of the editors in front, at their left. */
+    const rect_t g = C->ngroups > 0 ? C->groups[C->active].r : rect_make(0, 0, C->cw, C->ch);
+    box_w = g.w - 24 < QW_MAX ? g.w - 24 : QW_MAX;
+    box_w = box_w < 360 ? (C->cw - 24 < 360 ? C->cw - 24 : 360) : box_w;
+    box_x = g.x + 12;
+    box_y = g.y + 36 + 4;
+    const int title_h  = q->title[0] != '\0' ? 28 : 0;
+    const int rows     = q->n < ROWS_MAX ? q->n : ROWS_MAX;
+    const int prompt_h = q->n == 0 && q->prompt[0] != '\0' ? 34 : 0;
+    const int h        = 10 + title_h + 30 + 8 + rows * ROW_H + prompt_h + (rows > 0 ? 8 : 2);
+    const rect_t r     = rect_make(box_x, box_y, box_w, h);
     code_widget_box(c, r);
+    gfx_fill(c, r.x + FACET_BUTTON, r.y, r.w - 2 * FACET_BUTTON, 2, GFX_RGB(T->accent));
     hit_add(r, H_QUICK_FIELD, -1, 0, CURSOR_ARROW);
-    int y = r.y + 8;
+    int y = r.y + 10;
     if (title_h) {
-        text_draw_centered(c, face_regular, 12, r.x + r.w / 2, y + 13, GFX_RGB(T->fg2), q->title);
+        text_draw(c, face_bold, UI_SIZE, r.x + 14, y + 18, GFX_RGB(T->fg), q->title);
         y += title_h;
     }
-    const rect_t fr = rect_make(r.x + 8, y, r.w - 16, 26);
-    q->f.placeholder = q->mode == QUICK_FILES ? "Search files by name (append : to go to a line or @ to go to a symbol)"
+    const rect_t fr = rect_make(r.x + 10, y, r.w - 20, 30);
+    q->f.placeholder = q->mode == QUICK_FILES ? "A file by name;  > commands,  : a line,  @ a symbol"
+                       : q->mode == QUICK_CMDS ? "A command"
                        : q->prompt[0] != '\0' && q->mode == QUICK_INPUT ? q->prompt
                                                                          : NULL;
     field_draw(&q->f, c, fr, 1);
     hit_add(fr, H_QUICK_FIELD, 0, 0, CURSOR_TEXT);
-    y += 32;
+    y += 38;
     if (prompt_h) {
-        ui_text(c, r.x + 14, y + 16, GFX_RGB(T->fg2), q->prompt, r.w - 28);
+        ui_text(c, r.x + 16, y + 18, GFX_RGB(T->fg2), q->prompt, r.w - 32);
     }
     if (q->top > q->n - rows) {
         q->top = q->n - rows > 0 ? q->n - rows : 0;
     }
+    /* Commands have their category in a column; the others their glyph. */
+    const int cats = q->mode == QUICK_CMDS;
+    char      prev_cat[24] = "";
+    int       recent = 0; /* in the run of the recently used, which comes first */
+    for (int j = 0; j < q->top && cats; j++) {
+        if (q->items[j].separator) {
+            recent = strcmp(q->items[j].detail, "recently used") == 0;
+        }
+        char cat[24];
+        category(q->items[j].label, cat, sizeof(cat));
+        ksnprintf(prev_cat, sizeof(prev_cat), "%s", recent ? "Recent" : cat);
+    }
     for (int k = 0; k < rows; k++) {
         const int      i  = q->top + k;
         const qitem_t *it = &q->items[i];
-        const rect_t   rr = rect_make(r.x + 4, y + k * ROW_H, r.w - 8, ROW_H);
+        const rect_t   rr = rect_make(r.x + 1, y + k * ROW_H, r.w - 2, ROW_H);
         const int      on = i == q->sel;
         if (on) {
-            gfx_rrect(c, rr.x, rr.y, rr.w, rr.h, 3, GFX_RGB(T->select));
+            gfx_fill(c, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->select));
+            gfx_fill(c, rr.x, rr.y, 3, rr.h, GFX_RGB(T->accent));
         } else if (hit_hover(H_QUICK_ITEM, i, 0)) {
-            gfx_rrect(c, rr.x, rr.y, rr.w, rr.h, 3, GFX_RGB(T->hover));
+            gfx_fill(c, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->hover));
         }
-        if (it->separator && k > 0) {
-            gfx_fill(c, rr.x + 4, rr.y, rr.w - 8, 1, GFX_RGB(T->widget_border));
-        }
-        int x = rr.x + 10;
-        if (it->icon != 0) {
-            uint32_t col = T->fg2;
+        int        x    = rr.x + 14;
+        const int  base = ui_baseline(rr.y, rr.h);
+        int        from = 0;
+        if (cats) {
+            char cat[24];
+            from = category(it->label, cat, sizeof(cat));
+            if (it->separator && it->detail[0] != '\0' && k > 0) {
+                gfx_fill(c, rr.x + 12, rr.y, rr.w - 24, 1, GFX_RGB(T->border));
+            }
+            /* the recently used are one run; after them, each category is
+             * named where its run starts */
+            if (it->separator) {
+                recent = strcmp(it->detail, "recently used") == 0;
+            }
+            const char *shown = recent ? "Recent" : cat;
+            if (recent && cat[0] != '\0') {
+                text_draw_right(c, face_regular, 12, rr.x + rr.w - 14 - (it->keys[0] != '\0' ? text_width(face_regular, 12, it->keys) + 12 : 0),
+                                base, GFX_RGB(T->fg3), cat);
+            }
+            if (strcmp(shown, prev_cat) != 0 || k == 0) {
+                code_caps(c, x, base - 1, GFX_RGB(on ? T->fg2 : T->fg3), shown);
+            }
+            ksnprintf(prev_cat, sizeof(prev_cat), "%s", shown);
+            x += CAT_W;
+        } else if (it->icon != 0) {
+            uint32_t col = T->fg3;
             if (q->mode == QUICK_FILES || q->mode == QUICK_FOLDER || q->mode == QUICK_INPUT || mru_mode) {
                 code_file_icon(it->label, &col);
-                if (it->icon == IC_FOLDER) {
-                    col = T->dark ? 0xc09553 : 0xb08a3e;
-                }
             } else if (q->mode == QUICK_SYMBOL || q->mode == QUICK_WSYMBOL) {
                 col = kind_color(it->b < 0 ? 0 : (q->mode == QUICK_WSYMBOL ? it->score : it->b));
-                if (q->mode == QUICK_WSYMBOL) {
-                    col = 0xb180d7;
-                }
             }
-            icon(c, it->icon, x + 8, rr.y + 11, 16, GFX_RGB(col));
-            x += 22;
+            if (it->icon == IC_FOLDER) {
+                gfx_diamond_stroke(c, x + 8, rr.y + rr.h / 2, 4, GFX_RGB(T->fg2));
+            } else {
+                icon(c, it->icon, x + 8, rr.y + rr.h / 2, 16, GFX_RGB(col));
+            }
+            x += 24;
         }
         const uint32_t fg = on ? T->select_fg : T->fg;
-        label_hl(c, x, ui_baseline(rr.y, rr.h), it, fg, rr.w - 120);
-        const int lw = text_width(face_regular, UI_SIZE, it->label);
-        int right = rr.x + rr.w - 8;
+        label_hl(c, x, base, it, fg, rr.w - (x - rr.x) - 130, from);
+        const int lw = text_width(face_regular, UI_SIZE, it->label + from);
+        int right = rr.x + rr.w - 14;
         if (it->keys[0] != '\0') {
-            if (q->mode == QUICK_CMDS || (q->mode == QUICK_PICK && !it->separator)) {
-                right -= keycaps(c, right, rr.y, it->keys, fg) + 10;
-            } else {
-                right -= text_draw_right(c, face_regular, 12, right, ui_baseline(rr.y, rr.h), GFX_RGB(T->fg2), it->keys) + 10;
-            }
+            right -= text_draw_right(c, face_regular, 12, right, base, GFX_RGB(on ? T->fg2 : T->fg3), it->keys) + 12;
         }
-        if (it->detail[0] != '\0') {
-            const int dx = x + lw + 8;
-            if (it->separator && q->mode == QUICK_CMDS) {
-                text_draw_right(c, face_regular, 12, right, ui_baseline(rr.y, rr.h), GFX_RGB(T->fg2), it->detail);
-            } else if (dx < right - 20) {
-                text_draw_ex(c, face_regular, 12, dx, ui_baseline(rr.y, rr.h), GFX_RGB(on ? T->select_fg : T->fg2),
-                             it->detail, 0, right - dx - 6);
+        if (it->detail[0] != '\0' && !(cats && it->separator)) {
+            const int dx = x + lw + 10;
+            if (dx < right - 20) {
+                text_draw_ex(c, face_regular, 12, dx, base, GFX_RGB(on ? T->fg2 : T->fg3), it->detail, 0, right - dx - 6);
             }
         }
         hit_add(rr, H_QUICK_ITEM, i, 0, CURSOR_ARROW);
     }
     if (q->n > ROWS_MAX) {
-        ui_scrollbar(c, rect_make(r.x + r.w - 8, y, 5, rows * ROW_H), q->n, ROWS_MAX, q->top);
+        ui_scrollbar(c, rect_make(r.x + r.w - 8, y, 6, rows * ROW_H), q->n, ROWS_MAX, q->top);
     }
 }
 
@@ -1426,8 +1443,7 @@ void quick_mouse(const gui_event_t *e, int id, int a)
         q->sel = a;
         accept(a);
     } else if (id == H_QUICK_FIELD && a == 0) {
-        field_click(&q->f, rect_make(box_x + 8, box_y + 8 + (q->title[0] != '\0' ? 26 : 0), box_w - 16, 26), e->x, e->y,
-                    (input_modifiers() & MOD_SHIFT) != 0);
+        field_click(&q->f, rect_make(box_x + 10, field_y(), box_w - 20, 30), e->x, e->y, (input_modifiers() & MOD_SHIFT) != 0);
     }
 }
 
@@ -1454,12 +1470,12 @@ void editor_context_menu(int sx, int sy)
         fix = diag_at(v->doc, v->sel[v->primary].h) != NULL;
     }
     const menu_item_t items[] = {
-        { "Go to Definition", 1, 0 },           { "Peek Definition", 2, 0 },         { "Find All References", 3, 0 },
-        { "Rename Symbol", 4, 0 },              { "", 0, MENU_SEPARATOR },           { "Edit with Claude...", 5, 0 },
+        { "Go: Definition", 1, 0 },           { "Go: Peek at the Definition", 2, 0 },         { "Go: References", 3, 0 },
+        { "Edit: Rename Symbol", 4, 0 },              { "", 0, MENU_SEPARATOR },           { "Edit with Claude...", 5, 0 },
         { "Explain with Claude", 6, 0 },        { "Fix with Claude", 7, fix ? 0 : MENU_DISABLED },
         { "Add Comments with Claude", 8, 0 },   { "", 0, MENU_SEPARATOR },           { "Cut", 10, 0 },
         { "Copy", 11, 0 },                      { "Paste", 12, 0 },                  { "", 0, MENU_SEPARATOR },
-        { "Toggle Line Comment", 14, 0 },       { "Command Palette...", 13, 0 },
+        { "Edit: Comment Lines", 14, 0 },       { "Command Palette...", 13, 0 },
     };
     menu_open(sx, sy, items, (int)(sizeof(items) / sizeof(items[0])), context_picked, NULL);
 }

@@ -544,6 +544,8 @@ void ai_ghost_draw_zone(view_t *v, canvas_t *c, zone_t *z, rect_t r)
                             r.y + row * M.line_h + M.ascent, GFX_RGB(T->ghost), p + i, k, M.cell26);
             cc++;
         }
+        /* the further lines are marked at the gutter's edge, as Claude's */
+        gfx_fill(c, v->r.x - 6, r.y + row * M.line_h + 2, 2, M.line_h - 4, GFX_RGB(T->ghost));
         row++;
         p = q != NULL ? q + 1 : gh.text + gh.n;
     }
@@ -573,6 +575,10 @@ int ai_ghost_draw(view_t *v, canvas_t *c, int line, int x, int y)
         col++;
     }
     ai_ghost_width = (int)(((int64_t)col * M.cell26) >> 6);
+    /* Claude's text, not yet the file's: a dotted line of facet-2 under it */
+    for (int dx = 0; dx < ai_ghost_width; dx += 3) {
+        gfx_fill(c, x + dx, y + M.line_h - 2, 1, 1, GFX_RGB(T->ghost));
+    }
     return ai_ghost_width;
 }
 
@@ -1093,9 +1099,11 @@ void ai_inline_draw_zone(view_t *v, canvas_t *c, zone_t *z, rect_t r)
     (void)z;
     const int x = v->r.x - 6, w = v->r.w > 620 ? 620 : v->r.w - 20;
     const rect_t box = rect_make(x, r.y + 3, w, r.h - 6);
-    gfx_rrect(c, box.x, box.y, box.w, box.h, 6, GFX_RGB(T->widget));
-    gfx_rrect_stroke(c, box.x, box.y, box.w, box.h, 6, GFX_RGB(C->focus == F_INLINE ? T->accent : T->widget_border));
-    icon(c, IC_SPARKLE, box.x + 16, box.y + 16, 16, GFX_RGB(T->accent));
+    gfx_chamfer(c, box.x, box.y, box.w, box.h, FACET_CARD, CORNER_TL | CORNER_BR, GFX_RGB(T->widget));
+    gfx_chamfer_stroke(c, box.x, box.y, box.w, box.h, FACET_CARD, CORNER_TL | CORNER_BR,
+                       GFX_RGB(C->focus == F_INLINE ? UI_FACET2 : T->widget_border));
+    gfx_fill(c, box.x, box.y + FACET_CARD, 2, box.h - 2 * FACET_CARD, GFX_RGB(UI_FACET2));
+    icon(c, IC_SPARKLE, box.x + 16, box.y + 19, 16, GFX_RGB(UI_FACET2));
     if (df.active && !ie.job) {
         /* the answer is in: Accept, Reject */
         text_draw(c, face_regular, UI_SIZE, box.x + 32, box.y + 21, GFX_RGB(T->fg), ie.instruction);
@@ -1104,12 +1112,7 @@ void ai_inline_draw_zone(view_t *v, canvas_t *c, zone_t *z, rect_t r)
         for (int k = 1; k >= 0; k--) {
             const int    bw = code_text_w(labels[k]) + 24;
             const rect_t b  = rect_make(bx - bw, box.y + 6, bw, 24);
-            const int    hv = hit_hover(H_DIFF_BUTTON, k, 0);
-            gfx_rrect(c, b.x, b.y, b.w, b.h, 3, GFX_RGB(k == 0 ? (hv ? T->button2 : T->button) : (hv ? T->hover : T->input_bg)));
-            if (k == 1) {
-                gfx_rrect_stroke(c, b.x, b.y, b.w, b.h, 3, GFX_RGB(T->input_border));
-            }
-            text_draw_centered(c, face_regular, 12, b.x + bw / 2, b.y + 16, GFX_RGB(k == 0 ? T->button_fg : T->fg), labels[k]);
+            code_button(c, b, labels[k], k == 0, hit_hover(H_DIFF_BUTTON, k, 0));
             hit_add(b, H_DIFF_BUTTON, k, 0, CURSOR_ARROW);
             bx = b.x - 8;
         }
@@ -1124,15 +1127,12 @@ void ai_inline_draw_zone(view_t *v, canvas_t *c, zone_t *z, rect_t r)
     } else {
         ksnprintf(hint, sizeof(hint), "Enter to ask %s  \xC2\xB7  Esc to close", cfg.model);
     }
-    text_draw_ex(c, face_regular, 12, box.x + 32, box.y + 50, GFX_RGB(ie.job != NULL ? T->accent : T->fg2), hint, 0, box.w - 50);
+    text_draw_ex(c, face_regular, 12, box.x + 32, box.y + 50, GFX_RGB(ie.job != NULL ? UI_FACET2 : T->fg3), hint, 0, box.w - 80);
     if (ie.job != NULL) {
-        /* a small spinner, by time */
-        const int k = (int)((code_now() / 120) % 8);
-        for (int i = 0; i < 8; i++) {
-            const int32_t a  = i * 128;
-            const int32_t cx = FX(box.x + box.w - 24) + (int32_t)((int64_t)FX(6) * gfx_cos(a) / 16384);
-            const int32_t cy = FX(box.y + 46) + (int32_t)((int64_t)FX(6) * gfx_sin(a) / 16384);
-            gfx_circle(c, cx, cy, FX(1) + 96, gfx_rgba(T->accent, (uint32_t)(40 + ((i - k + 8) % 8) * 26)));
+        /* working: three diamonds, lit in turn */
+        const int k = (int)((code_now() / 200) % 3);
+        for (int i = 0; i < 3; i++) {
+            gfx_diamond(c, box.x + box.w - 44 + i * 12, box.y + 46, 4, gfx_rgba(UI_FACET2, i == k ? 255 : 70));
         }
         code_redraw();
     }

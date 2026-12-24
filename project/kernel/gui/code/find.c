@@ -1,5 +1,8 @@
-/* Find and replace in the editor: VS Code's find widget, at the top right
- * of the editor in front.
+/* Find and replace in the editor: a shelf along the bottom of the editor
+ * in front, the width of it, its fields at the left where the text starts -
+ * not a box floating over the top right of the code, which is where the
+ * text is read. The shelf is ink-2 with the edge above it; the toggles
+ * for case, whole words and expressions sit at the right end of the query.
  *
  * Every match in the document is found again whenever the text or the
  * query changes (the text's version says which), line by line through
@@ -15,7 +18,7 @@
 #include "code.h"
 
 #define MATCH_MAX 20000
-#define FIND_W    430
+#define FIND_W    360 /* the fields, at most */
 
 static uint32_t searched_from; /* where the selection was when the query started */
 
@@ -380,31 +383,48 @@ int find_key(const gui_event_t *e)
 
 static rect_t widget_rect(view_t *v)
 {
-    const int h = F()->replace ? 66 : 36;
-    const int w = FIND_W < v->area.w - 40 ? FIND_W : v->area.w - 40;
-    return rect_make(v->area.x + v->area.w - w - 28, v->area.y, w, h);
+    const int h = F()->replace ? 76 : 42;
+    return rect_make(v->area.x, v->area.y + v->area.h - h, v->area.w, h);
+}
+
+/* Where the fields are: x and width, and each one's top. */
+static int field_x(const rect_t r)
+{
+    return r.x + 34;
+}
+
+static int field_w(const rect_t r)
+{
+    const int w = r.w - 34 - 300;
+    return w > FIND_W ? FIND_W : w < 160 ? 160 : w;
+}
+
+static int field_top(const rect_t r, int which)
+{
+    return r.y + 7 + which * 34;
 }
 
 static void toggle(canvas_t *c, int x, int y, uint32_t ic, int on, int id)
 {
     const rect_t r = rect_make(x, y, 22, 20);
     if (on) {
-        gfx_rrect(c, r.x, r.y, r.w, r.h, 3, gfx_rgba(T->accent, 90));
-        gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 3, GFX_RGB(T->accent));
+        gfx_chamfer(c, r.x, r.y, r.w, r.h, 3, CORNERS_ALL, gfx_rgba(T->accent, 60));
+        gfx_chamfer_stroke(c, r.x, r.y, r.w, r.h, 3, CORNERS_ALL, GFX_RGB(T->accent));
     } else if (hit_hover(H_FIND_TOGGLE, id, 0)) {
-        gfx_rrect(c, r.x, r.y, r.w, r.h, 3, gfx_rgba(T->fg, 30));
+        gfx_chamfer(c, r.x, r.y, r.w, r.h, 3, CORNERS_ALL, GFX_RGB(T->hover));
     }
-    icon(c, ic, r.x + 11, r.y + 10, 16, GFX_RGB(T->fg));
+    icon(c, ic, r.x + 11, r.y + 10, 16, GFX_RGB(on ? T->fg : T->fg2));
     hit_add(r, H_FIND_TOGGLE, id, 0, CURSOR_ARROW);
 }
 
 static void button(canvas_t *c, int x, int y, uint32_t ic, int id, int enabled)
 {
-    const rect_t r = rect_make(x, y, 22, 22);
-    if (enabled && hit_hover(H_FIND_BUTTON, id, 0)) {
-        gfx_rrect(c, r.x, r.y, r.w, r.h, 4, gfx_rgba(T->fg, 30));
+    const rect_t r = rect_make(x, y, 24, 24);
+    const int    hv = enabled && hit_hover(H_FIND_BUTTON, id, 0);
+    if (hv) {
+        gfx_chamfer(c, r.x, r.y, r.w, r.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(T->hover));
     }
-    icon(c, ic, r.x + 11, r.y + 11, 16, enabled ? GFX_RGB(T->fg) : gfx_rgba(T->fg, 90));
+    icon(c, ic, r.x + 12, r.y + 12, 16, enabled ? GFX_RGB(hv ? T->fg : T->fg2) : GFX_RGB(T->fg3));
     hit_add(r, H_FIND_BUTTON, id, 0, CURSOR_ARROW);
 }
 
@@ -421,50 +441,53 @@ void find_draw(canvas_t *c, view_t *v)
     update();
     locate();
     const rect_t r = widget_rect(v);
-    code_widget_box(c, r);
+    gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(T->bar));
+    gfx_fill(c, r.x, r.y, r.w, 1, GFX_RGB(T->border));
     hit_add(r, H_FIND_BUTTON, -1, 0, CURSOR_ARROW);
-    /* The chevron that opens the replace row. */
-    const rect_t ch = rect_make(r.x + 3, r.y + 4, 16, r.h - 8);
-    if (hit_hover(H_FIND_BUTTON, 9, 0)) {
-        gfx_rrect(c, ch.x, ch.y, ch.w, ch.h, 3, gfx_rgba(T->fg, 30));
+    /* The diamond that opens the replace row. */
+    const rect_t ch = rect_make(r.x + 8, r.y + 7, 20, 28);
+    const int    chv = hit_hover(H_FIND_BUTTON, 9, 0);
+    if (f->replace) {
+        gfx_diamond(c, ch.x + 10, ch.y + 14, 4, GFX_RGB(chv ? T->fg : T->fg3));
+    } else {
+        gfx_diamond_stroke(c, ch.x + 10, ch.y + 14, 4, GFX_RGB(chv ? T->fg : T->fg3));
     }
-    icon(c, f->replace ? IC_CHEVRON_D : IC_CHEVRON_R, ch.x + 8, ch.y + ch.h / 2, 16, GFX_RGB(T->fg));
     hit_add(ch, H_FIND_BUTTON, 9, 0, CURSOR_ARROW);
-    const int fx = r.x + 22, fw = r.w - 22 - 136;
-    const rect_t qr = rect_make(fx, r.y + 5, fw, 26);
+    const int fx = field_x(r), fw = field_w(r);
+    const rect_t qr = rect_make(fx, field_top(r, 0), fw, 28);
     field_draw(&f->q, c, qr, C->focus == F_FIND && !f->focus_r);
     hit_add(qr, H_FIND_FIELD, 0, 0, CURSOR_TEXT);
-    toggle(c, qr.x + qr.w - 72, qr.y + 3, IC_CASE, !f->icase, 0);
-    toggle(c, qr.x + qr.w - 48, qr.y + 3, IC_WORD, f->word, 1);
-    toggle(c, qr.x + qr.w - 24, qr.y + 3, IC_REGEX, f->regex, 2);
+    toggle(c, qr.x + qr.w - 74, qr.y + 4, IC_CASE, !f->icase, 0);
+    toggle(c, qr.x + qr.w - 50, qr.y + 4, IC_WORD, f->word, 1);
+    toggle(c, qr.x + qr.w - 26, qr.y + 4, IC_REGEX, f->regex, 2);
     char count[48];
-    uint32_t color = T->fg;
+    uint32_t color = T->fg2;
     if (f->error[0] != '\0') {
-        ksnprintf(count, sizeof(count), "Invalid");
+        ksnprintf(count, sizeof(count), "Not an expression");
         color = T->error;
     } else if (f->q.n > 0 && f->nmatch == 0) {
-        ksnprintf(count, sizeof(count), "No results");
+        ksnprintf(count, sizeof(count), "No match");
         color = T->error;
     } else if (f->nmatch > 0 && f->current > 0) {
         ksnprintf(count, sizeof(count), "%d of %d%s", f->current, f->nmatch, f->nmatch >= MATCH_MAX ? "+" : "");
     } else if (f->nmatch > 0) {
-        ksnprintf(count, sizeof(count), "? of %d", f->nmatch);
+        ksnprintf(count, sizeof(count), "%d found", f->nmatch);
     } else {
-        ksnprintf(count, sizeof(count), "No results");
-        color = T->fg2;
+        ksnprintf(count, sizeof(count), "Type to find");
+        color = T->fg3;
     }
-    text_draw_ex(c, face_regular, 12, qr.x + qr.w + 6, ui_baseline(qr.y, qr.h), GFX_RGB(color), count, 0, 66);
-    const int bx = r.x + r.w - 66;
-    button(c, bx - 4, qr.y + 2, IC_ARROW_UP, 0, f->nmatch > 0);
-    button(c, bx + 18, qr.y + 2, IC_ARROW_DOWN, 1, f->nmatch > 0);
-    button(c, bx + 40, qr.y + 2, IC_CLOSE, 2, 1);
+    const int bx = qr.x + qr.w + 8;
+    button(c, bx, qr.y + 2, IC_ARROW_UP, 0, f->nmatch > 0);
+    button(c, bx + 26, qr.y + 2, IC_ARROW_DOWN, 1, f->nmatch > 0);
+    text_draw_ex(c, face_regular, 12, bx + 60, ui_baseline(qr.y, qr.h), GFX_RGB(color), count, 0, 130);
+    button(c, r.x + r.w - 36, qr.y + 2, IC_CLOSE, 2, 1);
     if (f->replace) {
-        const rect_t rr = rect_make(fx, r.y + 35, fw, 26);
+        const rect_t rr = rect_make(fx, field_top(r, 1), fw, 28);
         field_draw(&f->r, c, rr, C->focus == F_FIND && f->focus_r);
         hit_add(rr, H_FIND_FIELD, 1, 0, CURSOR_TEXT);
-        toggle(c, rr.x + rr.w - 24, rr.y + 3, IC_PRESERVE, f->preserve, 3);
-        button(c, rr.x + rr.w + 6, rr.y + 2, IC_REPLACE, 3, f->nmatch > 0);
-        button(c, rr.x + rr.w + 30, rr.y + 2, IC_REPLACE_ALL, 4, f->nmatch > 0);
+        toggle(c, rr.x + rr.w - 26, rr.y + 4, IC_PRESERVE, f->preserve, 3);
+        button(c, rr.x + rr.w + 8, rr.y + 2, IC_REPLACE, 3, f->nmatch > 0);
+        button(c, rr.x + rr.w + 34, rr.y + 2, IC_REPLACE_ALL, 4, f->nmatch > 0);
     }
     if (f->q.placeholder == NULL) {
         f->q.placeholder = "Find";
@@ -480,10 +503,10 @@ void find_mouse(const gui_event_t *e, int id, int a)
         return;
     }
     const rect_t r  = widget_rect(v);
-    const int    fx = r.x + 22, fw = r.w - 22 - 136;
+    const int    fx = field_x(r), fw = field_w(r);
     if (id == H_FIND_FIELD) {
         f->focus_r = a == 1;
-        field_click(a == 1 ? &f->r : &f->q, rect_make(fx, r.y + (a == 1 ? 35 : 5), fw, 26), e->x, e->y,
+        field_click(a == 1 ? &f->r : &f->q, rect_make(fx, field_top(r, a == 1), fw, 28), e->x, e->y,
                     (input_modifiers() & MOD_SHIFT) != 0);
         code_focus(F_FIND);
         return;

@@ -1212,21 +1212,23 @@ uint32_t kind_icon(int kind)
     }
 }
 
+/* A kind's tag takes the colour its names have in the text. */
 uint32_t kind_color(int kind)
 {
     switch (kind) {
     case SK_FUNCTION:
-    case SK_PROTO: return 0xb180d7;
+    case SK_PROTO: return T->tok[TK_KEYWORD];
     case SK_STRUCT:
     case SK_UNION:
     case SK_TYPEDEF:
-    case SK_ENUM:
-    case SK_ENUMERATOR: return 0xee9d28;
+    case SK_ENUM: return T->tok[TK_TYPE];
+    case SK_ENUMERATOR:
+    case SK_MACRO: return T->tok[TK_CONSTANT];
     case SK_FIELD:
     case SK_GLOBAL:
     case SK_LOCAL:
-    case SK_PARAM: return 0x75beff;
-    case SK_MACRO: return 0x75beff;
+    case SK_PARAM: return T->tok[TK_STORAGE];
+    case SK_KEYWORD: return T->tok[TK_PREPROC];
     default: return T->fg2;
     }
 }
@@ -3149,16 +3151,17 @@ static void draw_popup(view_t *v, canvas_t *c)
     pop.r = rect_make(x, y, w, h);
     draw_box(c, pop.r);
     hit_add(pop.r, H_SUGGEST_ROW, -1, 0, CURSOR_ARROW);
-    const uint32_t hlc = T->dark ? 0x2aaaff : 0x0066bf;
+    const uint32_t hlc = T->accent;
     for (int k = 0; k < rows; k++) {
         const int     i  = pop.top + k;
         const cand_t *cd = &pop.c[i];
         const rect_t  rr = rect_make(x + 2, y + 2 + k * 22, w - 4, 22);
         const int     on = i == pop.sel;
         if (on) {
-            gfx_rrect(c, rr.x, rr.y, rr.w, rr.h, 3, GFX_RGB(T->select));
+            gfx_fill(c, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->select));
+            gfx_fill(c, rr.x, rr.y, 2, rr.h, GFX_RGB(T->accent));
         } else if (hit_hover(H_SUGGEST_ROW, i, 0)) {
-            gfx_rrect(c, rr.x, rr.y, rr.w, rr.h, 3, GFX_RGB(T->hover));
+            gfx_fill(c, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->hover));
         }
         icon(c, kind_icon(cd->kind), rr.x + 12, rr.y + 11, 16, GFX_RGB(kind_color(cd->kind)));
         /* the label, its matched letters bold */
@@ -3319,16 +3322,24 @@ static void draw_hover(view_t *v, canvas_t *c)
     int yy      = r.y + 6;
     if (diag_h > 0) {
         const uint32_t col = hov.diag_sev == SEV_ERROR ? T->error : hov.diag_sev == SEV_WARNING ? T->warning : T->info;
-        icon(&dc, hov.diag_sev == SEV_ERROR ? IC_ERROR : hov.diag_sev == SEV_WARNING ? IC_WARNING : IC_INFO, r.x + 18, yy + 10, 16, GFX_RGB(col));
+        if (hov.diag_sev == SEV_ERROR) {
+            gfx_diamond(&dc, r.x + 18, yy + 10, 5, GFX_RGB(col));
+        } else {
+            gfx_diamond_stroke(&dc, r.x + 18, yy + 10, 5, GFX_RGB(col));
+            gfx_diamond_stroke(&dc, r.x + 18, yy + 10, 4, GFX_RGB(col));
+        }
         const int dh = draw_wrapped(&dc, r.x + 32, yy, w - 50, hov.diag_msg, T->fg, 4, 0);
         text_draw(&dc, face_regular, 12, r.x + 32 + 0, yy + dh + 14, GFX_RGB(T->fg2), "cc");
         /* Fix with Claude */
         const char  *label = "Fix with Claude";
         const int    lw    = code_text_w(label) + 30;
         const rect_t b     = rect_make(r.x + w - lw - 10, yy + dh + 2, lw, 22);
-        gfx_rrect(&dc, b.x, b.y, b.w, b.h, 3, GFX_RGB(hit_hover(H_PEEK, -6, 0) ? T->button2 : T->button));
-        icon(&dc, IC_SPARKLE, b.x + 13, b.y + 11, 14, GFX_RGB(T->button_fg));
-        text_draw(&dc, face_regular, 12, b.x + 24, b.y + 15, GFX_RGB(T->button_fg), label);
+        /* Claude's: facet-2, outlined, its spark */
+        const int fhv = hit_hover(H_PEEK, -6, 0);
+        gfx_chamfer(&dc, b.x, b.y, b.w, b.h, FACET_CHIP, CORNERS_ALL, fhv ? gfx_rgba(UI_FACET2, 50) : GFX_RGB(T->widget));
+        gfx_chamfer_stroke(&dc, b.x, b.y, b.w, b.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(UI_FACET2));
+        icon(&dc, IC_SPARKLE, b.x + 13, b.y + 11, 14, GFX_RGB(UI_FACET2));
+        text_draw(&dc, face_regular, 12, b.x + 24, b.y + 15, GFX_RGB(T->fg), label);
         hit_add(b, H_PEEK, -6, 0, CURSOR_ARROW);
         yy += diag_h;
         if (code_h + doc_h > 0) {
@@ -3414,11 +3425,11 @@ void intel_peek_draw_zone(view_t *v, canvas_t *c, zone_t *z, rect_t r)
     if (!peek.open || peek.doc == NULL) {
         return;
     }
-    gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(T->dark ? 0x1b2a3a : 0xeaf3fd));
+    gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(T->input_bg));
     gfx_fill(c, r.x, r.y, r.w, 2, GFX_RGB(T->accent));
-    gfx_fill(c, r.x, r.y + r.h - 2, r.w, 2, GFX_RGB(T->accent));
+    gfx_fill(c, r.x, r.y + r.h - 1, r.w, 1, GFX_RGB(T->border));
     const int head = M.line_h + 4;
-    gfx_fill(c, r.x, r.y + 2, r.w, head, GFX_RGB(T->dark ? 0x253a50 : 0xd6e8fb));
+    gfx_fill(c, r.x, r.y + 2, r.w, head, GFX_RGB(T->bar));
     text_draw(c, face_bold, UI_SIZE, r.x + 14, r.y + 2 + ui_baseline(0, head), GFX_RGB(T->fg), peek.title);
     const rect_t open_b = rect_make(r.x + r.w - 140, r.y + 4, 100, head - 4);
     text_draw(c, face_regular, 12, open_b.x + 8, open_b.y + 14, GFX_RGB(hit_hover(H_PEEK, -8, 0) ? T->fg : T->accent), "Open the file");
