@@ -545,7 +545,8 @@ default `git describe`), and shown by `update status` and About.
 
 **Releases.** `make dist` leaves in `dist/` the kernel, the initrd, the
 loader, `manifest.txt` and `nyrf-usb.img`, a GPT disk laid out as an install
-is, to flash onto a USB stick. [`tools/nyrfimg.py`](tools/nyrfimg.py) builds
+is, to flash onto a USB stick - its home with the built-in packages
+installed (Packages, above). [`tools/nyrfimg.py`](tools/nyrfimg.py) builds
 it, and reads, writes and checksums such images, with nothing but Python: no
 parted, no mtools, no root, the same on Windows and on GitHub's runners. The
 volumes it makes are FAT32 as Windows makes them, and Linux's `fsck.fat`
@@ -739,6 +740,16 @@ from the initrd at every boot.
   `~/.config/pkg/sources`; with no such file, the one source is this
   project's latest release on GitHub,
   `https://github.com/netanelyan/nyrf-os/releases/latest/download/packages.txt`.
+- **Built in.** The packages the build makes also come with nyrf, in the
+  initrd at `/usr/share/packages` - `packages.txt` and its `.npk` files -
+  offered after every source's (a source's copy of the same version is
+  the one taken), with `file:` addresses read where they lie, so they
+  install with no network, checked by SHA-256 as any other. They are also
+  installed in the initrd's home, which is the home of a development
+  boot and what a new home disk is given, and `make dist` installs them
+  into the stick's nyrf-home (`nyrfimg.py usb --packages`), each with the
+  record `pkg` would write: Calc, Fortune, Guess, Mandelbrot and Snake are
+  apps from the first start, and can be removed and upgraded.
 - **Installing** downloads the `.npk` whole, checks its SHA-256 against the
   index before anything is unpacked, gunzips it, and walks the archive. A
   name that is absolute or climbs with `..` is refused, so a package can
@@ -1411,7 +1422,10 @@ what it read, and the log of every boot is kept on disk to bring back.
 **The boot log** ([`bootlog.c`](kernel/dev/bootlog.c)). Every byte the
 kernel sends to COM1 is also kept from its first line, with the
 terminal's colours and cursor movements taken out, so it reads as plain
-text. Once the home directory is mounted, a task writes it to
+text. A line drawn again after a carriage return - the C prompt redraws
+its line at every key - is kept as it was last drawn, and only finished
+lines go into the file, so `c> int x = 5;` reads as on the screen, not
+`c> c> ic> inc>...`. Once the home directory is mounted, a task writes it to
 `~/.log/boot-N.log`, one more than the last, keeping the five newest; it
 appends what is new every two seconds at first and every five after, and
 before a reboot. The shell's session is mirrored to COM1 too, so running
@@ -1822,17 +1836,38 @@ and Comet.
 
 **Claude** ([`app_claude.c`](kernel/gui/app_claude.c)) is a chat with
 Claude, on the client in [`kernel/net/claude.c`](kernel/net/claude.c). It
-signs in with an **API key from console.anthropic.com**: a claude.ai Pro or
-Max subscription cannot be used, because Anthropic lets only its own apps
-sign in with one, so a program of our own uses the API, which is billed by
-use. With no key the app opens on a page that says so, with a field to
-paste the key into (Ctrl+V, or the middle button), Test and save (it asks
-`GET /v1/models`, which costs nothing) and a button that opens
-console.anthropic.com in Web. `claude key sk-ant-...` in the shell does the
-same, and so does a line `key=sk-ant-...` in `.config/claude/config` on the
-home partition, written from Windows (it is FAT32) - easier than typing a
-key a hundred letters long. Settings has a Claude page: the key, Sign out,
-and the model and effort new chats start with.
+connects to the person's **Anthropic account with an API key**: signing in
+with a claude.ai account is not open to other programs - Anthropic's terms
+keep that sign-in, and a Pro or Max plan's use, for its own apps - so nyrf
+makes the key feel like signing in. With no key the app opens on **Connect
+your Anthropic account** ([`connect.c`](kernel/gui/connect.c)), a sheet
+with three ways in, one under the other:
+- *Paste an API key.* The field shows dots, with an eye to show the key;
+  Connect (or Enter) asks the API at once - `GET /v1/models`, which costs
+  nothing - and says what it found in words: the organisation the key
+  belongs to (the `anthropic-organization-id` header) and the models it
+  reaches, or the API's own reason ("invalid x-api-key"). A key that
+  cannot be checked because nothing answered is kept all the same, and
+  said so: there may be no network yet.
+- *Bring it on the USB stick.* The home partition is the FAT32 drive
+  Windows shows as NYRF-HOME: a file `claude-key.txt` (or
+  `anthropic-key.txt`, or either with the second `.txt` Windows adds) in
+  its root is taken in at boot and whenever Claude or Code opens - the
+  first `sk-ant-...` in it, alone, as `key=...` or `ANTHROPIC_API_KEY=...`,
+  after a BOM or not - put into `~/.config/claude/config`, and the plain
+  file deleted (`claude_key_import`). The app then shows the account,
+  checked; a key the API refuses is not kept.
+- *Get a key* opens console.anthropic.com/settings/keys in Web, and writes
+  the address out too, for a phone.
+
+Connected, the account sits at the bottom of the side, quietly:
+"Anthropic account", a green dot, Connected and the key's last four. A
+click shows the same sheet as the account - the key's last four, its
+organisation, the models, where the key came from - with Replace key and
+Disconnect. `claude key sk-ant-...` in the shell does the same as pasting.
+Settings has a Claude page: Connected or not, Account and Disconnect, and
+the model and effort new chats start with. Code uses the same key, and the
+same sheet.
 - **Chats** are listed down the side by day (Today, Yesterday, Previous 7
   days...), with New chat (Ctrl+N) and a search over titles and words
   (Ctrl+K). A right click renames or deletes one; a double click renames.
@@ -1889,17 +1924,25 @@ built into nyrf, so it is also where Claude and Spotify are found.
   a bar that fills as it downloads, is checked and unpacks, its
   description and the details: versions, sizes, how it runs, what it
   needs, where from. A built-in app's page says what it needs - for
-  Claude an API key from console.anthropic.com, for Spotify Premium and a
-  device to play on - and opens it.
+  Claude an Anthropic account, connected with an API key, for Spotify
+  Premium and a device to play on - and opens it.
 - **Installed** lists what is installed, each with Open and Remove, and
   Update when the indexes have newer; Update all does them all. Its
   sidebar entry carries the number waiting.
 - **Sources** lists the indexes, each with a remove button, a field to add
-  one, and Refresh now.
+  one, and Refresh now; above them, *Built into nyrf*, the packages that
+  came with it (Packages, above), which is always there.
+- **Without a network**, or when a source is not there, the Store says so
+  in words, in a card above Discover and Sources - "You're offline", "No
+  catalogue online yet" (a 404: the default source until a release is
+  published), "The catalogue could not be reached" - and offers what came
+  with nyrf, installed or ready to install; each source on Sources says
+  the same of itself. It is never empty.
 
 The work is a task of its own, one job at a time, its progress read every
 tick. The indexes are fetched once a boot when the Store opens (after
-DHCP, if it is quicker than that). Icons come with the index and are kept
+DHCP, if it is quicker than that - and at once with no network card at
+all); the built-in packages and their icons show before that is done. Icons come with the index and are kept
 in `~/.local/var/pkg/icons`. A program made for the terminal (terminal=1)
 opens in a new terminal with its command typed in; any other starts as the
 launcher starts one. Claude and the Store are in the dock.
@@ -2112,40 +2155,46 @@ still works. `desktop off` returns to the plain full-screen terminal.
 **Code** ([`kernel/gui/app_code.c`](kernel/gui/app_code.c) and
 [`kernel/gui/code/`](kernel/gui/code/)) is nyrf's code editor, laid out and
 drawn in Facet, nyrf's design language ([DESIGN.md](DESIGN.md), section 6
-has Code's own part): its text in JetBrains Mono, its glyphs its own, made
-from Facet's chamfers and diamonds ([`glyph.c`](kernel/gui/code/glyph.c)).
+has Code's own part): its text in JetBrains Mono, its glyphs its own
+([`glyph.c`](kernel/gui/code/glyph.c)), line symbols drawn the way the rest
+of the macOS-like desktop is - round ends and joins, rounded rectangles,
+circles - and dots for state.
 `code [file|folder]...` opens it from the shell, and Files has Open with
 Code.
 
 **The window.** Left to right: the editors, the drawers, the spine.
 
 - *The spine* is a strip of modes down the right edge - Files, Find, Run
-  and Claude at the top, Console and Settings at its foot - each a diamond
-  with its name under it; the open one's diamond is filled and a bar of the
-  accent joins it to what it opened. It is on the right because the
+  and Claude at the top, Console and Settings at its foot - each a symbol
+  with its name under it: a folder, a magnifying glass, a play triangle,
+  the sparkle, a terminal's prompt, a gear. The open one's is in the
+  accent, and a bar of the accent joins it to what it opened; problems
+  show on the console as a red badge (yellow for warnings only), as the
+  dock's would. It is on the right because the
   screen's rail is already on the left, and because code is ragged on the
   right: what the spine opens slides out over the space lines rarely
   reach, and the left edge of the text, where the eye returns on every
   line, never moves. Its top tile, the folder's initial, opens Quick Open.
 - *The drawer* slides out from the spine with Files (the folder's tree:
-  a diamond before each folder, outlined shut and filled open, the
+  a dot before each folder, a ring shut and filled open, the
   selected row ink-4 with a bar of the accent), Find (in every file of the
   folder) or Run; Ctrl+B brings it out with the keys in it, Esc gives
   them back, Ctrl+B again puts it away. *The conversation* with Claude
   slides out beside it.
 - *Chips*: each group's open files are chips in a row, the one in front
-  with the accent's text and a line under it, an amber diamond on one with
+  with the accent's text and a line under it, an amber dot on one with
   unsaved changes, a cross under the pointer. At the row's right end, in
   the quietest text, where the file is: its folder, then the symbol the
   cursor is in.
 - *The console* rises over the bottom of the editors as a sheet with its
-  top corners cut, its head a row of chips: Problems with their count,
+  top corners rounded, its head a row of chips: Problems with their count,
   Output, a chip for each terminal and one to start another, References
   when there are some.
 - *The status line* is not a bar: a quiet line under the editors - line
   and column, the language, UTF-8, the line ends, the indentation; at the
-  right the problems as an ember and an amber diamond with their counts,
-  and Claude's spark with its state.
+  right the problems - a red circle with a cross, a yellow triangle with
+  an exclamation mark - with their counts, and Claude's sparkle with its
+  state.
 
 **The editor.** The text is a gap buffer with the start of every line
 kept; undo and redo go by transactions, typing grouped, and a document
@@ -2154,13 +2203,13 @@ Ctrl+Shift+L, Alt+click, Ctrl+Alt+Up/Down), box selection (Shift+Alt+drag),
 auto-closing and overtyped brackets and quotes, smart indent and dedent,
 Ctrl+/ and Shift+Alt+A, Alt+Up/Down to move lines and Shift+Alt+Up/Down to
 copy them, Ctrl+Shift+K, Ctrl+Enter, smart Home, word moves, Alt+Z for
-wrap, folding by indent, brackets and Markdown headings (a diamond in the
+wrap, folding by indent, brackets and Markdown headings (a dot in the
 gutter, Ctrl+Shift+[ and ], Ctrl+K Ctrl+0 and Ctrl+K Ctrl+J), smooth
 scrolling, a scrollbar marked with the cursors, the matches and the
 problems, drag and drop of text, zoom; an overview strip of the whole file
 beside the scrollbar if Settings ask for it. The gutter has at its left a
-margin rail, where a line with a problem gets a diamond - filled ember for
-an error, an amber outline for a warning - then the numbers in the third
+margin rail, where a line with a problem gets a dot - filled ember for an
+error, an amber ring for a warning - then the numbers in the third
 text tone; the line the cursor is on is a faint band of ink-2 with a bar of
 the accent at the gutter's edge. Lines are coloured by tokenizers for C,
 Python, JavaScript and TypeScript, JSON, Lua, Markdown (fenced code in its
@@ -2203,9 +2252,9 @@ interpreter is missing says so), Ctrl+Shift+B runs make. A C file is
 checked by `cc -fsyntax-only` when it is saved and when typing pauses - a
 file with unsaved changes from a hidden copy beside it - on a task of
 Code's own (`proc_run_captured`); `file:line:col: error:` lines become the
-rail's diamonds, a stitched line under the range, hovers, and Problems
+rail's dots, a stitched line under the range, hovers, and Problems
 (Ctrl+Shift+M, F8 and Shift+F8): a row per problem with its severity's
-diamond, where it is, and what cc said.
+mark, where it is, and what cc said.
 
 **IntelliSense for C** ([`intel.c`](kernel/gui/code/intel.c)): a parser of
 its own indexes the folder and `/usr/include` on a task - functions with
@@ -2223,8 +2272,10 @@ languages complete from the words in their open files.
 [`chat.c`](kernel/gui/code/chat.c)) is called through `claude.c` and the
 Messages API, every request a job on a task of its own, streamed, with a
 cancel flag. In Code facet-2, Facet's second accent, means Claude and
-nothing else: its spark on the spine and in the status line, its
-conversation, its suggestions.
+nothing else: its sparkle on the spine and in the status line, its
+conversation, its suggestions. Without a key the drawer says what Claude
+does here and has Connect, which brings up the connect sheet over the
+window - the Claude app's, the same key.
 - *Suggestions as you type:* half a second after typing stops, 6 KiB
   before the cursor and 2 KiB after go to `complete_model` at effort
   "low" for at most 256 tokens, with a system prompt asking for only the
@@ -2235,7 +2286,7 @@ conversation, its suggestions.
   are kept by their context.
 - *The conversation* (Ctrl+Shift+I or Ctrl+L) is a drawer from the spine:
   Claude's turns unboxed under its spark, the person's in ink-3 cards, the
-  composer docked at the bottom with a diamond that sends. The file in
+  composer docked at the bottom with an arrow in a circle that sends. The file in
   front, the selection, the problems and @-mentioned files go as context;
   the answer streams as Markdown, code blocks with Copy, Insert and Apply
   (shown as a diff to accept); Stop, New, a model picker, a history per
@@ -2409,13 +2460,14 @@ a calibration error that a 10 ms window cannot.
 | `kernel/gui/app_*.c` | the apps, one file each |
 | `kernel/gui/apps.c` | every app, in one list |
 | `kernel/gui/userwin.c`, `entries.c` | programs' windows; the `.app` entries of programs the desktop can start |
-| `kernel/net/claude.c` | Claude, over the Messages API, streamed |
+| `kernel/net/claude.c` | Claude, over the Messages API, streamed; a key checked, or taken in from `claude-key.txt` |
+| `kernel/gui/connect.c` | Connect your Anthropic account: the sheet Claude and Code share |
 | `userland/include/gui.h`, `userland/lib/gui.c` | a program's side of its window: events, drawing, text, sound |
 | `userland/apps/` | programs of more than one file |
 | `userland/apps/outbound/` | Outbound, the driving game, and its software renderer |
 | `kernel/gui/code/*.c` | Code's parts: the text, languages, the editor, find, the side bar, the palette, the panel, problems, IntelliSense, Claude |
 | `tools/mock_claude.py` | a stand-in for the Messages API, for testing the Claude clients without a key |
-| `rootfs/` | what the initrd holds: start-up files, the home directory, fonts |
+| `rootfs/` | what the initrd holds: start-up files, the home directory, fonts - and, built, the packages in `/usr/share/packages` |
 | `kernel/shell/arith.c` | `$(( ))`: a precedence-climbing evaluator for 64-bit integers |
 | `kernel/lib/fmt.c`, `string.c` | a freestanding `vsnprintf`; `mem*` and `str*` |
 | `kernel/lib/json.c` | JSON read where it lies: paths into it, numbers without floating point |
@@ -2680,7 +2732,7 @@ Tiny5.ttf Jersey15.ttf`, with the licence beside it in
 [`OFL.txt`](userland/apps/lastember/OFL.txt).
 Code's editor font is JetBrains Mono by JetBrains, under the SIL Open Font
 License 1.1, in [`rootfs/usr/share/fonts/`](rootfs/usr/share/fonts/) with
-its licence. Code's glyphs and colours are its own (Facet's, DESIGN.md).
+its licence. Code's glyphs and colours are its own (DESIGN.md).
 
 The colour themes other than `nyrf` follow the published palettes of
 Catppuccin (MIT), Tokyo Night (Apache-2.0), Gruvbox (MIT), Nord (MIT),

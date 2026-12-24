@@ -148,6 +148,7 @@ project/
     ├── gui/web_pages.c           Web's own pages: start, history, cookies, source, errors
     ├── gui/web_store.c           Web's history, bookmarks, zoom, certificates, downloads
     ├── gui/app_claude.c          Claude: chats over the API, streamed, kept per chat
+    ├── gui/connect.c             Connect your Anthropic account: paste, the USB stick, the Console
     ├── gui/app_store.c           the Store: packages and built-in apps, install, update, remove
     ├── gui/app_spotify.c         Spotify: a Spotify Connect remote over the Web API
     ├── gui/markdown.c            Markdown laid out into runs and boxes, drawn, hit-tested
@@ -167,7 +168,7 @@ project/
     │                             signatures, hovers, definitions, rename
     │     ai.c, chat.c            Claude: suggestions, inline edits, the conversation
     │     settings.c, ui.c        settings and their page; themes, fields
-    │     glyph.c                 Code's glyphs, from Facet's chamfers and diamonds
+    │     glyph.c                 Code's glyphs: line symbols, rounded, and dots
     ├── gui/apps.c                every app, in one list: the launcher's and open's
     ├── gui/userwin.c             programs' windows: their pixels, events, text, sound
     ├── gui/entries.c             .app entries: programs the desktop can start
