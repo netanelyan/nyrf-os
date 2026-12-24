@@ -2,12 +2,14 @@
  * kept on disk (include/kernel/disk.h), so neither loses anything. */
 
 #include <kernel/acpi.h>
+#include <kernel/bootlog.h>
 #include <kernel/cpu.h>
 #include <kernel/disk.h>
 #include <kernel/serial.h>
 
 static void save_first(void)
 {
+    bootlog_flush();
     if (persist_available()) {
         persist_sync();
     }

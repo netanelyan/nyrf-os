@@ -1,0 +1,10 @@
+name=mandel
+title=Mandelbrot
+version=1.0
+summary=The Mandelbrot set in colour, in the terminal
+description=mandel draws the set two pixels to a character, in truecolour; mandel x y zoom goes anywhere in it. Floating point in user space, with SSE2.
+category=Utilities
+exec=mandel
+terminal=1
+bin=mandel
+icon=mandel

@@ -103,7 +103,30 @@ typedef struct {
     uint32_t mode_count;
     uint16_t mode_w[NYRF_MODES_MAX];
     uint16_t mode_h[NYRF_MODES_MAX];
+
+    /* Where the kernel came from (boot/system.c), for kernel/fs/sysvol.c:
+     * which of the two copies of an installed system the loader booted, as
+     * \system\boot.cfg said; whether as the one try an update asked for;
+     * and which partition it read them from, by its unique GPT GUID, so the
+     * kernel finds the same partition among its own disks.
+     *
+     * Trusted only when boot_magic is NYRF_BOOT_MAGIC. An update replaces
+     * the kernel and not the loader, so the two can be a version apart, and
+     * a loader from before these fields leaves whatever the page held; the
+     * kernel it starts then takes itself for the development layout. All of
+     * it is zero in the development layout, where the loader found no
+     * \system and loaded \kernel.elf from its own volume. */
+    uint32_t boot_magic;
+    uint8_t  boot_slot;          /* 'a' or 'b'; 0 in the development layout   */
+    uint8_t  boot_flags;         /* NYRF_BOOT_*                               */
+    uint8_t  system_guid[16];    /* nyrf-system's unique partition GUID       */
+    char     loader_version[26]; /* the loader's own version, NUL-terminated  */
 } __attribute__((packed)) boot_info_t;
+
+#define NYRF_BOOT_MAGIC    0x544F4F42u /* "BOOT" */
+#define NYRF_BOOT_TRYING   0x01 /* the one try of a slot an update wrote: confirm it once the desktop is up */
+#define NYRF_BOOT_CHOSEN   0x02 /* picked by hand in the loader's menu, not the default */
+#define NYRF_BOOT_FALLBACK 0x04 /* the slot asked for failed its check; this is the other one */
 
 /* The two halves are built by two compiler invocations with two different
  * ABIs. These assertions fire in both of them, so any future edit that moves a
@@ -118,7 +141,8 @@ typedef struct {
  * that keeps every existing offset valid. A failure here is not a nuisance to
  * silence; it means the two halves have stopped agreeing on what they are
  * passing each other. */
-_Static_assert(sizeof(boot_info_t) == 88 + 4 + 4 * NYRF_MODES_MAX, "boot_info_t layout changed");
+_Static_assert(sizeof(boot_info_t) == 88 + 4 + 4 * NYRF_MODES_MAX + 48, "boot_info_t layout changed");
+_Static_assert(offsetof(boot_info_t, boot_magic) == 88 + 4 + 4 * NYRF_MODES_MAX, "boot_magic moved");
 _Static_assert(offsetof(boot_info_t, mode_count) == 88, "mode_count moved");
 _Static_assert(offsetof(boot_info_t, fb_base) == 8, "fb_base moved");
 _Static_assert(offsetof(boot_info_t, stride) == 32, "stride moved");

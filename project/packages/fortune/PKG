@@ -1,0 +1,9 @@
+name=fortune
+title=Fortune
+version=1.0
+summary=A saying for the day, from the terminal
+description=Type fortune for one saying, picked by the clock, or fortune -a for all of them. A small program built only as a package, so it lives in ~/.local/bin and is found there by the shell's path.
+category=Utilities
+exec=fortune
+terminal=1
+icon=fortune
