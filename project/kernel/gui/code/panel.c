@@ -48,6 +48,7 @@ static rect_t   term_r;     /* where the terminal is drawn, in the content */
  * go to a typed-ahead buffer of 64, which a long command overflows. */
 static char     pending[600];
 static pterm_t *pending_term;
+static uint64_t pending_since; /* sent anyway after 4 s: a prompt that sets no title */
 static rect_t   body_r;
 static int      list_scroll;
 static int      sel_problem = -1;
@@ -241,7 +242,8 @@ void panel_terminal_run(const char *line)
     code_focus(F_PANEL);
     if (!at_prompt(t)) {
         ksnprintf(pending, sizeof(pending), "%s", line);
-        pending_term = t;
+        pending_term  = t;
+        pending_since = C->now;
         return;
     }
     type_line(t, line);
@@ -850,7 +852,7 @@ void panel_tick(void)
         }
         if (!known) {
             pending_term = NULL;
-        } else if (at_prompt(pending_term)) {
+        } else if (at_prompt(pending_term) || C->now > pending_since + 4000) {
             type_line(pending_term, pending);
             pending_term = NULL;
         }

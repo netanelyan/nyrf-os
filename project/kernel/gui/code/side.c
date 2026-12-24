@@ -958,6 +958,16 @@ static int tree_y0, tree_h; /* where the tree's rows are, for clicks */
 
 static void draw_explorer(canvas_t *c, rect_t r)
 {
+    /* The selection follows the editor in front, as explorer.autoReveal
+     * does: one row is selected, not one clicked and another shown. */
+    static char followed[VFS_PATH_MAX];
+    const char *front = code_doc() != NULL ? code_doc()->path : "";
+    if (strcmp(front, followed) != 0) {
+        ksnprintf(followed, sizeof(followed), "%s", front);
+        if (front[0] != '\0') {
+            explorer_reveal(front);
+        }
+    }
     header(c, r, "EXPLORER");
     if (side_hover || C->focus == F_SIDEBAR) {
         int x = r.x + r.w - 30;
@@ -1005,7 +1015,7 @@ static void draw_explorer(canvas_t *c, rect_t r)
             if (i == sel_row && C->focus == F_SIDEBAR) {
                 gfx_fill(&tc, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->select));
                 gfx_rrect_stroke(&tc, rr.x, rr.y, rr.w, rr.h, 0, GFX_RGB(T->accent));
-            } else if (i == sel_row || is_active) {
+            } else if (i == sel_row || (sel_row < 0 && is_active)) {
                 gfx_fill(&tc, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->select_inactive));
             } else if (hit_hover(H_SIDE_ROW, i, 0)) {
                 gfx_fill(&tc, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->hover));
