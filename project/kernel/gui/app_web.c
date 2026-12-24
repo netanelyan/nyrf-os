@@ -4610,11 +4610,13 @@ static void relayout(window_t *w, int front)
     if (p->css != NULL && css_set_viewport(p->css, page_w(w) * 100 / z)) {
         css_apply(p->css, &p->doc); /* a resize past one of the page's widths */
     }
+    const uint64_t t1 = timer_now_ns();
     layout_page(p, page_w(w));
     const uint64_t ms = (timer_now_ns() - t0) / 1000000;
     if (ms > 60) {
         char line[200];
-        ksnprintf(line, sizeof(line), "[web]   %.100s: laid out in %llu ms, %d items\n", b->url, (unsigned long long)ms,
+        ksnprintf(line, sizeof(line), "[web]   %.100s: styled in %llu ms, laid out in %llu ms, %d items\n", b->url,
+                  (unsigned long long)((t1 - t0) / 1000000), (unsigned long long)((timer_now_ns() - t1) / 1000000),
                   p->nitems);
         serial_puts(line);
     }

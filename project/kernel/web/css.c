@@ -106,6 +106,8 @@ typedef struct rule {
     int          nparts;
     uint8_t      pseudo; /* 1 ::before, 2 ::after: the rule styles generated content */
     int16_t      mq;     /* the @media it is inside, or -1 */
+    uint8_t      nanc;   /* how many of anc[] */
+    uint16_t     anc[4]; /* an id, class or tag some ancestor must have: its hash */
     uint32_t     spec, order;
     decl_t      *decls;
     struct rule *next;
@@ -124,14 +126,20 @@ typedef struct {
 } mq_t;
 
 struct css {
-    arena_t *a;
-    int      vw;
+    arena_t  *a;
+    int       vw;
+    /* While a page is styled, how many of the element's ancestors have each
+     * id, class and tag (by hash): a rule asking for an ancestor none has
+     * is passed over without walking up the tree to find so. */
+    uint16_t *anc;
     mq_t    *mq;
     int      nmq;
     int16_t  cur_mq; /* the @media being read */
     int      zoom; /* percent; 0 is 100 */
     rule_t  *bucket[BUCKETS];
     rule_t  *universal;
+    rule_t  *pbucket[BUCKETS]; /* those for ::before and ::after, asked for apart */
+    rule_t  *puniversal;
     uint32_t order;
     uint8_t  pseudo; /* the selector being read ends in ::before (1) or ::after (2) */
 };
@@ -139,8 +147,18 @@ struct css {
 /* Custom properties, inherited: each element's on top of its parent's. */
 typedef struct var {
     const char *name, *value;
+    uint32_t    h, len; /* the name's */
     struct var *next;
 } var_t;
+
+static uint32_t name_hash(const char *s, size_t n)
+{
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++) {
+        h = (h ^ (uint8_t)s[i]) * 16777619u;
+    }
+    return h;
+}
 
 static char lower(char c)
 {
@@ -470,16 +488,35 @@ static void add_rule(css_t *c, const char *sel, size_t n, decl_t *decls)
     r->decls  = decls;
     r->pseudo = c->pseudo;
     r->mq     = c->cur_mq;
-    const part_t *k = &ps[np - 1];
+    /* A part joined to the one on its right by a space or > is an ancestor
+     * of the element the rule styles: what it names, the element's
+     * ancestors must have. */
+    for (int j = np - 2; j >= 0 && r->nanc < 4; j--) {
+        const part_t *a = &ps[j];
+        if (ps[j + 1].comb != ' ' && ps[j + 1].comb != '>') {
+            continue;
+        }
+        if (a->id != NULL) {
+            r->anc[r->nanc++] = (uint16_t)hash('#', a->id, strlen(a->id));
+        }
+        for (int q = 0; q < a->ncls && r->nanc < 4; q++) {
+            r->anc[r->nanc++] = (uint16_t)hash('.', a->cls[q], strlen(a->cls[q]));
+        }
+        if (a->tag != NULL && r->nanc < 4) {
+            r->anc[r->nanc++] = (uint16_t)hash('t', a->tag, strlen(a->tag));
+        }
+    }
+    const part_t *k  = &ps[np - 1];
+    rule_t      **bk = r->pseudo ? c->pbucket : c->bucket;
     rule_t      **slot;
     if (k->id != NULL) {
-        slot = &c->bucket[hash('#', k->id, strlen(k->id))];
+        slot = &bk[hash('#', k->id, strlen(k->id))];
     } else if (k->ncls > 0) {
-        slot = &c->bucket[hash('.', k->cls[0], strlen(k->cls[0]))];
+        slot = &bk[hash('.', k->cls[0], strlen(k->cls[0]))];
     } else if (k->tag != NULL) {
-        slot = &c->bucket[hash('t', k->tag, strlen(k->tag))];
+        slot = &bk[hash('t', k->tag, strlen(k->tag))];
     } else {
-        slot = &c->universal;
+        slot = r->pseudo ? &c->puniversal : &c->universal;
     }
     r->next = *slot;
     *slot   = r;
@@ -2532,9 +2569,10 @@ static const char *substitute(css_t *c, const char *v, const var_t *vars, int de
             fl = (size_t)(p - fallback);
         }
         p += *p == ')';
-        const char *val = NULL;
+        const char    *val = NULL;
+        const uint32_t h   = name_hash(name, nl);
         for (const var_t *x = vars; x != NULL && val == NULL; x = x->next) {
-            if (strlen(x->name) == nl && strncmp(x->name, name, nl) == 0) {
+            if (x->h == h && x->len == nl && strncmp(x->name, name, nl) == 0) {
                 val = x->value;
             }
         }
@@ -2802,6 +2840,15 @@ static void collect(const css_t *c, rule_t *list, const node_t *n, hit_t *hits, 
         if (r->mq >= 0 && !c->mq[r->mq].ok) {
             continue; /* its @media does not hold at this width */
         }
+        if (c->anc != NULL && r->nanc > 0) {
+            int ok = 1;
+            for (int k = 0; k < r->nanc && ok; k++) {
+                ok = c->anc[r->anc[k]] != 0;
+            }
+            if (!ok) {
+                continue;
+            }
+        }
         if (r->pseudo == pseudo && *nh < HITS_MAX && matches(r->parts, r->nparts - 1, n, 64)) {
             int dup = 0;
             for (int i = 0; i < *nh && !dup; i++) {
@@ -2835,9 +2882,10 @@ static int gather_rules(css_t *c, node_t *n, hit_t *hits, int pseudo)
     if (c == NULL) {
         return 0;
     }
+    rule_t **bk = pseudo ? c->pbucket : c->bucket;
     const char *id = node_attr(n, "id");
     if (id != NULL) {
-        collect(c, c->bucket[hash('#', id, strlen(id))], n, hits, &nh, pseudo);
+        collect(c, bk[hash('#', id, strlen(id))], n, hits, &nh, pseudo);
     }
     const char *cls = node_attr(n, "class");
     for (const char *p = cls; p != NULL && *p != '\0';) {
@@ -2849,11 +2897,11 @@ static int gather_rules(css_t *c, node_t *n, hit_t *hits, int pseudo)
             p++;
         }
         if (p > w) {
-            collect(c, c->bucket[hash('.', w, (size_t)(p - w))], n, hits, &nh, pseudo);
+            collect(c, bk[hash('.', w, (size_t)(p - w))], n, hits, &nh, pseudo);
         }
     }
-    collect(c, c->bucket[hash('t', n->name, strlen(n->name))], n, hits, &nh, pseudo);
-    collect(c, c->universal, n, hits, &nh, pseudo);
+    collect(c, bk[hash('t', n->name, strlen(n->name))], n, hits, &nh, pseudo);
+    collect(c, pseudo ? c->puniversal : c->universal, n, hits, &nh, pseudo);
     sort_hits(hits, nh);
     return nh;
 }
@@ -3036,6 +3084,32 @@ static void generate(css_t *c, node_t *n, const style_t *s, const var_t *vars, h
     }
 }
 
+/* n's id, classes and tag counted in (by 1) or out (by -1) of the
+ * ancestors its descendants are matched under. */
+static void count_ancestor(css_t *c, const node_t *n, int by)
+{
+    if (c == NULL || c->anc == NULL || n->name == NULL) {
+        return;
+    }
+    const char *id = node_attr(n, "id");
+    if (id != NULL) {
+        c->anc[hash('#', id, strlen(id))] += (uint16_t)by;
+    }
+    for (const char *p = node_attr(n, "class"); p != NULL && *p != '\0';) {
+        while (*p != '\0' && space(*p)) {
+            p++;
+        }
+        const char *w = p;
+        while (*p != '\0' && !space(*p)) {
+            p++;
+        }
+        if (p > w) {
+            c->anc[hash('.', w, (size_t)(p - w))] += (uint16_t)by;
+        }
+    }
+    c->anc[hash('t', n->name, strlen(n->name))] += (uint16_t)by;
+}
+
 static void style_node(css_t *c, node_t *n, const style_t *parent, const var_t *pvars, hit_t *hits)
 {
     style_t *s = arena_alloc(c->a, sizeof(style_t));
@@ -3078,6 +3152,8 @@ static void style_node(css_t *c, node_t *n, const style_t *parent, const var_t *
                     if (v != NULL) {
                         v->name  = d->name;
                         v->value = d->value;
+                        v->len   = (uint32_t)strlen(d->name);
+                        v->h     = name_hash(d->name, v->len);
                         v->next  = (var_t *)vars;
                         vars     = v;
                     }
@@ -3103,6 +3179,7 @@ static void style_node(css_t *c, node_t *n, const style_t *parent, const var_t *
         generate(c, n, s, vars, hits, 1);
         generate(c, n, s, vars, hits, 2);
     }
+    count_ancestor(c, n, 1);
     for (node_t *ch = n->first; ch != NULL; ch = ch->next) {
         if (ch->type == NODE_ELEMENT && ch->name != NULL && ch->name[0] == ':' && ch->name[1] == ':') {
             continue; /* generated just now, already styled */
@@ -3113,6 +3190,7 @@ static void style_node(css_t *c, node_t *n, const style_t *parent, const var_t *
             ch->style = s;
         }
     }
+    count_ancestor(c, n, -1);
 }
 
 void css_set_zoom(css_t *c, int percent)
@@ -3173,7 +3251,14 @@ void css_apply(css_t *c, doc_t *d)
     if (hits == NULL) {
         return;
     }
+    if (c != NULL) {
+        c->anc = kzalloc(sizeof(uint16_t) * BUCKETS);
+    }
     style_node(c, d->root, &initial, NULL, hits);
+    if (c != NULL) {
+        kfree(c->anc);
+        c->anc = NULL;
+    }
     kfree(hits);
     if (c != NULL && c->zoom != 0 && c->zoom != 100) {
         zoom_tree(d->root, c->zoom, 0);
