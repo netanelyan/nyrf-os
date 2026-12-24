@@ -121,7 +121,7 @@ typedef struct {
 } art_t;
 
 typedef struct {
-    volatile int quit, done;
+    volatile int quit, done, orphan; /* orphan: the window has gone, the worker frees all */
     char         client_id[96], refresh[256], base[160], accounts[160];
     char         token[400];
     uint64_t     token_until;
@@ -318,6 +318,9 @@ static int api(sp_t *k, const char *method, const char *path, const char *json, 
 {
     memset(out, 0, sizeof(*out));
     for (int attempt = 0; attempt < 3; attempt++) {
+        if (k->quit) {
+            return -1; /* the window has gone: no new token to rotate under a new one's feet */
+        }
         if (k->token[0] == '\0' || now_ms() >= k->token_until) {
             if (refresh_token(k) != 0) {
                 return -1;
@@ -812,6 +815,20 @@ static void fetch_art(sp_t *k)
     surface_free(s);
 }
 
+/* Everything the worker and the window shared. */
+static void sp_free(sp_t *k)
+{
+    for (int i = 0; i < ART_SLOTS; i++) {
+        surface_free(k->art[i].s);
+        kfree(k->art[i].url);
+    }
+    for (int i = k->cmd_tail; i != k->cmd_head; i = (i + 1) % CMDS) {
+        kfree(k->cmd[i].uris);
+    }
+    kfree(k->list_out);
+    kfree(k);
+}
+
 static void worker_main(void *arg)
 {
     sp_t    *k    = arg;
@@ -870,7 +887,14 @@ static void worker_main(void *arg)
         }
         nap(40);
     }
-    k->done = 1;
+    sched_preempt_disable();
+    if (k->orphan) {
+        sched_preempt_enable();
+        sp_free(k);
+    } else {
+        k->done = 1;
+        sched_preempt_enable();
+    }
     sched_exit();
 }
 
@@ -1595,19 +1619,17 @@ static void stop_worker(sw_t *s)
     if (k == NULL) {
         return;
     }
+    /* It may be in the middle of a request: let go, not waited for -
+     * the desktop must not stop while Spotify takes its time. */
     k->quit = 1;
-    while (!k->done) {
-        nap(5);
+    sched_preempt_disable();
+    if (k->done) {
+        sched_preempt_enable();
+        sp_free(k);
+    } else {
+        k->orphan = 1;
+        sched_preempt_enable();
     }
-    for (int i = 0; i < ART_SLOTS; i++) {
-        surface_free(k->art[i].s);
-        kfree(k->art[i].url);
-    }
-    for (int i = k->cmd_tail; i != k->cmd_head; i = (i + 1) % CMDS) {
-        kfree(k->cmd[i].uris);
-    }
-    kfree(k->list_out);
-    kfree(k);
     s->k = NULL;
 }
 

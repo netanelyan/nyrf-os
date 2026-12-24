@@ -383,15 +383,13 @@ int pkg_update(void (*progress)(void *ctx, const char *source, int index, int to
     static char src[PKG_SOURCES_MAX][PKG_URL_MAX];
     const int   n = pkg_sources(src, PKG_SOURCES_MAX);
     vfs_mkdir_p(INDEXES, NULL);
-    /* The old ones go: a source taken away takes its packages with it. */
-    vfs_node_t  *dir;
-    vfs_dirent_t e;
-    while (vfs_lookup(INDEXES, NULL, &dir) == VFS_OK && vfs_readdir(dir, 0, &e) > 0) {
+    /* A source taken away takes its packages with it: the indexes kept
+     * past the last source go. A source that cannot be reached keeps the
+     * one it had, so a computer offline still knows what there is. */
+    for (int i = n; i < PKG_SOURCES_MAX; i++) {
         char path[VFS_PATH_MAX];
-        ksnprintf(path, sizeof(path), "%s/%s", INDEXES, e.name);
-        if (vfs_remove(path, NULL) != VFS_OK) {
-            break;
-        }
+        ksnprintf(path, sizeof(path), "%s/%d.txt", INDEXES, i);
+        vfs_remove(path, NULL);
     }
     int ok = 0;
     for (int i = 0; i < n; i++) {
@@ -399,6 +397,18 @@ int pkg_update(void (*progress)(void *ctx, const char *source, int index, int to
         char      err[160];
         const int64_t len = fetch(src[i], "index", 0, NULL, &body, err, sizeof(err));
         if (len < 0) {
+            /* The old index stays, if it was this source's. */
+            char     path[VFS_PATH_MAX], want[PKG_URL_MAX + 16];
+            char    *old;
+            uint64_t ol;
+            ksnprintf(path, sizeof(path), "%s/%d.txt", INDEXES, i);
+            const int wn = ksnprintf(want, sizeof(want), "#source=%s\n", src[i]);
+            if (vfs_read_file(path, NULL, &old, &ol) == VFS_OK) {
+                if (ol < (uint64_t)wn || memcmp(old, want, (size_t)wn) != 0) {
+                    vfs_remove(path, NULL);
+                }
+                kfree(old);
+            }
             if (progress != NULL) {
                 progress(ctx, src[i], i, n, 0, err);
             }

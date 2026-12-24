@@ -447,8 +447,8 @@ when a command is not a builtin: `hello`, or a path like `./a.out`.
   one after another, each one's output collected whole (up to 64 KiB)
   before the next begins. That is a capture, not a stream.
 - **Programs start programs.** `spawn(path, argv)` starts another beside
-  the one that asks, with a name looked for in `/bin`. `wait(pid, &status)`
-  waits for one, or for any. A program and the ones it started are a group:
+  the one that asks, with a name looked for along the path (`/bin`, then
+  `~/.local/bin`). `wait(pid, &status)` waits for one, or for any. A program and the ones it started are a group:
   they share the terminal, Ctrl+C ends them all, and a program's end waits
   for those it did not wait for itself.
 - **Floating point.** Programs are built with SSE2, and each has its own x87
@@ -877,8 +877,10 @@ use. With no key the app opens on a page that says so, with a field to
 paste the key into (Ctrl+V, or the middle button), Test and save (it asks
 `GET /v1/models`, which costs nothing) and a button that opens
 console.anthropic.com in Web. `claude key sk-ant-...` in the shell does the
-same, and Settings has a Claude page: the key, Sign out, and the model and
-effort new chats start with.
+same, and so does a line `key=sk-ant-...` in `.config/claude/config` on the
+home partition, written from Windows (it is FAT32) - easier than typing a
+key a hundred letters long. Settings has a Claude page: the key, Sign out,
+and the model and effort new chats start with.
 - **Chats** are listed down the side by day (Today, Yesterday, Previous 7
   days...), with New chat (Ctrl+N) and a search over titles and words
   (Ctrl+K). A right click renames or deletes one; a double click renames.

@@ -1526,6 +1526,10 @@ static void draw_signin(window_t *w, canvas_t *c)
         text_draw_ex(c, face_regular, 13, r.x + 32, r.y + 396, GFX_RGB(a->status_bad ? 0xff6b6b : 0x4fd18b), a->status, 0,
                      r.w - 64);
     }
+    /* Typing a key of a hundred letters is no fun: the home partition
+     * opens in Windows, and the file can be written there instead. */
+    text_draw_ex(c, face_regular, 12, r.x + 32, r.y + 428, GFX_RGB(UI_TEXT3),
+                 "Or, from Windows: write key=sk-ant-... into .config\\claude\\config on nyrf's home drive.", 0, r.w - 64);
     char line[200], hint[48];
     claude_key_hint(&a->cfg, hint, sizeof(hint));
     ksnprintf(line, sizeof(line), "Kept in ~/.config/claude/config \xC2\xB7 now %s", hint);
