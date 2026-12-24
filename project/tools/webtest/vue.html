@@ -1,0 +1,29 @@
+<!doctype html>
+<html><head><title>Vue</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/vue/3.4.21/vue.global.prod.min.js"></script>
+<style>
+body { font-family: sans-serif; margin: 0; padding: 30px; color: #20232b }
+.n { font-size: 40px; font-weight: 700; color: #118833 }
+</style></head>
+<body>
+<h1>Vue 3, from cdnjs</h1>
+<div id="app">
+  <p class="n">{{ count }} &times; {{ factor }} = {{ count * factor }}</p>
+  <button @click="count++">Add one</button>
+  <button @click="factor = factor === 2 ? 10 : 2">Factor</button>
+  <p>Typed: <input v-model="name" placeholder="your name"> Hello, {{ name || 'nobody' }}!</p>
+  <ul><li v-for="p in primes" :key="p">{{ p }}</li></ul>
+</div>
+<script>
+Vue.createApp({
+    data: () => ({ count: 1, factor: 2, name: '' }),
+    computed: {
+        primes() {
+            const out = [];
+            for (let n = 2; out.length < 6 + this.count; n++) if (out.every(p => n % p)) out.push(n);
+            return out;
+        },
+    },
+}).mount('#app');
+</script>
+</body></html>

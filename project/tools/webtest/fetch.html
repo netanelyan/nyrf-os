@@ -1,0 +1,48 @@
+<!doctype html>
+<html><head><title>Fetch</title>
+<style>
+body { font-family: sans-serif; margin: 0; padding: 30px; background: #ffffff; color: #20232b }
+table { border-collapse: collapse }
+td, th { border: 1px solid #c9ccd6; padding: 6px 14px; text-align: left }
+th { background: #e4e6ec }
+#status { color: #6c7180 }
+</style></head>
+<body>
+<h1>Planets, fetched</h1>
+<p><button id="load">Load with fetch()</button> <button id="xhr">Load with XMLHttpRequest</button></p>
+<p id="status">Nothing loaded yet.</p>
+<table id="t"><tr><th>Planet</th><th>Moons</th><th>Day (hours)</th></tr></table>
+<script>
+const status = document.getElementById('status');
+function show(data, how, ms) {
+    const t = document.getElementById('t');
+    while (t.rows ? t.rows.length > 1 : t.children.length > 1) t.lastElementChild.remove();
+    for (const p of data.planets) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td>${p.name}</td><td>${p.moons}</td><td>${p.day}</td>`;
+        t.appendChild(tr);
+    }
+    status.textContent = `${data.planets.length} planets by ${how} in ${ms} ms`;
+}
+document.getElementById('load').addEventListener('click', async () => {
+    status.textContent = 'Loading...';
+    const t0 = performance.now();
+    try {
+        const r = await fetch('data.json');
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        show(await r.json(), 'fetch (' + r.headers.get('content-type') + ')', Math.round(performance.now() - t0));
+    } catch (e) {
+        status.textContent = 'Failed: ' + e.message;
+    }
+});
+document.getElementById('xhr').addEventListener('click', () => {
+    const t0 = performance.now();
+    const x = new XMLHttpRequest();
+    x.open('GET', 'data.json');
+    x.responseType = 'json';
+    x.onload = () => show(x.response, 'XMLHttpRequest (status ' + x.status + ')', Math.round(performance.now() - t0));
+    x.onerror = () => { status.textContent = 'XMLHttpRequest failed'; };
+    x.send();
+});
+</script>
+</body></html>

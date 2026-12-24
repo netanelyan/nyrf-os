@@ -1,0 +1,33 @@
+<!doctype html>
+<html><head><title>Counter</title>
+<style>
+body { font-family: sans-serif; background: #f4f5f9; margin: 0; padding: 30px; color: #20232b }
+h1 { font-size: 28px; margin: 0 0 16px }
+.big { font-size: 64px; font-weight: 700; color: #3355cc; margin: 10px 0 }
+.big.odd { color: #cc3355 }
+button { font-size: 18px; padding: 8px 18px; margin-right: 8px }
+#log { color: #6c7180; margin-top: 18px }
+</style></head>
+<body>
+<h1>Counter</h1>
+<p id="note">Scripts have not run.</p>
+<div id="count" class="big" data-clicks="0">0</div>
+<button id="plus">Add one</button> <button id="minus" onclick="change(-1)">Take one</button> <button id="reset">Reset</button>
+<p id="log"></p>
+<noscript><p>This line shows only without scripts.</p></noscript>
+<script>
+let n = 0;
+const out = document.getElementById('count');
+function change(by) {
+    n += by;
+    out.textContent = String(n);
+    out.dataset.clicks = String(Number(out.dataset.clicks) + 1);
+    out.classList.toggle('odd', n % 2 !== 0);
+    document.querySelector('#log').textContent = 'clicks so far: ' + out.dataset.clicks + ', parity: ' + (n % 2 ? 'odd' : 'even');
+    console.log('counter is', n);
+}
+document.getElementById('plus').addEventListener('click', () => change(1));
+document.getElementById('reset').onclick = function () { n = 0; change(0); };
+document.getElementById('note').textContent = 'Scripts ran: ' + navigator.userAgent.split(' ').pop();
+</script>
+</body></html>
