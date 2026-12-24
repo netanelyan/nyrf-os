@@ -42,7 +42,9 @@ project/
 │                                 lapic.h, acpi.h, pmm.h, vmm.h, heap.h,
 │                                 memmap.h, cpu.h, string.h, hpet.h,
 │                                 timer.h, histogram.h, sched.h, vfs.h,
-│                                 disk.h, gfx.h, ttf.h, gui.h
+│                                 disk.h, gfx.h, ttf.h, gui.h, net.h,
+│                                 pci.h, usb.h, i2c.h, hid.h, bootlog.h,
+│                                 iommu.h
 ├── boot/                         the UEFI application — runs first
 │   ├── main.c                    efi_main, boot stages 0-5, the jump
 │   ├── elf.c                     ELF64 parse + PT_LOAD placement
@@ -71,7 +73,15 @@ project/
     ├── mm/heap.c                 kmalloc/kfree: size classes + mapped pages
     ├── input/input.c             the queue the keyboards and the mouse feed
     ├── dev/ps2kbd.c, ps2mouse.c  the 8042's two ports
-    ├── dev/xhci.c                USB: xHCI, HID keyboards, mice and tablets (polled)
+    ├── dev/xhci.c                USB: xHCI, HID keyboards, mice and tablets (polled);
+    │                             class drivers' bulk and interrupt endpoints
+    ├── dev/usbnet.c              USB network devices: CDC-ECM, CDC-NCM, RNDIS
+    ├── dev/pci.c                 PCI: every function, found through the bridges; claims, names
+    ├── dev/bootlog.c             the boot log: COM1 kept, written to ~/.log/boot-N.log
+    ├── dev/iommu.c               VT-d turned off if the firmware left it on
+    ├── dev/i2c_dw.c              Intel LPSS DesignWare I2C masters (polled)
+    ├── dev/i2c_hid.c             HID over I2C: the touchpad, found through ACPI's bytes
+    ├── dev/hid.c, touchpad.c     HID report descriptors; a precision touchpad's gestures
     ├── dev/serial.c              16550 UART driver (compiled into BOTH halves)
     ├── dev/serial_tx.c, serial_input.c   COM1 output ring; COM1 as a keyboard
     ├── term/                     the terminal emulator, glyphs, themes, fonts
@@ -82,8 +92,10 @@ project/
     ├── dev/ahci.c                PCI configuration space; SATA disks (polled)
     ├── proc/proc.c               processes: ELF, address spaces, ring 3, system calls
     ├── arch/x86_64/smp.c         the other CPUs started (ap_boot.asm: their trampoline)
-    ├── net/e1000.c               the network card: Intel e1000 / e1000e, polled
-    ├── net/net.c                 Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, SNTP
+    ├── net/e1000.c               a network card: Intel e1000 / e1000e, polled
+    ├── net/rtl8168.c             a network card: Realtek RTL8111/8168, polled
+    ├── net/net.c                 Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, SNTP;
+    │                             which card is used
     ├── net/tcp.c                 TCP: connections out and in, retransmission, windows
     ├── net/httpd.c               serve: a folder shared over HTTP, uploads too
     ├── net/ssh.c                 ssh: SSH 2, curve25519, aes128-ctr, known_hosts, a pty
@@ -110,7 +122,10 @@ project/
     ├── lib/crypto.c              SHA-2, HMAC, HKDF, X25519, ChaCha20-Poly1305, AES-GCM
     └── link.ld                   loaded at 0x100000, linked at
                                   0xFFFFFFFF80100000; section layout
-tools/                            check.py (the make check harness), bdf2c.py, homefs.py (reads home.img)
+tools/                            check.py (the make check harness), drive.py (a scripted session),
+                                  bdf2c.py, homefs.py (reads home.img); test/: host tests of the
+                                  RTL8168 driver (a simulated chip), the HID parser and gestures,
+                                  and the ACPI search for I2C devices
 rootfs/                           the initrd: /etc/nyshrc, /home/root, the fonts
 userland/                         user programs: lib/ (crt0, libc), bin/ (into /bin)
 ```
@@ -238,6 +253,14 @@ the terminal on the framebuffer, the keyboard, mouse and serial input - set up
 with interrupts closed, see the comment there - the serial writer, and the
 shell task; `kernel_main`, the task "main" since `sched_init()`, then ends.
 The README's "Flow" section has the sequence with what each step does.
+
+Drivers for hardware QEMU does not have (the RTL8168, the LPSS I2C
+touchpad, Smart Sound) are brought up by tasks after boot, never by
+waiting in this function, and log every step; `bootlog_init()` keeps
+everything sent to COM1 from the first line, and `bootlog_start()`, once
+the home is mounted, writes it to `~/.log/boot-N.log`.
+`NYRF_TEST_IOMMU` turns VT-d on with an empty table before `iommu_init()`
+turns it off, to test that path under QEMU's intel-iommu.
 
 `NYRF_TEST_FAULT=1..6` (via `KERNEL_CFLAGS_EXTRA`) provokes, in turn: #DE,
 #PF on an unmapped address, #PF writing into `.text`, #PF executing from

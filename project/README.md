@@ -70,11 +70,12 @@ keep timing bounded, and every timing-relevant path is measured.
 
 ```
 _start (low)                      boot page tables, jump to the higher half, own stack
-  -> kernel_main
+  -> kernel_main                  from its first line, everything on COM1 kept for the boot log
   -> gdt_init, idt_init           our tables; 0-31 fatal, 32-255 dispatched
   -> pmm_init, vmm_init           bitmap over the memory map; our own page tables
   -> heap_self_test               kmalloc/kfree: size classes, guard pages
   -> acpi_init                    RSDP -> XSDT -> MADT, HPET
+  -> iommu_init                   VT-d off, if the firmware left it on
   -> pic_disable, lapic_init      8259 masked, local APIC on, IPI self-test
   -> hpet_init                    the ruler (or the PIT, if there is none)
   -> timer_init                   TSC and LAPIC timer calibrated, 5 x 10 ms;
@@ -84,6 +85,9 @@ _start (low)                      boot page tables, jump to the higher half, own
                                   periods, deadline misses, switch cost
   -> vfs_init                     ramfs at /, the initrd unpacked into it
   -> persist_init                 AHCI, NVMe; /home/root restored from its disk, if any
+  -> bootlog_start                the log into ~/.log/boot-N.log, from a task
+  -> net_init, sound_init, usb_init, i2c_init   the PCI cards (RTL8168 brought up by a
+                                  task); HD Audio; xHCI and its devices; the touchpad's task
   -> ioapic_init                  every pin masked until a driver opens it
   -> term_init                    the framebuffer becomes a 105x31 grid of 12x24 cells
   -> ps2kbd_init, ps2mouse_init, serial_input_init   IRQ 1, 12 and 4
@@ -257,7 +261,8 @@ status bar](terminal.png)
   reports an absolute position. Devices can be plugged in and pulled out
   while it runs, and `usb` lists them. It is polled every 2 ms, like the disk
   and the network card. Hubs are not followed yet, so a keyboard behind one
-  is not seen.
+  is not seen. Other devices go to class drivers: phones and Ethernet
+  dongles become network cards ([real hardware](#real-hardware-a-laptop)).
 - **The status bar** is the live measurement display of feature 7, as
   Powerline segments. It shows uptime, the title, the number of tasks, the CPU
   load with a history whose bars are coloured by their own load, the worst tick
@@ -338,7 +343,7 @@ status, rather than guessing from prompt text.
 | shell | `help`, `history`, `alias`, `unalias`, `export`, `env`, `which`, `time`, `repeat`, `echo`, `clear`, `reset`, `true`, `false`, `exit` |
 | text | `grep [-vcni]` (smart case), `head`, `tail`, `wc`, `nl`, `sort [-nr]`, `less` (a pager, with `/` to search), `watch [-n ms]` |
 | look | `theme`, `font`, `prompt`, `plugin`, `colors`, `glyphs`, `cursor`, `pattern` (POC 1's test pattern) |
-| system | `fetch` (with the logo), `uptime`, `date`, `cal`, `clock`, `cpu`, `mem`, `reboot`, `shutdown` |
+| system | `fetch` (with the logo), `uptime`, `date`, `cal`, `clock`, `cpu`, `mem`, `lspci`, `hwinfo`, `dmesg`, `usb`, `reboot`, `shutdown` |
 | scheduler | `ps`, `top` (a live monitor), `spin`, `rt`, `kill`, `stats`, `bench`, `sleep` |
 | files | `ls` (icons, colours, `-l`), `cd`, `pwd`, `cat`, `mkdir`, `rm`, `cp`, `mv`, `tree`, `find`, `stat`, `du`, `df`, `sync`, `source`, `edit` (a full-screen editor) |
 | desktop | `desktop on` or `off`, `open` (an app, a folder, a file: `open .`), `wallpaper`, `notify` |
@@ -580,12 +585,23 @@ why the descriptors are now written already marked accessed.
 [`kernel/net/`](kernel/net/) is a network stack written from the Ethernet
 frame up, with no code taken from anywhere.
 
-- **The card** ([`e1000.c`](kernel/net/e1000.c)) is Intel's e1000 family:
-  the 82540EM that QEMU and VirtualBox emulate, and the 82574L. It uses two
-  rings of 64 legacy descriptors. It is polled, not interrupt-driven: the
-  82540EM has no MSI, and the network task looks at the receive ring, which
-  is plain memory, every tick while traffic flows and every 10 ticks
-  otherwise.
+- **The cards**, each polled, not interrupt-driven: the network task looks
+  at the receive ring, which is plain memory, every tick while traffic
+  flows and every 10 ticks otherwise.
+  - Intel's e1000 family ([`e1000.c`](kernel/net/e1000.c)), the 82540EM
+    that QEMU and VirtualBox emulate, and the 82574L: two rings of 64
+    legacy descriptors.
+  - Realtek's RTL8111/8168 ([`rtl8168.c`](kernel/net/rtl8168.c)), the
+    Ethernet port of most laptops (see [real hardware](#real-hardware-a-laptop)).
+  - USB network devices ([`usbnet.c`](kernel/dev/usbnet.c)): a phone
+    tethering over RNDIS or CDC-NCM, a dongle over CDC-ECM.
+
+  A driver hands its card to the stack with `net_attach()`, and a USB one
+  takes it back with `net_detach()` when it is pulled out. The stack uses
+  the first card, in the order they came, that has a link, and moves to
+  another when that one loses its link; a new card or a link that comes
+  back means asking DHCP again, since it may be another network. `netinfo`
+  lists the cards, which is in use and their links.
 - **The stack** ([`net.c`](kernel/net/net.c)): Ethernet, ARP with a cache,
   IPv4, ICMP (it answers pings and sends them), UDP sockets, a DHCP client
   that renews its lease, a DNS resolver with a cache, and SNTP.
@@ -671,6 +687,108 @@ real network anyone who can reach the address could read and add files,
 so it runs only until `serve stop`. Tested from the host: listings, a
 76.8 KB binary upload that comes back byte for byte, `PUT`, and both
 escapes refused with 403.
+
+## Real hardware: a laptop
+
+The machine this is meant to run on next is an HP 240 G9: Alder Lake-P, a
+Realtek RTL8111H Ethernet port, an ELAN touchpad on I2C, Intel Smart
+Sound with a Realtek ALC236, an NVMe SSD, a PS/2 keyboard. QEMU emulates
+none of the first three, so each driver for them logs every step with
+what it read, and the log of every boot is kept on disk to bring back.
+
+**The boot log** ([`bootlog.c`](kernel/dev/bootlog.c)). Every byte the
+kernel sends to COM1 is also kept from its first line, with the
+terminal's colours and cursor movements taken out, so it reads as plain
+text. Once the home directory is mounted, a task writes it to
+`~/.log/boot-N.log`, one more than the last, keeping the five newest; it
+appends what is new every two seconds at first and every five after, and
+before a reboot. The shell's session is mirrored to COM1 too, so running
+`hwinfo` before rebooting into Windows puts its answer in the file. `dmesg`
+shows the kernel's lines, `dmesg -a` all of it.
+
+**Looking at the machine.** `lspci [-v]` lists every PCI function - found
+by following the bridges from bus 0, so a device behind a root port is
+seen whatever bus it is on - with its class, name and the driver that
+took it. `hwinfo` gives the CPU, memory, display, disks, network cards
+and links, USB devices, I2C controllers and touchpad, the sound codec,
+and the PCI devices with no driver (the Wi-Fi card, an RTL8852BE, which
+is left alone). `netinfo` and `usbnet` show the network side.
+
+**The IOMMU** ([`iommu.c`](kernel/dev/iommu.c)). Every driver gives devices
+physical addresses, so if the firmware left Intel VT-d's translation or
+its protected memory regions on, they are turned off at boot, as Linux
+does when it does not use the IOMMU. Tested with QEMU's intel-iommu, with
+translation turned on first.
+
+**Ethernet: the RTL8168** ([`rtl8168.c`](kernel/net/rtl8168.c)), written from
+what Linux's r8169 and FreeBSD's re(4) do. The chip's version is read
+from TxConfig (XID 0x541 is the 8168H); from the 8168G on, the receiver
+is gated while the FIFOs drain and the chip is taken back from its
+out-of-band firmware; the MAC address comes from ERI 0xE0; then a reset,
+two rings of 256 descriptors, the registers Linux's `rtl_hw_start` sets
+(ASPM and clock requests off, the 8168G/H FIFO sizes, the receiver
+ungated) and the PHY through its OCP window, reset and negotiating. It
+is brought up by a task after boot, with a bound on every wait.
+[`tools/test/rtl8168_sim.c`](tools/test/rtl8168_sim.c) compiles the driver
+on the host against a simulated chip and checks the bring-up, the
+registers it leaves, the link, a thousand frames each way across the
+rings' ends, full rings and damaged frames; on the chip itself it is
+untested.
+
+**USB networking** ([`usbnet.c`](kernel/dev/usbnet.c)), the way to a network
+that can be tested today. The xHCI driver offers every device that is
+not a keyboard or a pointer to class drivers, each of its configurations
+in turn (a dongle's CDC one usually comes after its maker's own), with
+bulk and interrupt endpoints and recovery from a halted one. This one
+speaks:
+- **CDC-ECM**, one frame per transfer: USB Ethernet dongles (the RTL8153
+  ones among them) and QEMU's usb-net;
+- **CDC-NCM**, frames gathered into blocks: newer Android phones;
+- **RNDIS**, each frame behind a header, set up with control messages:
+  Android's classic USB tethering.
+
+Where a device offers several, ECM is taken, then NCM, then RNDIS;
+`usbnet prefer rndis` changes that for the next one plugged in. Tested in
+QEMU with `-device usb-net` on qemu-xhci and no other card: as ECM and,
+after `usbnet prefer rndis` and the device unplugged and plugged again,
+as RNDIS - DHCP, ping, HTTPS, and Wikipedia's 968 KiB USB article.
+NCM has no device in QEMU. The xHCI driver takes the chipset's
+controller, at 00:14.0, when a machine has a second one for Thunderbolt.
+
+**The touchpad** ([`i2c_dw.c`](kernel/dev/i2c_dw.c), [`i2c_hid.c`](kernel/dev/i2c_hid.c),
+[`hid.c`](kernel/dev/hid.c), [`touchpad.c`](kernel/dev/touchpad.c)). It is on
+I2C: a DesignWare I2C master behind the chipset's LPSS, polled, and on it
+a device speaking HID over I2C. With no AML interpreter, ACPI's tables
+are searched by their bytes for each Device's I2cSerialBus resource and
+what its `_INI` stores into it (HP's firmware picks the touchpad's maker
+at run time); this laptop's own tables, read from Windows' registry, give
+"ELAN0794 at 0x15 on \_SB.PC00.I2C1, 400 kHz, HID descriptor at 0001" -
+where Windows has it. Those are tried first, then the usual addresses,
+never one ACPI gives to another kind of device (this machine has power
+monitors at 0x15 on another bus). The device is reset, its report
+descriptor parsed, and a precision touchpad switched to reporting
+contacts: one finger moves the pointer, two scroll, a tap clicks, a
+two-finger tap right-clicks, the pad pressed clicks. Its interrupt line
+is a GPIO pin of a controller not driven here, so it is read 125 times a
+second instead, and how it answers that is logged.
+[`tools/test/hid_test.c`](tools/test/hid_test.c) checks the parser and the
+gestures with Microsoft's sample precision touchpad descriptor, and
+[`tools/test/acpi_i2c_test.c`](tools/test/acpi_i2c_test.c) runs the ACPI
+search over table files.
+
+**Sound.** The Smart Sound controller calls itself a multimedia device
+(class 0x0401), not HD Audio, so [`sound.c`](kernel/dev/sound.c) now takes
+the Smart Sound controllers by their IDs and does what Linux does for
+them as HD Audio: snooping on, clock gating off while the link resets,
+the link powered at a clock other than 6 MHz. A codec with speakers and
+a headphone jack has both driven, and the speakers go quiet while
+headphones are in.
+
+**On the laptop**, after booting nyrf: plug in an Ethernet cable, or
+connect a phone by USB and turn on USB tethering (Android: Settings,
+Network, Hotspot and tethering, USB tethering), and check with `netinfo`;
+run `hwinfo`; then reboot into Windows and send `~/.log/boot-N.log` from
+the home partition.
 
 ## The web
 
@@ -1051,7 +1169,15 @@ a calibration error that a 10 ms window cannot.
 | `kernel/fs/vfs.c`, `ramfs.c`, `tar.c` | the VFS, the RAM filesystem at `/`, the initrd's unpacker |
 | `kernel/fs/fat32.c`, `persist.c` | FAT32 with long names; the home directory on a disk |
 | `kernel/dev/ahci.c`, `nvme.c` | PCI configuration; SATA disks through AHCI, and NVMe drives |
-| `kernel/dev/xhci.c` | USB: the xHCI controller, keyboards, mice, tablets |
+| `kernel/dev/xhci.c` | USB: the xHCI controller, keyboards, mice, tablets; class drivers' endpoints |
+| `kernel/dev/usbnet.c` | USB network devices: CDC-ECM, CDC-NCM, RNDIS |
+| `kernel/dev/pci.c` | PCI: every function, through the bridges; claims and names, for lspci |
+| `kernel/dev/bootlog.c` | the boot log: COM1 kept, written to `~/.log/boot-N.log` |
+| `kernel/dev/iommu.c` | Intel VT-d, turned off if the firmware left it on |
+| `kernel/dev/i2c_dw.c`, `i2c_hid.c` | Intel LPSS DesignWare I2C; HID over I2C, the touchpad, found through ACPI |
+| `kernel/dev/hid.c`, `touchpad.c` | HID report descriptors; a precision touchpad's contacts as pointer events |
+| `kernel/shell/cmd_hw.c` | lspci, hwinfo, netinfo, usbnet, dmesg |
+| `tools/test/*.c` | host tests: the RTL8168 against a simulated chip, the HID parser and gestures, the ACPI I2C search |
 | `kernel/gfx/gfx.c`, `raster.c`, `ttf.c` | surfaces and drawing; paths; TrueType and text |
 | `kernel/gfx/png.c`, `kernel/lib/zlib.c` | PNG both ways; inflate (raw, zlib, gzip) and deflate |
 | `kernel/gfx/jpeg.c` | JPEG, baseline and progressive |
@@ -1059,7 +1185,7 @@ a calibration error that a 10 ms window cannot.
 | `kernel/arch/x86_64/smp.c`, `ap_boot.asm` | the other CPUs: started, and given programs |
 | `userland/` | the C library and the programs in `/bin` |
 | `kernel/web/html.c`, `css.c`, `layout.c` | the web engine: tree, styles, boxes |
-| `kernel/net/*.c`, `kernel/lib/crypto.c`, `pubkey.c` | the network stack, TLS 1.3 and 1.2, certificates |
+| `kernel/net/*.c`, `kernel/lib/crypto.c`, `pubkey.c` | the network stack and its cards (e1000, RTL8168), TLS 1.3 and 1.2, certificates |
 | `kernel/gui/gui.c`, `wm.c`, `desktop.c` | the compositor; windows; wallpaper, top bar, dock, toasts |
 | `kernel/gui/launcher.c`, `icons.c`, `widgets.c` | the launcher; icons; the pieces apps share |
 | `kernel/gui/app_*.c` | the apps, one file each |
