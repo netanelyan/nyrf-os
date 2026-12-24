@@ -91,4 +91,31 @@ void aes128ctr_xor(aes128ctr_t *c, uint8_t *data, size_t n);
 
 void random_bytes(void *out, size_t n);
 
+/* -- for Wi-Fi (kernel/net/wifi/): WPA2 is built on SHA-1 and on AES a block at a time -- */
+
+/* SHA-1 (FIPS 180-4). Broken for signatures, as TLS knows; WPA2 uses it
+ * only inside HMAC, where it still holds. */
+typedef struct {
+    uint32_t h[5];
+    uint64_t len;
+    uint8_t  buf[64];
+    size_t   n;
+} sha1_t;
+
+void sha1_init(sha1_t *s);
+void sha1_update(sha1_t *s, const void *p, size_t n);
+void sha1_final(sha1_t *s, uint8_t out[20]); /* s is used up */
+void sha1(const void *p, size_t n, uint8_t out[20]);
+void hmac_sha1(const uint8_t *key, size_t klen, const void *msg, size_t n, uint8_t out[20]);
+
+/* AES-128 on one block, for the modes built on it elsewhere: CCM and the
+ * key wrap. decrypt is the inverse cipher, on the same round keys. */
+typedef struct {
+    uint32_t rk[44];
+} aes128_t;
+
+void aes128_init(aes128_t *a, const uint8_t key[16]);
+void aes128_encrypt(const aes128_t *a, const uint8_t in[16], uint8_t out[16]);
+void aes128_decrypt(const aes128_t *a, const uint8_t in[16], uint8_t out[16]);
+
 #endif /* NYRF_CRYPTO_H */

@@ -112,7 +112,16 @@ project/
     ├── net/e1000.c               a network card: Intel e1000 / e1000e, polled
     ├── net/rtl8168.c             a network card: Realtek RTL8111/8168, polled
     ├── net/net.c                 Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, SNTP;
-    │                             which card is used
+    │                             which card is used (a cable before Wi-Fi)
+    ├── net/wifi/                 the 802.11 station, the station side of wifi.h:
+    │     station.c               its task: scan, join, beacon loss, rejoin; the API
+    │                             the shell and desktop call; ~/.config/wifi
+    │     frames.c                beacons read (security, and why not), requests written
+    │     eapol.c                 the supplicant: four-way and group key handshakes
+    │     data.c                  data frames <-> Ethernet, CCMP, the "wifi" nic_t
+    │     wpa_crypto.c            PSK, PRF, MIC, key wrap, CCM/CCMP; the test vectors
+    │     hwsim.c                 the tests' radio: QEMU's RTL8139 wired to
+    │                             tools/wifi_ap_sim.py
     ├── net/tcp.c                 TCP: connections out and in, retransmission, windows
     ├── net/httpd.c               serve: a folder shared over HTTP, uploads too
     ├── net/ssh.c                 ssh: SSH 2, curve25519, aes128-ctr, known_hosts, a pty
@@ -145,6 +154,8 @@ project/
     ├── gui/wm.c                  windows: focus, frames, drag, resize, snap, animation
     ├── gui/desktop.c             wallpapers, the top bar, the dock, toasts
     ├── gui/osd.c                 the volume and brightness overlay; the media keys
+    ├── gui/wifi_menu.c           the top bar's Wi-Fi icon and menu, the password
+    │                             dialog; the pieces Settings' Wi-Fi page draws too
     ├── gui/launcher.c, icons.c, widgets.c   search; icons; shared widgets
     ├── gui/switcher.c            Alt+Tab: every window as it looks, to pick from
     ├── gui/app_web.c             Web: the browser - tabs, forms, selection, menus
@@ -178,9 +189,11 @@ project/
     ├── net/claude.c              Claude over the Messages API, streamed
     ├── lib/string.c, fmt.c       mem*/str* and a freestanding vsnprintf
     ├── lib/zlib.c                inflate (raw, zlib, gzip), deflate, CRC-32, Adler-32
-    ├── lib/crypto.c              SHA-2, HMAC, HKDF, X25519, ChaCha20-Poly1305, AES-GCM
+    ├── lib/crypto.c              SHA-2, HMAC, HKDF, X25519, ChaCha20-Poly1305, AES-GCM;
+    │                             SHA-1 and AES a block at a time, for Wi-Fi
     ├── lib/pkg.c                 packages: indexes, download, SHA-256, unpack into ~/.local, records
     ├── shell/cmd_pkg.c           pkg: update, search, info, install, remove, upgrade, list, source
+    ├── shell/cmd_wifi.c          wifi: scan, join, leave, on, off, known, forget
     └── link.ld                   loaded at 0x100000, linked at
                                   0xFFFFFFFF80100000; section layout
 tools/                            check.py (the make check harness), drive.py (a
@@ -192,10 +205,13 @@ tools/                            check.py (the make check harness), drive.py (a
                                   FAT32 images, the USB image, manifests),
                                   installtest.py and fakeboot.c (make check-install),
                                   the installers: install-windows.ps1,
-                                  uninstall-windows.ps1, install-linux.sh; test/:
-                                  host tests of the RTL8168 driver (a simulated
-                                  chip), the HID parser and gestures, and the ACPI
-                                  search for I2C devices; webtest/: pages that prove
+                                  uninstall-windows.ps1, install-linux.sh;
+                                  wifi_ap_sim.py (access points and a LAN on a
+                                  simulated air) and wifitest.py (make check-wifi);
+                                  test/: host tests of the RTL8168 driver (a simulated
+                                  chip), the HID parser and gestures, the ACPI
+                                  search for I2C devices, and WPA2's cryptography
+                                  against its test vectors; webtest/: pages that prove
                                   scripts run in Web; sse_check.py: only script.c
                                   enters SSE code
 tools/pixfont2c.py                pixel TrueType fonts into bitmaps (Last Ember's Tiny5 and Jersey 15)

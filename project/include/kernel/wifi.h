@@ -93,4 +93,23 @@ int  wifi_join(const char *ssid, const char *psk);
 int  wifi_leave(void);
 int  wifi_set_power(int on);
 
+/* -- more of the station (kernel/net/wifi/station.c) ------------------------------------ */
+
+/* From net_init_cards(): the radios' drivers probed - the simulated one
+ * always, the real ones (rtw89_probe()) unless real is 0, in safe mode. */
+void wifi_init(int real);
+/* The radio, in words ("Realtek RTL8852BE"), or NULL without one. */
+const char *wifi_model(void);
+/* Scans finished so far: one more when wifi_scan()'s is done. */
+int  wifi_scans(void);
+/* The network joined, or being joined again: 1 and *out, or 0. */
+int  wifi_current(wifi_network_t *out);
+/* Why a network heard cannot be joined, in words ("WPA3 (SAE) is not
+ * supported yet"), or NULL if it can. */
+const char *wifi_why_not(const char *ssid);
+/* The remembered networks, the latest joined first; and one forgotten
+ * (left, too, if it is the one joined). */
+int  wifi_known(char (*ssid)[33], int max);
+int  wifi_forget(const char *ssid);
+
 #endif /* NYRF_WIFI_H */

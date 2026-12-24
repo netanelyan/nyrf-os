@@ -208,6 +208,8 @@ extern const command_t cmds_gui[];
 extern const int       cmds_gui_count;
 extern const command_t cmds_net[];
 extern const int       cmds_net_count;
+extern const command_t cmds_wifi[];
+extern const int       cmds_wifi_count;
 extern const command_t cmds_archive[];
 extern const int       cmds_archive_count;
 extern const command_t cmds_audio[];

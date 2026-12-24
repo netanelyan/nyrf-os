@@ -937,3 +937,171 @@ void md5_final(md5_t *m, uint8_t out[16])
         }
     }
 }
+
+/* -- SHA-1, for Wi-Fi ------------------------------------------------------------------------------ */
+
+static void sha1_block(sha1_t *s, const uint8_t *b)
+{
+    uint32_t w[80];
+    for (int i = 0; i < 16; i++) {
+        w[i] = be32(b + 4 * i);
+    }
+    for (int i = 16; i < 80; i++) {
+        w[i] = rotl32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    }
+    uint32_t a = s->h[0], bb = s->h[1], c = s->h[2], d = s->h[3], e = s->h[4];
+    for (int i = 0; i < 80; i++) {
+        uint32_t f, k;
+        if (i < 20) {
+            f = (bb & c) | (~bb & d), k = 0x5A827999;
+        } else if (i < 40) {
+            f = bb ^ c ^ d, k = 0x6ED9EBA1;
+        } else if (i < 60) {
+            f = (bb & c) | (bb & d) | (c & d), k = 0x8F1BBCDC;
+        } else {
+            f = bb ^ c ^ d, k = 0xCA62C1D6;
+        }
+        const uint32_t t = rotl32(a, 5) + f + e + k + w[i];
+        e = d, d = c, c = rotl32(bb, 30), bb = a, a = t;
+    }
+    s->h[0] += a, s->h[1] += bb, s->h[2] += c, s->h[3] += d, s->h[4] += e;
+}
+
+void sha1_init(sha1_t *s)
+{
+    static const uint32_t h0[5] = { 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0 };
+    memcpy(s->h, h0, sizeof(s->h));
+    s->len = 0;
+    s->n   = 0;
+}
+
+void sha1_update(sha1_t *s, const void *p, size_t n)
+{
+    const uint8_t *b = p;
+    s->len += n;
+    while (n > 0) {
+        if (s->n == 0 && n >= 64) {
+            sha1_block(s, b);
+            b += 64, n -= 64;
+            continue;
+        }
+        const size_t k = 64 - s->n < n ? 64 - s->n : n;
+        memcpy(s->buf + s->n, b, k);
+        s->n += k, b += k, n -= k;
+        if (s->n == 64) {
+            sha1_block(s, s->buf);
+            s->n = 0;
+        }
+    }
+}
+
+void sha1_final(sha1_t *s, uint8_t out[20])
+{
+    /* The padding in place, not a byte at a time: PBKDF2 finishes 8192
+     * of these for one passphrase. */
+    const uint64_t bits = s->len * 8;
+    s->buf[s->n++]      = 0x80;
+    if (s->n > 56) {
+        memset(s->buf + s->n, 0, 64 - s->n);
+        sha1_block(s, s->buf);
+        s->n = 0;
+    }
+    memset(s->buf + s->n, 0, 56 - s->n);
+    for (int i = 0; i < 8; i++) {
+        s->buf[56 + i] = (uint8_t)(bits >> (56 - 8 * i));
+    }
+    sha1_block(s, s->buf);
+    for (int i = 0; i < 5; i++) {
+        put_be32(out + 4 * i, s->h[i]);
+    }
+}
+
+void sha1(const void *p, size_t n, uint8_t out[20])
+{
+    sha1_t s;
+    sha1_init(&s);
+    sha1_update(&s, p, n);
+    sha1_final(&s, out);
+}
+
+void hmac_sha1(const uint8_t *key, size_t klen, const void *msg, size_t n, uint8_t out[20])
+{
+    uint8_t k[64] = { 0 }, pad[64];
+    if (klen > 64) {
+        sha1(key, klen, k);
+    } else {
+        memcpy(k, key, klen);
+    }
+    sha1_t s;
+    for (int i = 0; i < 64; i++) {
+        pad[i] = k[i] ^ 0x36;
+    }
+    sha1_init(&s);
+    sha1_update(&s, pad, 64);
+    sha1_update(&s, msg, n);
+    uint8_t inner[20];
+    sha1_final(&s, inner);
+    for (int i = 0; i < 64; i++) {
+        pad[i] = k[i] ^ 0x5C;
+    }
+    sha1_init(&s);
+    sha1_update(&s, pad, 64);
+    sha1_update(&s, inner, 20);
+    sha1_final(&s, out);
+}
+
+/* -- AES-128 a block at a time, for Wi-Fi ---------------------------------------------------------- */
+
+static uint8_t inv_sbox[256];
+static int     inv_sbox_ready;
+
+void aes128_init(aes128_t *a, const uint8_t key[16])
+{
+    if (!inv_sbox_ready) {
+        /* The inverse S-box, from the S-box: the same table, read backwards. */
+        for (int i = 0; i < 256; i++) {
+            inv_sbox[sbox[i]] = (uint8_t)i;
+        }
+        inv_sbox_ready = 1;
+    }
+    aes_expand(a->rk, key);
+}
+
+void aes128_encrypt(const aes128_t *a, const uint8_t in[16], uint8_t out[16])
+{
+    aes_encrypt(a->rk, in, out);
+}
+
+void aes128_decrypt(const aes128_t *a, const uint8_t in[16], uint8_t out[16])
+{
+    const uint32_t *rk = a->rk;
+    uint8_t         s[16];
+    for (int i = 0; i < 16; i++) {
+        s[i] = in[i] ^ (uint8_t)(rk[40 + i / 4] >> (24 - 8 * (i % 4)));
+    }
+    for (int round = 9; round >= 0; round--) {
+        uint8_t t[16];
+        for (int i = 0; i < 16; i++) { /* InvShiftRows and InvSubBytes together */
+            t[i] = inv_sbox[s[(i + 16 - 4 * (i % 4)) % 16]];
+        }
+        for (int i = 0; i < 16; i++) {
+            t[i] ^= (uint8_t)(rk[4 * round + i / 4] >> (24 - 8 * (i % 4)));
+        }
+        if (round > 0) {
+            /* InvMixColumns, as a step of its own and then MixColumns:
+             * {0e,0b,0d,09} is {02,03,01,01} times {05,00,04,00}. */
+            for (int c = 0; c < 4; c++) {
+                uint8_t      *col = t + 4 * c;
+                const uint8_t u = xtime(xtime(col[0] ^ col[2])), v = xtime(xtime(col[1] ^ col[3]));
+                col[0] ^= u, col[1] ^= v, col[2] ^= u, col[3] ^= v;
+                const uint8_t a0 = col[0], a1 = col[1], a2 = col[2], a3 = col[3], all = a0 ^ a1 ^ a2 ^ a3;
+                col[0] ^= all ^ xtime(a0 ^ a1);
+                col[1] ^= all ^ xtime(a1 ^ a2);
+                col[2] ^= all ^ xtime(a2 ^ a3);
+                col[3] ^= all ^ xtime(a3 ^ a0);
+            }
+        }
+        memcpy(s, t, 16);
+    }
+    memcpy(out, s, 16);
+}
