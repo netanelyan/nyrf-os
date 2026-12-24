@@ -116,10 +116,12 @@ stick your home directory lasts only until you switch off.
    bcdedit /set {fwbootmgr} bootsequence {the id the installer printed}
    ```
 
-If the firmware ignores the new entry (some HP models only boot Windows'
-own path), use F9 > "Boot From EFI File" and pick
-`EFI\nyrf\nyrfboot.efi`, or add it in BIOS Setup under Advanced > Boot
-Options > Customized Boot.
+If the firmware ignores the new entry (some HP models boot only Windows'
+own path), use F9 > "Boot From EFI File", if it is offered, and pick
+`EFI\nyrf\nyrfboot.efi`; or, where BIOS Setup has a "Customized Boot"
+option under its boot options, give it that path. Or run the installer
+with `-First`, which puts nyrf's entry first. This has not yet been tried
+on the 240 G9 itself.
 
 ## Installing from Linux
 

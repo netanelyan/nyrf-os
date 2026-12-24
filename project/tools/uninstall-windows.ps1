@@ -127,7 +127,7 @@ foreach ($e in $entries) { Say "  remove the firmware boot entry $e" }
 Say '  remove \EFI\nyrf from the EFI system partition'
 if ($RemovePartitions) {
     foreach ($p in $nyrfParts) { Say "  delete partition $($p.PartitionNumber) of disk $($p.DiskNumber), and all on it" }
-    if ($GiveBackTo) { Say "  grow $($GiveBackTo): over the space freed, if it lies right after it" }
+    if ($GiveBackTo -and $nyrfParts.Count -gt 0) { Say "  grow $($GiveBackTo): over the space freed, if it lies right after it" }
 } else {
     Say '  keep nyrf-system and nyrf-home (-RemovePartitions deletes them)'
 }
@@ -165,7 +165,7 @@ if ($RemovePartitions) {
             Remove-Partition -DiskNumber $p.DiskNumber -PartitionNumber $p.PartitionNumber -Confirm:$false
         }
     }
-    if ($GiveBackTo) {
+    if ($GiveBackTo -and $nyrfParts.Count -gt 0) {
         Step "grow $($GiveBackTo): over the free space after it" {
             $max = (Get-PartitionSupportedSize -DriveLetter $GiveBackTo).SizeMax
             Resize-Partition -DriveLetter $GiveBackTo -Size $max

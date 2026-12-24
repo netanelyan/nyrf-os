@@ -83,7 +83,9 @@ _start (low)                      boot page tables, jump to the higher half, own
   -> sched_init, sched_self_test  this context becomes "main"; fairness,
                                   periods, deadline misses, switch cost
   -> vfs_init                     ramfs at /, the initrd unpacked into it
-  -> persist_init                 AHCI, NVMe; /home/root restored from its disk, if any
+  -> sysvol_init                  AHCI, NVMe, their partitions; nyrf-system on /system,
+                                  when the loader booted an installed system
+  -> persist_init                 /home/root restored from its disk or partition, if any
   -> ioapic_init                  every pin masked until a driver opens it
   -> term_init                    the framebuffer becomes a 105x31 grid of 12x24 cells
   -> ps2kbd_init, ps2mouse_init, serial_input_init   IRQ 1, 12 and 4
@@ -380,9 +382,10 @@ The image opens on the host as it is: `python tools/homefs.py home.img ls
 -R`, `cat` or `get DIR`, or mtools (`mdir -i home.img ::`), or a loop mount.
 Linux's `fsck.fat` finds it clean. A disk in the format this kernel used
 before, ustar snapshots behind a `NYRFHOME` superblock, is read once and
-converted. Any other disk is never written: the disk booted from has a
-partition table, and is left alone. Delete `home.img` for a home directory
-as the initrd has it.
+converted. A disk with a partition table is never chosen this way: an
+installed nyrf keeps its home on a partition of its own, nyrf-home (see
+[Installing](#installing)). Delete `home.img` for a home directory as the
+initrd has it.
 
 **NVMe drives** count as disks too ([`kernel/dev/nvme.c`](kernel/dev/nvme.c)),
 since a laptop of today has no SATA. The controller is found on PCI and
@@ -394,7 +397,7 @@ the driver's own pages named in a PRP list. Like the AHCI driver it polls,
 watching each completion's phase bit. The same rule picks the home disk:
 an NVMe drive with a FAT32 volume across it, or a blank one, which is
 formatted. A drive with a partition table, such as one with Windows on it,
-is never written. Tested in QEMU (`-device nvme`): a blank 64 MiB drive
+is written only inside nyrf's own partitions. Tested in QEMU (`-device nvme`): a blank 64 MiB drive
 was formatted and given the home on the first boot. On the next boot it was
 mounted again, and a note and a 1 MB song copied to it read back. The image
 opens on the host with `homefs.py`, every byte in place.
@@ -409,6 +412,193 @@ no archive can write outside where it is unpacked. Checked both ways
 against Python's zipfile, tarfile and gzip: what nyrf makes opens there
 byte for byte, what they make unpacks here, and a zip whose entry was
 `../../evil.txt` leaves that entry out.
+
+## Installing
+
+nyrf installs beside Windows and Linux on a laptop's own disk, boots from a
+menu of its own, and updates itself. [`../INSTALL.md`](../INSTALL.md) is the
+guide for a person; this is how it works. The rule all of it follows: on a
+disk that holds other systems, nyrf writes only inside its own two
+partitions, and refuses rather than guesses.
+
+```
+GPT disk
+  EFI system partition   \EFI\nyrf\nyrfboot.efi: the loader, the one file nyrf adds there
+  ... Windows, recovery, XBOOTLDR, Linux: never written
+  nyrf-system   FAT32    \system\boot.cfg; \system\a\ and \system\b\, each
+                         kernel.elf, initrd.tar and manifest.txt: two "slots"
+  nyrf-home     FAT32    the home directory, /home/root
+```
+
+Both of nyrf's partitions are of type Microsoft basic data, so Windows reads
+them too, and each is known by its GPT name or its FAT label (Windows'
+tools cannot set the first). nyrf-system has the GPT attribute that keeps
+Windows from giving it a drive letter. The development layout is unchanged:
+`\kernel.elf` beside the loader on `build/esp`, the home on `home.img`, and
+`make run`, `make check` and `tools/drive.py` work as they did.
+
+**Partitions** ([`kernel/dev/part.c`](kernel/dev/part.c)). Every disk's table
+is read at boot. GPT's header and entry array are each checked by their
+CRC-32, and the backup at the end of the disk is read when the primary fails
+- after which nothing is written to that disk at all. Entries must lie in
+the usable area and must not overlap; one that does not makes the disk one
+nyrf does not understand, which it never writes. MBR tables are read for the
+listing. What a partition holds is guessed from its first sectors, as blkid
+does: FAT32 with its label, NTFS, BitLocker, exFAT, ext4, btrfs, LUKS, swap.
+A partition is a block device, a base and a length (`blkdev_t`, `part_read`,
+`part_write`), and nothing outside it can be reached through it. The FAT32
+driver now mounts any number of volumes, on partitions or on whole disks,
+each node knowing its own, and a volume can be made read-only.
+
+The guarantee is one check in `disk_write()`, the place every write to every
+disk passes: on a disk with a partition table, a write is refused - and
+logged - unless it lies wholly inside a partition opened for writing, and
+only two callers ever open one: `persist.c` for nyrf-home and `sysvol.c` for
+nyrf-system, each found by name, of the basic data type, holding FAT32, on a
+disk whose table checks out. Two partitions with the same name are a reason
+to use neither. A blank disk is formatted for a home only in the development
+layout, only when it has no table, and not when the backup GPT is still
+there at its end. `disks` (or `lsblk`; `-v` for GUIDs and sectors) lists all
+of it, and says which partitions nyrf writes.
+
+**The loader** ([`boot/system.c`](boot/system.c), [`boot/menu.c`](boot/menu.c)).
+The same `BOOTX64.EFI`, installed as `\EFI\nyrf\nyrfboot.efi`, looks on every
+FAT volume the firmware can read for `\system\boot.cfg`, preferring the one
+on its own disk (by the device path before the volume's hard drive node), and
+falls back to `\kernel.elf` beside itself. `boot.cfg` is lines of key=value,
+the same ones the kernel reads:
+
+```
+default=a      the slot that boots
+try=b          a slot an update asked to try; - for none
+tries=1        boots of it left
+failed=-       a slot whose try never came up, for update status
+timeout=3      seconds the loader waits for a key
+entry=nyrf     what boots when nobody presses one: nyrf, or another loader's path
+```
+
+A slot is fit to boot only when its `manifest.txt` names its `kernel.elf` and
+`initrd.tar` and both have the size and SHA-256 it gives ([`boot/sha256.c`](boot/sha256.c));
+the loader checks them before every boot. A try is counted down in `boot.cfg`
+before it boots, and if that cannot be written it is not tried at all, so a
+kernel that hangs gets no second go. A try whose count is used up was never
+confirmed: it is marked failed and the default boots. A slot that fails its
+check is skipped for the other, and the kernel is told that it fell back.
+The kernel learns all of it from four fields at the end of `boot_info_t`,
+trusted only behind a magic word of their own, since an update can bring a
+kernel newer than the loader: the slot, whether this boot is a try, the
+system partition's unique GUID (from the hard drive node of its device path),
+and the loader's version.
+
+`boot.cfg` is the one file the loader writes, through the firmware's FAT
+driver - the way systemd-boot counts its tries - and only on the system
+partition. It is written over in place, at least 512 bytes and never shorter
+than it was, so no cluster is freed or allocated; the kernel writes it the
+same way.
+
+The menu is text on the firmware's console: a countdown in which any key
+opens it, then nyrf's current and previous slots, every other system's
+loader found on a FAT volume - Windows Boot Manager, systemd-boot, a shim or
+a GRUB in any `\EFI\<name>\` - and the firmware's own settings, when
+OsIndicationsSupported offers them. Another loader is started as the
+firmware would start it, LoadImage on a device path built from its volume's,
+then StartImage, with the five-minute watchdog armed as the specification
+asks; if it returns, the menu comes back. D makes an entry the default.
+
+![The boot menu, opened during the countdown, in QEMU with OVMF](boot-menu.png)
+
+**Updates** ([`kernel/shell/cmd_update.c`](kernel/shell/cmd_update.c),
+[`kernel/fs/sysvol.c`](kernel/fs/sysvol.c)). The kernel mounts nyrf-system's
+`\system` on `/system`, read-only. `update` fetches a manifest - by default
+the latest GitHub release's, or `channel=` in `~/.config/update` or
+`boot.cfg` - with `http_request()`, which follows GitHub's redirects, and
+requires a certificate that checks out (`--insecure` to accept one that does
+not). Then, in an order that leaves the system bootable if it stops at any
+point:
+
+1. every file is downloaded into memory and checked against the manifest's
+   size and SHA-256; nothing is written before all of them match;
+2. the slot that is not running loses its manifest, so the loader will not
+   boot it half-written;
+3. its files are written, a bar showing the progress, then read back from
+   the disk and hashed again;
+4. its manifest is written, and `boot.cfg` is told to try it once.
+
+The slot written is never the default and never the one running; when the
+running one was picked by hand from the menu, update refuses. A release's
+manifest also names its own download URL (`base`), so a release published
+halfway through a download cannot mix two versions. After the reboot the
+loader counts the try and boots it; once its desktop has been up for five
+seconds, a task (`boot-ok`) makes it the default. `update status` shows both
+slots and what `boot.cfg` will do, `update check` compares versions, `update
+--from DIR|URL` installs from a folder (a release unpacked into the home) or
+another server, and `update rollback` cancels an update waiting for its
+reboot, or makes the other slot the default again once its files are checked.
+In the development layout update refuses: there is no slot to write. The
+version is compiled into the kernel and the loader (`make VERSION=`, by
+default `git describe`), and shown by `update status` and About.
+
+**Releases.** `make dist` leaves in `dist/` the kernel, the initrd, the
+loader, `manifest.txt` and `nyrf-usb.img`, a GPT disk laid out as an install
+is, to flash onto a USB stick. [`tools/nyrfimg.py`](tools/nyrfimg.py) builds
+it, and reads, writes and checksums such images, with nothing but Python: no
+parted, no mtools, no root, the same on Windows and on GitHub's runners. The
+volumes it makes are FAT32 as Windows makes them, and Linux's `fsck.fat`
+finds them clean. [`.github/workflows/release.yml`](../.github/workflows/release.yml)
+runs `make TOOLCHAIN=clang dist` for a pushed tag `v*` and attaches the
+result to the release: `git tag v0.1.0 && git push --tags` is the whole
+procedure. The clang build was run as the workflow runs it, in a Fedora with
+clang 21 and lld, from a clean copy of the tree.
+
+**Installers.** [`tools/install-windows.ps1`](tools/install-windows.ps1)
+checks, before it changes anything: elevation, UEFI, GPT, 512-byte sectors,
+no Intel RST/VMD in the way, Secure Boot off (`Confirm-SecureBootUEFI`),
+BitLocker off on every volume (`Get-BitLockerVolume`, else `manage-bde`),
+nyrf not there already, the release's every file against its manifest, and
+room to shrink C: and still keep 10 GB free (`Get-PartitionSupportedSize`).
+It shows the disk and the plan, asks for YES, keeps a copy of the BCD, then
+shrinks with `Resize-Partition`, makes the two partitions at offsets it
+computed and checked against the next partition, formats them, copies and
+hashes the system, mounts the ESP (`mountvol /S`) for the loader, and adds a
+firmware boot entry the way rEFInd's documentation does (`bcdedit /copy
+{bootmgr}`, `/set path`, `{fwbootmgr} displayorder`, last unless `-First`).
+It offers to turn off Fast Startup, and records what it did for
+[`tools/uninstall-windows.ps1`](tools/uninstall-windows.ps1), which removes
+the entry and the loader, and the partitions only when asked twice.
+`-WhatIf` prints every step and command and changes nothing.
+[`tools/install-linux.sh`](tools/install-linux.sh) does the same with
+`sfdisk`, `mkfs.fat` and `efibootmgr`, into unallocated space only, also
+naming the partitions in the GPT and adding nyrf to systemd-boot's menu when
+that is what boots. Given an image file instead of a disk, it writes the
+volumes with mtools and makes no boot entry, which is how it is tested
+without root.
+
+**Tested.** `make check-install` ([`tools/installtest.py`](tools/installtest.py))
+builds three versions, the third with a kernel that faults at boot, and a disk
+laid out as the laptop's: ESP with stand-ins for Windows Boot Manager,
+systemd-boot and Fedora's shim and GRUB ([`tools/fakeboot.c`](tools/fakeboot.c)),
+MSR, Windows (NTFS), nyrf-system and nyrf-home in the space after it as
+entries 7 and 8, then recovery, XBOOTLDR and Linux. One QEMU session after
+another, under OVMF: the menu opened with a key, Windows started from it and
+returning, nyrf started, a file written to the home; that file still there
+after a reboot, an update fetched over HTTP from the host, tried on the next
+boot and confirmed by the desktop; a good update whose kernel was then
+damaged on the disk, refused by the loader for the slot before; the faulting
+kernel, whose one try is spent, so that after a reset the loader goes back by
+itself; and the same disk booted as an NVMe drive. After every session, every
+partition that is not nyrf's - the ESP among them - and every sector outside
+the partitions is checked to be byte for byte what it was. All 24 checks
+pass. The logs and screenshots are left in `build/itest/`; the menu above is
+one of them. Linux's `fsck.fat` finds nyrf's volumes clean afterwards,
+written as they were by `nyrfimg.py`, by nyrf's FAT32 driver and by the
+firmware's.
+
+Not tested on real hardware yet: the HP firmware's handling of the boot
+entry and of writes to `boot.cfg`, its console for the menu, the Realtek
+network card behind `update`, and the installers against a real disk - the
+Windows one has been run in `-WhatIf` and checked by PowerShell's parser,
+the Linux one run for real against an image file in WSL, whose result then
+booted in QEMU.
 
 ## Programs
 
@@ -1028,6 +1218,7 @@ a calibration error that a 10 ms window cannot.
 | Path | Contents |
 | --- | --- |
 | `boot/` | the UEFI bootloader (POC 1): GOP, memory map, RSDP, ELF loading, `ExitBootServices` |
+| `boot/system.c`, `menu.c`, `sha256.c` | the installed system and its slots; the boot menu; the hash slots are checked with |
 | `kernel/arch/x86_64/entry.asm` | `_start`: boot page tables, the jump to the higher half |
 | `kernel/arch/x86_64/gdt.c`, `tss.c` | our GDT and TSS, an IST stack for double faults |
 | `kernel/arch/x86_64/idt.c`, `isr.asm` | 256 stubs; faults dumped, interrupts dispatched and timed; the context switch |
@@ -1049,8 +1240,10 @@ a calibration error that a 10 ms window cannot.
 | `kernel/shell/ui.c` | drawing helpers: bars, sparklines, Braille, boxes, Powerline segments |
 | `kernel/shell/cmd_*.c` | the commands, one file per group |
 | `kernel/fs/vfs.c`, `ramfs.c`, `tar.c` | the VFS, the RAM filesystem at `/`, the initrd's unpacker |
-| `kernel/fs/fat32.c`, `persist.c` | FAT32 with long names; the home directory on a disk |
+| `kernel/fs/fat32.c`, `persist.c` | FAT32 with long names, any number of volumes; the home directory on a disk |
+| `kernel/fs/sysvol.c` | the system partition on `/system`, `boot.cfg`, manifests, an update's try confirmed |
 | `kernel/dev/ahci.c`, `nvme.c` | PCI configuration; SATA disks through AHCI, and NVMe drives |
+| `kernel/dev/part.c` | GPT and MBR read and checked; partitions as block devices; which sectors may be written |
 | `kernel/dev/xhci.c` | USB: the xHCI controller, keyboards, mice, tablets |
 | `kernel/gfx/gfx.c`, `raster.c`, `ttf.c` | surfaces and drawing; paths; TrueType and text |
 | `kernel/gfx/png.c`, `kernel/lib/zlib.c` | PNG both ways; inflate (raw, zlib, gzip) and deflate |
@@ -1072,6 +1265,10 @@ a calibration error that a 10 ms window cannot.
 | `tools/check.py` | the test harness behind `make check` |
 | `tools/bdf2c.py` | generates `font.c` from BDF fonts |
 | `tools/homefs.py` | reads `home.img`, the FAT32 home disk, on the host |
+| `tools/drive.py` | a person's session, scripted: commands, keys, the pointer, screenshots |
+| `tools/nyrfimg.py` | GPT and FAT32 images made, read and checksummed; manifests; the USB image |
+| `tools/installtest.py`, `fakeboot.c` | `make check-install`, and the stand-in for other systems' loaders |
+| `tools/install-windows.ps1`, `uninstall-windows.ps1`, `install-linux.sh` | the installers |
 
 ## Building and running
 
@@ -1099,6 +1296,8 @@ make TOOLCHAIN=zig check       # ten scripted sessions, every criterion judged
 make TOOLCHAIN=zig check-hw    # the same sessions on the real CPU (whpx / kvm)
 make TOOLCHAIN=zig check-boot  # ten plain boots to the shell
 make TOOLCHAIN=zig jitter      # one boot on a simulated clock: the self-tests' numbers
+make TOOLCHAIN=zig dist        # a release in dist/: kernel, initrd, loader, manifest, USB image
+make TOOLCHAIN=zig check-install  # installed, in QEMU: menu, home, update, rollback, NVMe
 ```
 
 `run-fat` and `run` connect COM1 to the terminal they are started from, so the
@@ -1272,9 +1471,14 @@ tick-jitter numbers would finally be the kernel's alone.
   task and apps are callbacks on the desktop's. Only `/bin` programs run in
   ring 3, which is why a pipe is an output capture and not a channel between
   programs.
-- **One FAT32 volume, on the whole disk.** No partition tables are read, and
-  only one volume is mounted at a time. FAT has no owners or permissions, and
-  its times are local time to everyone else; here they are UTC.
+- **FAT32 only, and no partitioning.** Partition tables are read, never
+  written: nyrf's own two partitions are made by the installers, with
+  Windows' or Linux's own tools, and an NTFS or ext4 partition is listed but
+  not opened. FAT has no owners or permissions, and its times are local time
+  to everyone else; here they are UTC.
+- **The loader is not updated by `update`.** It lives on the ESP, which nyrf
+  never writes; a new loader is installed by running the installer's step
+  again by hand.
 
 ## Third-party data
 
