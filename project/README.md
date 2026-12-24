@@ -809,6 +809,53 @@ needed the programs' `malloc` rebuilt: it walked every block ever made, so
 cc's hundred thousand small allocations took 1.5 s. It now carves blocks
 from 64 KiB chunks and searches only the freed ones.
 
+### Last Ember: a game
+
+[`userland/apps/lastember/`](userland/apps/lastember/) is the student's own
+browser game, [Last Ember](https://github.com/netanelyan/lastember), ported
+to C as a program with a window of its own: `lastember` in the shell, or Last
+Ember in the launcher under Games. Gather and hunt by day, keep the campfire
+burning, and hold out against the wolves, lynx and bears that come each
+night, more every night, an alpha wolf every fifth; pick a perk at each dawn.
+The simulation is the original's, update for update: the same constants
+(`data.c` is `data.js`), the same predator path field that walks round walls
+and breaks the weakest one, the same seeded generator, so a seed makes the
+same island the browser does.
+
+- **Drawing.** The original painted with the browser's canvas and finished
+  with a WebGL shader. Here a small Canvas 2D (`canvas.c`: paths, transforms,
+  anti-aliased non-zero fills, round-capped strokes, clips) paints the same
+  sprites and creatures at the art resolution, about two window pixels to a
+  pixel, into layers; `pixel.c` does the shader's work on the CPU - hard
+  edges with a dark outline for solid things, ordered dither for see-through
+  ones, the night and the firelight in dithered bands - and scales the
+  picture up. Walls and other still structures are drawn once into sprites
+  of their own: blending is associative, so the pixels are the same.
+- **The HUD and menus** were HTML and CSS; they are drawn at the same CSS
+  sizes in the game's two pixel fonts, Tiny5 and Jersey 15 (SIL OFL), made
+  into bitmaps by [`tools/pixfont2c.py`](tools/pixfont2c.py).
+- **Sound** was WebAudio; `audio.c` is its oscillators, biquads, envelopes,
+  the howl and the compressor as arithmetic, into the sound card's stream.
+- **Controls** are the original's keyboard: WASD or arrows, Shift to sprint,
+  Space to roll, J to swing, K to shoot, E to use (and to fish), F to eat, Q
+  for a bandage, C and B then 1-0 to craft and build, X to remove, Esc to
+  pause, M for the sound. The mouse aims, swings (left), shoots (right) and
+  places, and works the panels.
+- **Saving.** A run is saved at each dawn and whenever it is paused, in
+  `~/.config/lastember/save` - text, and only what changed on the island,
+  since the seed makes the rest - so with a home disk Continue carries on
+  after a reboot.
+- **Testing.** `lastember --start`, `--night`, `--dawn`, `--day N`,
+  `--camp` (a built camp and a full pack), `--shore` (at the water with a
+  rod), `--seed N`, `--god`, `--speed X`, and `--fps`, which prints where a
+  frame's time goes to the serial line. `tools/drive.py` has `keydown:`,
+  `keyup:` and `hold:` steps for playing it.
+
+At 1246x612, the window the desktop gives it, a day frame is 6-8 ms of work
+and a night with a camp and a pack of wolves 12-14 ms, of which 3-6 ms is
+the kernel copying the frame into the window, so it holds 60 frames a
+second on an otherwise quiet machine.
+
 ### Every CPU
 
 With more than one CPU ([`kernel/arch/x86_64/smp.c`](kernel/arch/x86_64/smp.c)),
@@ -1904,6 +1951,14 @@ The desktop's typeface is Inter by Rasmus Andersson, under the SIL Open Font
 License 1.1 (https://github.com/rsms/inter). The Regular, SemiBold and Light
 TrueType files are in [`rootfs/usr/share/fonts/`](rootfs/usr/share/fonts/),
 with the licence beside them.
+
+Last Ember's fonts are Tiny5 (The Tiny5 Project Authors,
+https://github.com/Gissio/font_tiny5) and Jersey 15 (The Soft Type Project
+Authors, https://github.com/scfried/soft-type-jersey), both under the SIL
+Open Font License 1.1. [`fontdata.c`](userland/apps/lastember/fontdata.c)
+holds their glyphs as bitmaps, made by `python3 tools/pixfont2c.py
+Tiny5.ttf Jersey15.ttf`, with the licence beside it in
+[`OFL.txt`](userland/apps/lastember/OFL.txt).
 
 The colour themes other than `nyrf` follow the published palettes of
 Catppuccin (MIT), Tokyo Night (Apache-2.0), Gruvbox (MIT), Nord (MIT),

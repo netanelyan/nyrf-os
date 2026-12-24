@@ -160,10 +160,17 @@ tools/                            check.py (the make check harness), drive.py (a
                                   host tests of the RTL8168 driver (a simulated
                                   chip), the HID parser and gestures, and the ACPI
                                   search for I2C devices
+tools/pixfont2c.py                pixel TrueType fonts into bitmaps (Last Ember's Tiny5 and Jersey 15)
 packages/                         a directory a package: PKG, src/, files/, icon.png (make packages)
 rootfs/                           the initrd: /etc/nyshrc, /home/root, the fonts
 userland/                         user programs: lib/ (crt0, libc, math, gui), bin/ (into /bin),
                                   apps/<name>/ (a program of several files), include/gui.h (windows)
+userland/apps/lastember/          Last Ember, the survival game (/bin/lastember): game.c the
+                                  simulation, world.c the island, data.c the balance tables,
+                                  render.c and sprites.c the drawing, canvas.c a small Canvas 2D,
+                                  pixel.c the pixel-art compositor, ui.c the HUD and menus,
+                                  audio.c the synthesiser, font.c the pixel fonts, main.c the
+                                  window, input and loop
 ```
 
 ## Read them in this order
