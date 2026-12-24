@@ -53,6 +53,9 @@
 #include <kernel/net.h>
 #include <kernel/sound.h>
 #include <kernel/proc.h>
+#include <kernel/bootlog.h>
+#include <kernel/iommu.h>
+#include <kernel/i2c.h>
 
 /* Deliberate fault, to prove the exception path actually runs.
  *
@@ -119,6 +122,7 @@ void kernel_main(boot_info_t *bi_phys)
      * bootloader left the UART in any particular state, and serial_init is
      * cheap and idempotent. */
     serial_init();
+    bootlog_init(); /* from here every line is also kept, for ~/.log */
     serial_puts("\n[kern]  nyrf OS kernel reached\n");
 
     /* Roadmap step 1: replace the firmware's GDT with our own, so that the
@@ -224,6 +228,11 @@ void kernel_main(boot_info_t *bi_phys)
      * address comes from its MSR anyway - so it is reported, not fatal. */
     acpi_init(bi->rsdp);
 
+    /* An IOMMU the firmware left on would put its own page tables between
+     * every device and memory - tables in the boot services memory about
+     * to be reused. Off, before any device is given an address. */
+    iommu_init();
+
     /* Only now can boot services memory be handed to the PMM: the CPU has
      * stopped walking the firmware's page tables, and ACPI has been read in
      * case the firmware kept anything of it there. */
@@ -268,6 +277,7 @@ void kernel_main(boot_info_t *bi_phys)
      * was left, if a disk keeps it. */
     sysvol_init(bi);
     persist_init();
+    bootlog_start(); /* the log so far, and from now on, into ~/.log/boot-N.log */
     /* The folders a home has - on a disk kept from before they were thought of, too. */
     vfs_mkdir_p(NYSH_HOME "/Music", NULL);
     vfs_mkdir_p(NYSH_HOME "/Downloads", NULL);
@@ -276,6 +286,7 @@ void kernel_main(boot_info_t *bi_phys)
     sound_init();
     sched_fpu_boot();
     usb_init();
+    i2c_init(); /* the touchpad, looked for by a task after boot */
     proc_init();
 
     /* The other CPUs, as workers for programs (smp.h). */

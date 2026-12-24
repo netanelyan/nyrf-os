@@ -110,9 +110,18 @@ void serial_init(void)
  * bootloader ever uses. */
 static void (*sink)(const char *s, size_t n);
 
+/* And a copy of everything, wherever it goes: the kernel's boot log
+ * (kernel/dev/bootlog.c). The bootloader sets none. */
+static void (*tap)(const char *s, size_t n);
+
 void serial_set_sink(void (*fn)(const char *s, size_t n))
 {
     sink = fn;
+}
+
+void serial_set_tap(void (*fn)(const char *s, size_t n))
+{
+    tap = fn;
 }
 
 static void putc_direct(char c)
@@ -128,6 +137,9 @@ static void putc_direct(char c)
 
 void serial_putc(char c)
 {
+    if (tap != NULL) {
+        tap(&c, 1);
+    }
     if (sink != NULL) {
         sink(&c, 1);
         return;
@@ -288,6 +300,9 @@ void serial_write_direct(const char *s, size_t n)
 
 void serial_write(const char *s, size_t n)
 {
+    if (tap != NULL) {
+        tap(s, n);
+    }
     if (sink != NULL) {
         sink(s, n);
         return;

@@ -24,6 +24,8 @@ Each STEP is one action, in order:
     next:TEXT       wait until TEXT appears after everything seen so far
     prompt          wait for the shell's prompt: after --early steps, or a reboot
     reset           reset the machine, as the power button would
+    hmp:COMMAND     a QEMU monitor command, its answer printed: device_del
+                    and device_add unplug and plug a USB device
 
 The serial log is written to --out/serial.log and its last lines are
 printed at the end. Only the Python standard library is used.
@@ -264,6 +266,11 @@ class Session:
             self.serial.wait_prompt(self.args.boot_timeout)
         elif kind == "reset":
             self.hmp.cmd("system_reset")
+        elif kind == "hmp":
+            print("(qemu) " + arg)
+            answer = self.hmp.cmd(arg).strip()
+            if answer:
+                print(answer)
         else:
             raise ValueError("unknown step: " + s)
 

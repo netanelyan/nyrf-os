@@ -155,6 +155,46 @@ const void *acpi_find_table(const char *signature)
     return NULL;
 }
 
+/* The nth table with a signature, from 0: for the SSDTs, of which there
+ * are many. */
+const void *acpi_find_table_nth(const char *signature, int nth)
+{
+    if (root == NULL) {
+        return NULL;
+    }
+    for (uint32_t i = 0; i < root_entries(); i++) {
+        const sdt_header_t *h = map_table(root_entry(i));
+        if (sig_is(h->signature, signature) && checksum_ok(h, h->length) && nth-- == 0) {
+            return h;
+        }
+    }
+    return NULL;
+}
+
+/* The DSDT is named by the FADT, not the root table: its 64-bit address
+ * if the FADT is long enough to have one, else the 32-bit one. */
+const void *acpi_dsdt(void)
+{
+    const uint8_t *fadt = acpi_find_table("FACP");
+    if (fadt == NULL) {
+        return NULL;
+    }
+    const sdt_header_t *fh   = (const sdt_header_t *)(const void *)fadt;
+    uint64_t            dsdt = *(const uint32_t *)(const void *)(fadt + 40);
+    if (fh->length >= 148) {
+        uint64_t x = 0;
+        for (int b = 0; b < 8; b++) {
+            x |= (uint64_t)fadt[140 + b] << (8 * b);
+        }
+        dsdt = x != 0 ? x : dsdt;
+    }
+    if (dsdt == 0) {
+        return NULL;
+    }
+    const sdt_header_t *d = map_table(dsdt);
+    return sig_is(d->signature, "DSDT") ? d : NULL;
+}
+
 static void parse_madt(const madt_t *madt)
 {
     acpi_madt.lapic_address = madt->lapic_address;
