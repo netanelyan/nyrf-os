@@ -22,6 +22,16 @@ see what arrived. Special keys and words:
     the word "code"          a fenced C code block in the reply
     --no-beta                400 for the server-side-fallback beta header
 
+For the code editor (Code), the requests it makes are answered in kind:
+
+    <CURSOR/> in the message an inline completion: plausible code for the
+                             line the cursor is on, nothing else
+    <SELECTION> ...          an inline edit: the selection rewritten as the
+                             instruction asks (comments added, a fix)
+    the word "explain"       an answer in Markdown - a heading, a list,
+                             inline code, and a C block to apply
+    "Say OK."                OK (the sign-in panel's test)
+
 Every request body is appended to --log, one JSON object a line, so a test
 can check what the client sent (thinking blocks echoed back unchanged, and
 so on). Only the standard library is used.
@@ -36,6 +46,90 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 STATE = {"overloaded_once": set()}
 LOCK = threading.Lock()
+
+
+def complete(text):
+    """An inline completion for the cursor in a <file> ... <CURSOR/> ... </file>."""
+    before = text.split("<CURSOR/>")[0]
+    line = before.split("\n")[-1]
+    stripped = line.strip()
+    indent = line[:len(line) - len(line.lstrip())]
+    if stripped.endswith("printf("):
+        return '"%s\\n", "done");'
+    if stripped.endswith("for ("):
+        return "int i = 0; i < count; i++) {"
+    if stripped.endswith("return"):
+        return " 0;"
+    if stripped.endswith("="):
+        return " 0;"
+    if stripped == "" and "move_by(" in before:
+        return ("move_by(&window, -5, -5);\n" + indent +
+                'printf("back at %d,%d\\n", window.origin.x, window.origin.y);')
+    if stripped == "":
+        return 'printf("%d\\n", result);'
+    if stripped.startswith("if ("):
+        return ") {"
+    words = stripped.split()
+    last = words[-1] if words else ""
+    if last.isidentifier():
+        return "_count = 0;"
+    return ""
+
+
+def rewrite(text):
+    """An inline edit: the part between <SELECTION> tags, as the instruction says."""
+    sel = text.split("<SELECTION>")[1].split("</SELECTION>")[0]
+    inst = text.split("Instruction:")[-1].strip() if "Instruction:" in text else ""
+    lines = sel.split("\n")
+    indent = ""
+    for l in lines:
+        if l.strip():
+            indent = l[:len(l) - len(l.lstrip())]
+            break
+    low = inst.lower()
+    if "comment" in low:
+        out = []
+        for l in lines:
+            st = l.strip()
+            ind = l[:len(l) - len(l.lstrip())]
+            if st.startswith("static") or st.startswith("int ") or st.startswith("void "):
+                out.append(ind + "/* " + st.split("(")[0].split()[-1] + ": what it does, in a sentence. */")
+            elif st.startswith("return"):
+                out.append(ind + "/* The answer. */")
+            out.append(l)
+        return "\n".join(out)
+    if "fix" in low:
+        fixed = sel.replace("= ;", "= 0;").replace("window.origin.;", "window.origin.x = 0;")
+        if fixed == sel:
+            fixed = indent + "/* fixed: " + inst[:60] + " */\n" + sel
+        return fixed
+    if "loop" in low or "for" in low:
+        return (indent + "for (int i = 0; i < 3; i++) {\n" + indent + "    move_by(&window, 1, 1);\n" +
+                indent + "}")
+    return indent + "/* " + (inst[:70] or "edited") + " */\n" + sel
+
+
+def explain(text):
+    return """## What this does
+
+It works on **rectangles** - a `rect_t` is a corner and a size - in three small functions:
+
+- `area()` multiplies the width by the height;
+- `contains()` checks that a point lies within the edges, *edges included*;
+- `move_by()` shifts the corner in place, through the pointer.
+
+A version of `contains()` that leaves the edges out:
+
+```c
+static int contains_strictly(const rect_t *r, const point_t *p)
+{
+    return p->x > r->origin.x && p->y > r->origin.y &&
+           p->x < r->origin.x + r->w && p->y < r->origin.y + r->h;
+}
+```
+
+> Passing `const rect_t *` rather than the struct itself is also what nyrf's `cc` needs: it does not pass structs by value.
+"""
 
 
 def last_user_text(body):
@@ -138,7 +232,18 @@ class Handler(BaseHTTPRequestHandler):
         self.event("content_block_stop", {"type": "content_block_stop", "index": 0})
         self.event("content_block_start", {"type": "content_block_start", "index": 1,
                                            "content_block": {"type": "text", "text": ""}})
-        if "refuse" in text:
+        if "<CURSOR/>" in text:
+            reply = complete(text)
+            pieces = [reply[i:i + 9] for i in range(0, len(reply), 9)] or [""]
+        elif "<SELECTION>" in text:
+            reply = rewrite(text)
+            pieces = [reply[i:i + 12] for i in range(0, len(reply), 12)] or [""]
+        elif text.strip().startswith("Say OK"):
+            pieces = ["OK"]
+        elif "explain" in text.lower():
+            reply = explain(text)
+            pieces = [reply[i:i + 6] for i in range(0, len(reply), 6)]
+        elif "refuse" in text:
             pieces = ["I can't help with that."]
         elif "long" in text:
             pieces = ["piece %d. " % i for i in range(200)]

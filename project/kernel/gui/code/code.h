@@ -451,6 +451,7 @@ int   rx_expand(const rx_t *r, const char *s, const char *rep, char *out, int ca
 #define ZONE_DELETED 1
 #define ZONE_PROMPT  2
 #define ZONE_PEEK    3
+#define ZONE_GHOST   4 /* the lines of a suggestion after its first */
 
 typedef struct {
     int   line, rows, kind;
@@ -850,6 +851,7 @@ int  ai_inline_key(const gui_event_t *e);
 void ai_mouse(const gui_event_t *e, int id, int a);
 void ai_inline_draw_zone(view_t *v, canvas_t *c, zone_t *z, rect_t r);
 void ai_diff_draw_zone(view_t *v, canvas_t *c, zone_t *z, rect_t r);
+void ai_ghost_draw_zone(view_t *v, canvas_t *c, zone_t *z, rect_t r);
 int  ai_diff_line_kind(doc_t *d, int line); /* 1 added, in a diff waiting for an answer */
 void ai_diff_accept(int yes);
 int  ai_diff_pending(void);

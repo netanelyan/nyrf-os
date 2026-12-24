@@ -2841,6 +2841,8 @@ void view_draw(view_t *v, canvas_t *c, rect_t r, int focused)
                     ai_diff_draw_zone(v, &zc, z, zr);
                 } else if (z->kind == ZONE_PEEK) {
                     intel_peek_draw_zone(v, &zc, z, zr);
+                } else if (z->kind == ZONE_GHOST) {
+                    ai_ghost_draw_zone(v, &zc, z, zr);
                 } else {
                     ai_inline_draw_zone(v, &zc, z, zr);
                 }
