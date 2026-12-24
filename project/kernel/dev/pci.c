@@ -443,7 +443,7 @@ const char *pci_device_name(uint16_t v, uint16_t d)
         /* Realtek: the laptop's Ethernet, and what Realtek Wi-Fi looks like */
         { 0x10EC, 0x8168, "RTL8111/8168/8411 Gigabit Ethernet" }, { 0x10EC, 0x8161, "RTL8111/8168 Gigabit Ethernet" },
         { 0x10EC, 0x8125, "RTL8125 2.5GbE" },                     { 0x10EC, 0x8136, "RTL810xE Fast Ethernet" },
-        { 0x10EC, 0xB852, "RTL8852BE Wi-Fi 6 (no driver)" },      { 0x10EC, 0xC852, "RTL8852CE Wi-Fi 6E (no driver)" },
+        { 0x10EC, 0xB852, "RTL8852BE Wi-Fi 6" },                  { 0x10EC, 0xC852, "RTL8852CE Wi-Fi 6E (no driver)" },
         { 0x10EC, 0xC822, "RTL8822CE Wi-Fi (no driver)" },        { 0x10EC, 0x8852, "RTL8852AE Wi-Fi 6 (no driver)" },
         { 0x10EC, 0x522A, "RTS522A card reader" },                { 0x10EC, 0x5228, "RTS5228 card reader" },
         /* Intel Alder Lake-P (12th generation mobile) */

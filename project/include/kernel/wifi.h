@@ -1,6 +1,6 @@
 /* Wi-Fi: the boundary between a radio's driver and the 802.11 station.
  *
- * A driver (kernel/net/wifi/rtw89/ for the RTL8852BE, or the simulated
+ * A driver (kernel/dev/rtw89/ for the RTL8852BE, or the simulated
  * radio used by the tests) knows its chip: how to wake it, load its
  * firmware, tune a channel, and move raw 802.11 frames in and out. It
  * knows nothing of networks. The station (kernel/net/wifi/) knows 802.11:
