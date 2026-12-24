@@ -9,6 +9,8 @@
 #                   every criterion in README.md judged
 #   make check-hw   the same sessions with hardware virtualisation, for real
 #                   CPU numbers (ACCEL=whpx on Windows, kvm on Linux)
+#   make check-wifi the Wi-Fi station end to end: WPA2's test vectors on the
+#                   host, then a simulated radio and access points in QEMU
 #   make check-boot ten headless boots to the shell, the boot consistency test
 #   make check-fat  same, but with QEMU's virtual FAT (no parted/mtools needed)
 #   make jitter     one boot on a simulated clock: the kernel's own jitter
@@ -184,7 +186,7 @@ PYTHON ?= $(or $(shell command -v python3 2>/dev/null),python)
 # .DELETE_ON_ERROR removes a target whose recipe failed partway. Without it a
 # half-written disk image would be left behind looking newer than its sources,
 # and the next make would consider it up to date and boot it.
-.PHONY: all run run-fat debug check check-hw check-boot check-fat jitter clean
+.PHONY: all run run-fat debug check check-hw check-wifi check-boot check-fat jitter clean
 .DELETE_ON_ERROR:
 
 all: $(IMAGE)
@@ -651,6 +653,21 @@ ACCEL ?= $(if $(wildcard /dev/kvm),kvm,whpx)
 
 check-hw: esp
 	$(PYTHON) tools/check.py $(CHECK_ARGS) --accel $(ACCEL)
+
+# Wi-Fi, which QEMU cannot give a guest: first WPA2's cryptography against
+# its published test vectors on the host (tools/test/wifi_crypto_test.c),
+# then tools/wifitest.py - three boots under the host's hypervisor with a
+# simulated radio talking to tools/wifi_ap_sim.py's access points: a scan,
+# WPA3 refused, a wrong passphrase and the right one, DHCP, ping, DNS and
+# TCP in CCMP, a group rekey, a deauthentication and beacon loss rejoined,
+# off and on, a reboot that rejoins by itself, and a cable preferred.
+HOST_CC ?= cc
+
+check-wifi: esp
+	$(HOST_CC) -O1 -Wall -Wextra -I include -o $(BUILD)/wifi_crypto_test tools/test/wifi_crypto_test.c
+	$(BUILD)/wifi_crypto_test
+	$(PYTHON) tools/wifitest.py --accel $(ACCEL) --qemu '$(QEMU)' --esp '$(ESP_QEMU)' \
+	    --ovmf-code '$(OVMF_CODE)' --ovmf-vars '$(OVMF_VARS)'
 
 clean:
 	rm -rf $(BUILD)

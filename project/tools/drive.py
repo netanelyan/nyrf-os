@@ -168,7 +168,8 @@ class Session:
             # A radio for kernel/net/wifi/hwsim.c: an RTL8139 whose wire is
             # the access points of tools/wifi_ap_sim.py, run here in a thread.
             import wifi_ap_sim
-            self.sim = wifi_ap_sim.Sim(0, internet=getattr(a, "wifi_internet", False)).start()
+            self.sim = wifi_ap_sim.Sim(0, internet=getattr(a, "wifi_internet", False),
+                                       quiet=getattr(a, "sim_quiet", False)).start()
             cmd += ["-netdev", "stream,id=wifisim,server=off,addr.type=inet,addr.host=127.0.0.1,addr.port=%d"
                     % self.sim.port, "-device", "rtl8139,netdev=wifisim,mac=52:54:00:57:49:46"]
         if a.net:
@@ -334,6 +335,8 @@ class Session:
             self.qemu.wait(timeout=10)
         except subprocess.TimeoutExpired:
             self.qemu.kill()
+        if getattr(self, "sim", None) is not None:
+            self.sim.stop()
         log = self.serial.text() if hasattr(self, "serial") else ""
         with open(os.path.join(self.out, "serial.log"), "w", encoding="utf-8", newline="\n") as f:
             f.write(log)
@@ -341,8 +344,8 @@ class Session:
         return log
 
 
-def main():
-    sys.stdout.reconfigure(errors="replace")
+def parser():
+    """The options: for main(), and for the tests built on Session (tools/wifitest.py)."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     ap.add_argument("steps", nargs="*")
@@ -377,7 +380,12 @@ def main():
     ap.add_argument("--cmd-timeout", type=float, default=60)
     ap.add_argument("--tail", type=int, default=25, help="serial lines printed at the end")
     ap.add_argument("-v", "--verbose", action="store_true")
-    args = ap.parse_args()
+    return ap
+
+
+def main():
+    sys.stdout.reconfigure(errors="replace")
+    args = parser().parse_args()
 
     s = Session(args)
     code = 0
