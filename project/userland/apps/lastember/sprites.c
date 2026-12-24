@@ -855,11 +855,6 @@ static canvas_t pc;
 
 static const int TREE_SIZES[4][3] = { { 34, 38, 42 }, { 34, 38, 42 }, { 28, 31, 34 }, { 34, 37, 40 } };
 
-int tree_size(int sp, int v)
-{
-    return TREE_SIZES[sp][v];
-}
-
 /* A canvas of n x n round its centre, a world unit k art pixels. */
 static void start(surf_t *s, int n, double scale)
 {

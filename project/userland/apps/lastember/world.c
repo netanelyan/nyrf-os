@@ -624,7 +624,6 @@ void world_update(double dt, int have_player, double px, double py)
                     continue;
                 }
                 world_add_node(NK_ROCK, tx, ty, NULL, 0);
-                render_world_changed();
                 break;
             }
         }

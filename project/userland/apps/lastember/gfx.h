@@ -56,7 +56,6 @@ surf_t *spr_stump(int s);
 surf_t *spr_world_icon(int icon);
 surf_t *icon24(int icon);
 surf_t *icon12(int icon);
-int     tree_size(int sp, int v);
 void    icon_draw(canvas_t *g, int icon); /* into a 56x56 box round the origin */
 
 /* render.c: the minimap, redrawn a few times a second; a structure, as the

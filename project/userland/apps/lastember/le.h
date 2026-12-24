@@ -559,7 +559,6 @@ void render_shake(double mag);
 void render_minimap(double dt);
 void render_world_to_screen(double x, double y, double *sx, double *sy);
 void render_screen_to_world(double sx, double sy, double *x, double *y);
-void render_world_changed(void); /* nodes reloaded: the sprite queue again */
 
 /* -- the HUD and menus (ui.c) ---------------------------------------------------------------- */
 
@@ -568,8 +567,8 @@ void ui_init(void);
 void ui_update(double dt);
 void ui_draw(gwin_t *w);
 void ui_keys(void);       /* the keys of the menus and panels, once a frame */
-void ui_mouse_down(int x, int y, int button); /* 1 if the HUD took it */
-int  ui_mouse_capture(int x, int y);
+void ui_mouse_down(int x, int y, int button); /* a click on the HUD or a screen */
+int  ui_mouse_capture(int x, int y);           /* 1 if the HUD or a screen is under the pointer */
 void ui_mouse_wheel(int x, int y, int wheel);
 void ui_toast(const char *text, int kind, const char *key);
 void ui_banner(const char *title, const char *sub);
@@ -598,9 +597,6 @@ extern int ui_inv_dirty;
 
 /* -- sound (audio.c) ------------------------------------------------------------------------- */
 
-typedef struct {
-    double vol, pitch, gap, delay;
-} sfxopt_t;
 void sfx_init(void);
 void sfx_play(const char *name, double vol, double pitch);
 void sfx_play_gap(const char *name, double vol, double pitch, double gap);

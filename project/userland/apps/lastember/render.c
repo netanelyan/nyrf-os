@@ -428,10 +428,6 @@ void render_set_world(void)
     mini_version = W->version - 1;
 }
 
-void render_world_changed(void)
-{
-}
-
 /* -- the view -------------------------------------------------------------------------------- */
 
 void render_world_to_screen(double x, double y, double *sx, double *sy)
