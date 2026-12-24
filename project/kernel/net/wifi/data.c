@@ -25,7 +25,9 @@
 #include <kernel/cpu.h>
 #include <kernel/heap.h>
 #include <kernel/net.h>
+#include <kernel/sched.h>
 #include <kernel/string.h>
+#include <kernel/timer.h>
 
 #define RXQ     32
 #define ETH_MAX 1514
@@ -251,6 +253,19 @@ void data_init(void)
 
 void data_link(int up)
 {
+    /* Down for long enough that the stack sees it - it looks four times a
+     * second - and so asks DHCP again: the link that comes back may be to
+     * another network, or the same one after a while away. */
+    static uint64_t down_at;
+    if (up && link_up == 0 && down_at != 0) {
+        const uint64_t since = wifi_ms() - down_at;
+        if (since < 600) {
+            sched_sleep(timer_ms_to_ticks(600 - since));
+        }
+    }
+    if (!up && link_up) {
+        down_at = wifi_ms();
+    }
     link_up = up;
     if (!up) {
         const uint64_t flags = irq_save();
