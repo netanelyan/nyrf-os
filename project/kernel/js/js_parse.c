@@ -2136,7 +2136,7 @@ static ast *parse_binary(parser *p, int min, int noin)
     ast *left = parse_unary(p);
     for (;;) {
         const int t    = p->tok.type;
-        const int prec = binary_prec(t, noin || p->in_iter_head);
+        const int prec = binary_prec(t, noin);
         if (prec < 0 || prec < min) {
             return left;
         }
