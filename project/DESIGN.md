@@ -249,6 +249,24 @@ What each app settled on, where the briefs above were silent:
 - **Devices** are a 360 px sheet from the right, the playing one `ink-4`
   with the accent bar and a filled diamond.
 
+### Calculator, Files, Settings, About
+
+- **Calculator**: a 200 px `ink-2` tape at the left, newest sum at the
+  foot; keys 58 x 44, cut 6, 8 px apart - digits `ink-3`, clear, rub out,
+  percent and sign `ink-2` (clear in `ember`), the operators in a row on
+  top with the glyph and a 2 px underline in `facet` (the pending one
+  tinted and outlined), = a full-width `facet` key along the bottom.
+- **Files**: places as 28 px Facet rows in two groups (the home folder's,
+  then THIS COMPUTER); crumbs are 28 px chips cut 4, a 2 px diamond between
+  them, the current one `ink-4` with the accent underline; grid and list
+  a pair of chips; a 44 px details strip at the foot.
+- **Settings**: the sections as Facet rows with a diamond each (filled for
+  the open one); accent swatches are 24 px diamonds, the chosen one ringed
+  by a 32 px outline in `text-1`; then a #rrggbb field.
+- **About**: the nyrf mark at 64 px in the accent on an `ink-2` band with
+  a 64 px accent stroke under it, everything left-aligned, labels in
+  `text-3` at 32 px and values at 132 px.
+
 ## 7. Checking
 
 For every screen: screenshot it at 1280x800 and 1920x1080, light and dark;

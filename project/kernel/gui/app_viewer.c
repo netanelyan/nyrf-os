@@ -422,7 +422,7 @@ static void v_draw(window_t *w, canvas_t *c)
             continue;
         }
         if (enabled && v->hover == b) {
-            gfx_rrect(c, r.x, r.y, r.w, r.h, 8, GFX_RGB(UI_HOVER));
+            gfx_chamfer(c, r.x, r.y, r.w, r.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_HOVER));
         }
         const uint32_t col = GFX_RGB(enabled ? UI_TEXT : UI_TEXT3);
         switch (b) {

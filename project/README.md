@@ -1819,7 +1819,9 @@ as tabs (Ctrl+T, Ctrl+W, Ctrl+Tab), find (Ctrl+F: every match marked,
 time or all), highlighting for C, shell and Markdown, undo and redo,
 sharing the terminal's clipboard; Viewer, for pictures; Monitor (load over
 the last minute, every task's share, the timer's health); Settings (dark or
-light, wallpaper, accent colour, the terminal's theme, size and prompt,
+light, wallpaper, accent colour - Facet's teal first, the default, as one
+of seven diamonds, or any other typed as #rrggbb - the terminal's theme,
+size and prompt,
 the screen's size and scale - kept in `~/.config/desktop`); Claude; the
 Store; Spotify Remote; Feeds; Music; Weather; Clock; Calculator (a tape of
 what was worked out beside a keypad of its own: the operators in a row

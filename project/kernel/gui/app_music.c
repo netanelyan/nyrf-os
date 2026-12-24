@@ -510,8 +510,8 @@ static void controls(window_t *w, canvas_t *c, const mu_t *m)
     tri(&p, sx + 4, sy - 9, sx + 10, sy - 5, sx + 4, sy - 1);
     tri(&p, sx + 4, sy + 1, sx + 10, sy + 5, sx + 4, sy + 9);
     path_fill(c, &p, m->shuffle ? GFX_RGB(ui_accent) : off);
-    gfx_rrect_stroke(c, rx - 9, sy - 6, 18, 12, 5, m->repeat ? GFX_RGB(ui_accent) : off);
-    gfx_rrect_stroke(c, rx - 8, sy - 5, 16, 10, 4, m->repeat ? GFX_RGB(ui_accent) : off);
+    gfx_chamfer_stroke(c, rx - 9, sy - 6, 18, 12, FACET_CHIP, CORNERS_ALL, m->repeat ? GFX_RGB(ui_accent) : off);
+    gfx_chamfer_stroke(c, rx - 8, sy - 5, 16, 10, FACET_CHIP, CORNERS_ALL, m->repeat ? GFX_RGB(ui_accent) : off);
     path_init(&p, segs, 1024);
     tri(&p, rx + 1, sy - 10, rx + 6, sy - 6, rx + 1, sy - 2);
     path_fill(c, &p, m->repeat ? GFX_RGB(ui_accent) : off);
@@ -529,8 +529,8 @@ static void controls(window_t *w, canvas_t *c, const mu_t *m)
     path_rrect(&p, FX(vr.x - 26), FX(vy - 3), FX(5), FX(7), FX(1));
     tri(&p, vr.x - 23, vy - 1, vr.x - 15, vy - 8, vr.x - 15, vy + 9);
     path_fill(c, &p, off);
-    gfx_rrect(c, vr.x, vy - 2, vr.w, 4, 2, gfx_rgba(0xFFFFFF, 50));
-    gfx_rrect(c, vr.x, vy - 2, vr.w * vol / 100, 4, 2, GFX_RGB(0xFFFFFF));
+    gfx_chamfer(c, vr.x, vy - 2, vr.w, 4, 2, CORNERS_ALL, gfx_rgba(0xFFFFFF, 50));
+    gfx_chamfer(c, vr.x, vy - 2, vr.w * vol / 100, 4, 2, CORNERS_ALL, GFX_RGB(0xFFFFFF));
     gfx_circle(c, FX(vr.x + vr.w * vol / 100), FX(vy), FX(m->hover == H_VOL || m->drag == 2 ? 7 : 5), GFX_RGB(0xFFFFFF));
 }
 
@@ -600,8 +600,8 @@ static void w_draw(window_t *w, canvas_t *c)
     int            frac  = total > 0 ? (int)(at * 1000 / total) : 0;
     frac                 = m->drag == 1 ? m->drag_val : frac;
     const int by         = bar.y + bar.h / 2;
-    gfx_rrect(c, bar.x, by - 2, bar.w, 4, 2, gfx_rgba(0xFFFFFF, 50));
-    gfx_rrect(c, bar.x, by - 2, bar.w * frac / 1000, 4, 2, GFX_RGB(0xFFFFFF));
+    gfx_chamfer(c, bar.x, by - 2, bar.w, 4, 2, CORNERS_ALL, gfx_rgba(0xFFFFFF, 50));
+    gfx_chamfer(c, bar.x, by - 2, bar.w * frac / 1000, 4, 2, CORNERS_ALL, GFX_RGB(0xFFFFFF));
     if (m->hover == H_BAR || m->drag == 1) {
         gfx_circle(c, FX(bar.x + bar.w * frac / 1000), FX(by), FX(6), GFX_RGB(0xFFFFFF));
     }
@@ -636,7 +636,7 @@ static void w_draw(window_t *w, canvas_t *c)
         const int      y  = i * ROW_H - m->scroll;
         const track_t *tr = &m->t[i];
         if (i == m->sel) {
-            gfx_rrect(&lc, 12, y + 2, cw - 24, ROW_H - 4, 8, GFX_RGB(UI_HOVER));
+            gfx_chamfer(&lc, 12, y + 2, cw - 24, ROW_H - 4, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_HOVER));
         }
         const int      now = i == m->cur;
         const uint32_t ink = now ? ui_accent : UI_TEXT;
@@ -645,7 +645,7 @@ static void w_draw(window_t *w, canvas_t *c)
             const uint64_t ms = timer_now_ns() / 1000000;
             for (int k = 0; k < 3; k++) {
                 const int hgt = 4 + (int)((ms / 90 + (uint64_t)k * 5) % 10);
-                gfx_rrect(&lc, 28 + k * 5, y + ROW_H / 2 + 7 - hgt, 3, hgt, 1, GFX_RGB(ui_accent));
+                gfx_chamfer(&lc, 28 + k * 5, y + ROW_H / 2 + 7 - hgt, 3, hgt, 2, CORNERS_ALL, GFX_RGB(ui_accent));
             }
         } else {
             ksnprintf(line, sizeof(line), "%d", i + 1);

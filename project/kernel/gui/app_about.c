@@ -1,4 +1,6 @@
-/* About: what this machine is, and what is running on it. */
+/* About: what this machine is, and what is running on it - under nyrf's
+ * mark, the nested diamond, with the name of the design language it is
+ * drawn in: Facet (DESIGN.md). Everything is left-aligned, as Facet asks. */
 
 #include "widgets.h"
 
@@ -35,17 +37,23 @@ static void cpu_brand(char *out, size_t cap)
 
 static void row(canvas_t *c, int y, const char *label, const char *value, int w)
 {
-    text_draw_right(c, face_regular, 13, w / 2 - 8, y, GFX_RGB(UI_TEXT3), label);
-    text_draw_ex(c, face_regular, 13, w / 2 + 8, y, GFX_RGB(UI_TEXT), value, 0, w / 2 - 36);
+    text_draw(c, face_regular, 13, 32, y, GFX_RGB(UI_TEXT3), label);
+    text_draw_ex(c, face_regular, 13, 132, y, GFX_RGB(UI_TEXT), value, 0, w - 132 - 28);
 }
 
 static void a_draw(window_t *w, canvas_t *c)
 {
     const int cw = w->content->w;
-    gfx_gradient(c, 0, 0, cw, w->content->h, GFX_RGB(UI_BAR), GFX_RGB(UI_WINDOW));
-    icon_draw(c, ICON_ABOUT, (cw - 92) / 2, 26, 92);
-    text_draw_centered(c, face_bold, 26, cw / 2, 158, GFX_RGB(UI_TEXT), "nyrf OS");
-    text_draw_centered(c, face_regular, 13, cw / 2, 182, GFX_RGB(UI_TEXT2), "POC 2  \xC2\xB7  x86-64  \xC2\xB7  built from scratch");
+    gfx_fill(c, 0, 0, cw, w->content->h, GFX_RGB(UI_WINDOW));
+    /* The mark on an ink-2 band, its one bright edge under it. */
+    gfx_fill(c, 0, 0, cw, 132, GFX_RGB(UI_BAR));
+    gfx_fill(c, 0, 131, cw, 1, GFX_RGB(UI_LINE));
+    gfx_fill(c, 32, 130, 64, 2, GFX_RGB(ui_accent));
+    icon_logo(c, 32, 30, 64, GFX_RGB(ui_accent));
+    text_draw(c, face_bold, 28, 120, 64, GFX_RGB(UI_TEXT), "nyrf OS");
+    text_draw(c, face_regular, 13, 120, 88, GFX_RGB(UI_TEXT2), "POC 2  \xC2\xB7  x86-64  \xC2\xB7  built from scratch");
+    gfx_diamond(c, 124, 107, 3, GFX_RGB(UI_FACET2));
+    text_draw(c, face_regular, 12, 134, 111, GFX_RGB(UI_TEXT3), "Drawn in Facet: chamfers and diamonds, nyrf's own");
 
     char cpu[64], mem[48], disp[32], up[32], tasks[32];
     cpu_brand(cpu, sizeof(cpu));
@@ -60,8 +68,8 @@ static void a_draw(window_t *w, canvas_t *c)
     task_info_t info[SCHED_SNAPSHOT_MAX];
     ksnprintf(tasks, sizeof(tasks), "%d, preemptive, 1000 Hz", sched_snapshot(info, SCHED_SNAPSHOT_MAX));
 
-    gfx_fill(c, 40, 204, cw - 80, 1, GFX_RGB(UI_LINE));
-    int y = 232;
+    text_draw(c, face_bold, 11, 32, 166, GFX_RGB(UI_TEXT3), "THIS MACHINE");
+    int y = 196;
     row(c, y, "Processor", cpu, cw);
     row(c, y += 24, "Memory", mem, cw);
     row(c, y += 24, "Display", disp, cw);
@@ -75,8 +83,8 @@ static void a_draw(window_t *w, canvas_t *c)
         ksnprintf(ver, sizeof(ver), "%s, development build", nyrf_version);
     }
     row(c, y += 24, "Version", ver, cw);
-    text_draw_centered(c, face_regular, 12, cw / 2, w->content->h - 18, GFX_RGB(UI_TEXT3),
-                       "Bootloader, kernel, shell and desktop: all our own.");
+    text_draw(c, face_regular, 12, 32, w->content->h - 22, GFX_RGB(UI_TEXT3),
+              "Bootloader, kernel, shell and desktop: all our own.");
 }
 
 static void a_tick(window_t *w)
