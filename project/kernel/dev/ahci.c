@@ -224,6 +224,7 @@ static int probe(int p)
     const uint16_t *id = (const uint16_t *)(const void *)pt->dma[0];
     disk_t         *d  = &disks[ndisks];
     d->port            = p;
+    d->table           = DISK_TABLE_UNKNOWN; /* until part.c has looked */
     d->sectors = (uint64_t)id[100] | ((uint64_t)id[101] << 16) | ((uint64_t)id[102] << 32) | ((uint64_t)id[103] << 48);
     if (d->sectors == 0) {
         d->sectors = (uint64_t)id[60] | ((uint64_t)id[61] << 16);
@@ -293,6 +294,7 @@ int disk_add(const char *model, uint64_t sectors, int kind, int unit)
     d->sectors = sectors;
     d->kind    = kind;
     d->port    = unit;
+    d->table   = DISK_TABLE_UNKNOWN;
     return ndisks++;
 }
 
@@ -337,6 +339,13 @@ int disk_read(int i, uint64_t lba, uint32_t count, void *buf)
 int disk_write(int i, uint64_t lba, uint32_t count, const void *buf)
 {
     if (i < 0 || i >= ndisks || lba + count > disks[i].sectors) {
+        return -1;
+    }
+    /* The one place every write passes: on a disk with other systems on
+     * it, only inside a partition nyrf opened for writing (part.c). */
+    if (!part_write_allowed(i, lba, count)) {
+        serial_printf("[disk]  refused: a write of %u sectors at %u on disk %u, outside nyrf's partitions\n",
+                      (uint64_t)count, lba, (uint64_t)i);
         return -1;
     }
     if (disks[i].kind == DISK_NVME) {

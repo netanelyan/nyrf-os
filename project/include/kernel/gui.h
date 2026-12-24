@@ -172,6 +172,7 @@ void      gui_notify(const char *title, const char *body);
 #define GUI_REQ_NOTIFY    3
 #define GUI_REQ_CLOSE_TERMINAL 4 /* the window of the terminal ptr: its shell said exit */
 #define GUI_REQ_SCREENSHOT     5 /* into the path a; Print Screen's */
+#define GUI_REQ_USERWIN        6 /* a program's window to open, close or retitle (userwin.c) */
 int gui_request(int kind, int arg, const char *a, const char *b);
 int gui_request_ptr(int kind, void *ptr);
 
@@ -181,6 +182,9 @@ int gui_focused(const window_t *w);
 extern const app_t app_terminal, app_files, app_monitor, app_settings, app_about, app_calc, app_comet, app_viewer,
                    app_web, app_weather, app_music, app_clock, app_feeds;
 const app_t       *gui_app_by_name(const char *name);
+/* A program the desktop can start by that name - an .app entry, read from
+ * its file (kernel/gui/entries.c). From any task. */
+int                gui_has_program(const char *name);
 /* Every app, for the launcher (kernel/gui/apps.c): one is added there only. */
 extern const app_t *const gui_apps[];
 extern const int          gui_app_count;

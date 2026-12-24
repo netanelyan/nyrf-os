@@ -13,6 +13,10 @@
 #   make check-fat  same, but with QEMU's virtual FAT (no parted/mtools needed)
 #   make jitter     one boot on a simulated clock: the kernel's own jitter
 #                   without the host's, and the same numbers every time
+#   make dist       a release in dist/: kernel, initrd, loader, manifest,
+#                   nyrf-usb.img and the installers
+#   make check-install  the installed layout in QEMU: menu, home, update,
+#                   rollback, NVMe, and no write outside nyrf's partitions
 #   make clean      remove build/
 #
 # Toolchains:
@@ -218,6 +222,27 @@ $(KERNEL): $(KERNEL_OBJ) kernel/link.ld
 	@mkdir -p $(dir $@)
 	$(KERNEL_LINK) $(KERNEL_OBJ) -o $@
 
+# -- the version ---------------------------------------------------------------
+#
+# Compiled into the kernel (kernel/version.c) and the loader (boot/system.c),
+# shown by update status and About, and written into a release's manifest:
+# make VERSION=v0.1.0, or by default what git describe says - the tag of a
+# release, or the tag and the commits since. Only those two objects see it,
+# and build/version.txt changes only when it does, so a new version rebuilds
+# two files rather than everything.
+VERSION ?= $(or $(shell git describe --tags --always --dirty 2>/dev/null),unknown)
+VERSION_STAMP := $(BUILD)/version.txt
+
+.PHONY: FORCE
+$(VERSION_STAMP): FORCE
+	@mkdir -p $(BUILD)
+	@echo '$(VERSION)' | cmp -s - $@ || echo '$(VERSION)' > $@
+
+$(BUILD)/kernel/version.k.o: $(VERSION_STAMP)
+$(BUILD)/kernel/version.k.o: KERNEL_CFLAGS += -DNYRF_VERSION='"$(VERSION)"'
+$(BUILD)/boot/system.efi.o: $(VERSION_STAMP)
+$(BUILD)/boot/system.efi.o: EFI_CFLAGS += -DNYRF_VERSION='"$(VERSION)"'
+
 # -- ESP layout, shared by both image targets -------------------------------
 
 .PHONY: esp
@@ -241,8 +266,7 @@ USER_CFLAGS  := -std=c11 -Wall -Wextra -O2 -ffreestanding -fno-builtin \
                 -fno-stack-protector -fno-stack-check -fno-pic -fno-pie \
                 -msse2 -mfpmath=sse -fno-math-errno -Iuserland/include
 USER_LINK     = $(subst kernel/link.ld,userland/user.ld,$(KERNEL_LINK))
-USER_LIB_OBJ := $(BUILD)/userland/lib/crt0.asm.o $(BUILD)/user/lib/libc.o $(BUILD)/user/lib/math.o \
-                $(BUILD)/user/lib/readline.o
+USER_LIB_OBJ := $(BUILD)/userland/lib/crt0.asm.o $(patsubst userland/lib/%.c,$(BUILD)/user/lib/%.o,$(wildcard userland/lib/*.c))
 USER_PROGS   := $(basename $(notdir $(wildcard userland/bin/*.c)))
 USER_BINS    := $(USER_PROGS:%=$(BUILD)/userroot/bin/%)
 # Python and Lua, interpreters of our own: too big for one file, each is
@@ -267,6 +291,7 @@ $(BUILD)/userroot/bin/%: $(BUILD)/user/bin/%.o $(USER_LIB_OBJ) userland/user.ld
 	@mkdir -p $(dir $@)
 	$(USER_LINK) -o $@ $(USER_LIB_OBJ) $<
 
+<<<<<<< HEAD
 $(BUILD)/userroot/bin/python: $(call LANG_OBJ,python) $(USER_LIB_OBJ) userland/user.ld
 	@mkdir -p $(dir $@)
 	$(USER_LINK) -o $@ $(USER_LIB_OBJ) $(call LANG_OBJ,python)
@@ -278,6 +303,26 @@ $(BUILD)/userroot/bin/lua: $(call LANG_OBJ,lua) $(USER_LIB_OBJ) userland/user.ld
 -include $(patsubst %.o,%.d,$(call LANG_OBJ,python) $(call LANG_OBJ,lua))
 
 $(INITRD): $(ROOTFS_FILES) $(USER_BINS) $(CC_SRC_FILES)
+=======
+# Programs of more than one file: each directory userland/apps/<name>/ is
+# one program, /bin/<name>, made of every .c in it (a game, an
+# interpreter). Its headers are its own; it gets the same libc.
+USER_APPS     := $(notdir $(wildcard userland/apps/*))
+USER_APP_BINS := $(USER_APPS:%=$(BUILD)/userroot/bin/%)
+app_objs       = $(patsubst userland/%.c,$(BUILD)/user/%.o,$(wildcard userland/apps/$(1)/*.c))
+
+define USER_APP_RULE
+$(BUILD)/userroot/bin/$(1): $(call app_objs,$(1)) $(USER_LIB_OBJ) userland/user.ld
+	@mkdir -p $$(dir $$@)
+	$$(USER_LINK) -o $$@ $(USER_LIB_OBJ) $(call app_objs,$(1))
+endef
+$(foreach a,$(USER_APPS),$(eval $(call USER_APP_RULE,$(a))))
+
+# The headers each user object included, as the compiler wrote them down.
+-include $(shell find $(BUILD)/user -name '*.d' 2>/dev/null)
+
+$(INITRD): $(ROOTFS_FILES) $(USER_BINS) $(USER_APP_BINS) $(CC_SRC_FILES)
+>>>>>>> main
 	@mkdir -p $(BUILD) $(BUILD)/userroot
 	tar --format=ustar --owner=0 --group=0 -cf $@ -C rootfs . -C $(abspath $(BUILD)/userroot) .
 
@@ -316,6 +361,62 @@ $(IMAGE): esp
 	mcopy -i $(BUILD)/part.img $(INITRD) ::/initrd.tar
 	dd if=$(BUILD)/part.img of=$(IMAGE) bs=1M seek=1 conv=notrunc status=none
 	@echo "built $(IMAGE)"
+
+# -- a release -----------------------------------------------------------------
+#
+# make dist: what a GitHub release carries (.github/workflows/release.yml),
+# in dist/ - the kernel, the initrd and the loader (nyrfboot.efi, the same
+# program as BOOTX64.EFI); manifest.txt, which gives each one's size and
+# SHA-256, for update and the loader to check them against; nyrf-usb.img,
+# a GPT disk laid out as an installed laptop is - ESP, nyrf-system with
+# slot a, nyrf-home - to flash onto a USB stick; and the installers.
+#
+# tools/nyrfimg.py builds the image with nothing but Python: no parted, no
+# mtools, no root. RELEASE_BASE, set by the workflow, is the release's own
+# download URL, written into the manifest so that update fetches the files
+# of the version the manifest names, not of whatever is latest by then.
+DIST         ?= dist
+RELEASE_BASE ?=
+DIST_FILES   := $(DIST)/kernel.elf $(DIST)/initrd.tar $(DIST)/nyrfboot.efi
+
+.PHONY: dist dist-files
+dist-files: $(EFI_APP) $(KERNEL) $(INITRD)
+	@mkdir -p $(DIST)
+	cp $(KERNEL) $(DIST)/kernel.elf
+	cp $(INITRD) $(DIST)/initrd.tar
+	cp $(EFI_APP) $(DIST)/nyrfboot.efi
+	$(PYTHON) tools/nyrfimg.py manifest $(DIST)/manifest.txt --version '$(VERSION)' \
+	  $(if $(RELEASE_BASE),--base '$(RELEASE_BASE)') $(DIST_FILES)
+
+dist: dist-files
+	$(PYTHON) tools/nyrfimg.py usb $(DIST)/nyrf-usb.img --dist $(DIST)
+	cp tools/install-windows.ps1 tools/uninstall-windows.ps1 tools/install-linux.sh ../INSTALL.md $(DIST)/
+	@echo "dist: nyrf $(VERSION) in $(DIST)/"
+
+# -- the installed layout, tested -----------------------------------------------
+#
+# make check-install: an installed nyrf, end to end, in QEMU with OVMF
+# (tools/installtest.py). A disk laid out like the laptop's - ESP with a
+# stand-in Windows Boot Manager, MSR, Windows, its recovery partition,
+# XBOOTLDR, Linux, then nyrf-system and nyrf-home - boots through the menu,
+# keeps its home across reboots, takes an update from a second build,
+# confirms it, and rolls back from a third build that is broken two ways;
+# then boots again as an NVMe drive. Every partition that is not nyrf's is
+# checked to be byte for byte what it was. The three builds have test
+# version numbers of their own, each in its own build directory.
+ITEST := $(BUILD)/itest
+
+$(BUILD)/fakeboot.efi: $(BUILD)/tools/fakeboot.efi.o $(BUILD)/kernel/dev/serial.efi.o
+	$(EFI_LINK) $^ -o $@
+
+.PHONY: check-install
+check-install: $(BUILD)/fakeboot.efi
+	$(MAKE) BUILD=$(ITEST)/a DIST=$(ITEST)/dist-a VERSION=v0.9.0-test dist-files
+	$(MAKE) BUILD=$(ITEST)/b DIST=$(ITEST)/dist-b VERSION=v0.9.1-test dist-files
+	$(MAKE) BUILD=$(ITEST)/c DIST=$(ITEST)/dist-c VERSION=v0.9.2-broken \
+	  KERNEL_CFLAGS_EXTRA=-DNYRF_TEST_FAULT=1 dist-files
+	$(PYTHON) tools/installtest.py --dist-a $(ITEST)/dist-a --dist-b $(ITEST)/dist-b \
+	  --dist-c $(ITEST)/dist-c --fake $(BUILD)/fakeboot.efi --out $(ITEST)
 
 $(BUILD)/OVMF_VARS.fd:
 	@mkdir -p $(BUILD)

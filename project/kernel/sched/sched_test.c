@@ -11,6 +11,7 @@
 #include <kernel/histogram.h>
 #include <kernel/pmm.h>
 #include <kernel/serial.h>
+#include <kernel/string.h>
 #include <kernel/timer.h>
 
 #include <stddef.h>
@@ -114,11 +115,18 @@ static void beat(void *arg)
     }
 }
 
-static void test_sharing(void)
+/* One try at sharing: 1 if the three got equal time and the periodic task
+ * every release. A register lost across a switch is fatal at once - that is
+ * a broken switch, not a late tick. */
+static int sharing_once(void)
 {
     static spinner_t s[SPINNERS];
     const uint32_t   tasks = sched_task_count();
 
+    memset(s, 0, sizeof(s));
+    beats        = 0;
+    beats_missed = 0;
+    hist_reset(&beat_latency);
     timer_stats_reset();
     for (int i = 0; i < SPINNERS; i++) {
         s[i].seed = 0x1111111111111111ULL * (uint64_t)(i + 1);
@@ -142,20 +150,35 @@ static void test_sharing(void)
     }
     serial_printf("[sched] self-test: 3 equal tasks shared %u ticks as %u + %u + %u, registers intact\n",
                   (uint64_t)SHARE_TICKS, s[0].ticks, s[1].ticks, s[2].ticks);
-    /* Round robin gives each the same to a tick or two; a host that runs this
-     * machine late now and then can hand one a few more, so 1% on top. */
-    if (most - least > 2 + SHARE_TICKS / 100) {
-        test_fatal("equal tasks got unequal time, difference in ticks", most - least);
-    }
-
     serial_printf("[sched] self-test: %u releases every %u ticks over them, %u missed, "
                   "running %u ns after the tick (p99 %u, max %u)\n",
                   beats, (uint64_t)BEAT_PERIOD, beats_missed,
                   timer_cycles_to_ns(hist_percentile(&beat_latency, 50)),
                   timer_cycles_to_ns(hist_percentile(&beat_latency, 99)),
                   timer_cycles_to_ns(beat_latency.max));
-    if (beats_missed != 0 || beats < SHARE_TICKS / BEAT_PERIOD - 1) {
-        test_fatal("the high-priority task was kept waiting, releases", beats);
+    /* Round robin gives each the same to a tick or two; a host that runs this
+     * machine late now and then can hand one a few more, so 1% on top. */
+    const int fair    = most - least <= 2 + SHARE_TICKS / 100;
+    const int on_time = beats_missed == 0 && beats >= SHARE_TICKS / BEAT_PERIOD - 1;
+    if (!fair) {
+        serial_printf("[sched] sharing: the equal tasks were %u ticks apart\n", most - least);
+    }
+    if (!on_time) {
+        serial_printf("[sched] sharing: the periodic task missed %u of its releases\n", beats_missed);
+    }
+    return fair && on_time;
+}
+
+static void test_sharing(void)
+{
+    /* As with the deadline below: a host running this machine late, or an
+     * SMI on a real one, can spoil one try - a fault in the scheduler spoils
+     * every one. Three tries, then fatal. Under icount the first is it. */
+    for (int tries = 1; !sharing_once(); tries++) {
+        if (tries == 3) {
+            test_fatal("equal tasks did not get equal time, or the periodic task its releases, three times", 3);
+        }
+        serial_printf("[sched] sharing try %u came out uneven: once more\n", (uint64_t)tries);
     }
     timer_stats_report("load");
 }

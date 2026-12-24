@@ -66,6 +66,10 @@ int acpi_init(uint64_t rsdp_phys);
 /* A table by its four-character signature, already checksum-validated, or
  * NULL. For the HPET table the timer step will need. Valid after acpi_init(). */
 const void *acpi_find_table(const char *signature);
+const void *acpi_find_table_nth(const char *signature, int nth);
+/* The DSDT, through the FADT; NULL without one. Its AML is not run here -
+ * only searched, by the drivers that need a name or a resource from it. */
+const void *acpi_dsdt(void);
 
 /* ACPI S5, soft off. Returns only if it did not work. */
 int acpi_poweroff(void);
