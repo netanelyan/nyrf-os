@@ -412,6 +412,16 @@ int icon_register(const char *path, surface_t *s)
     return ICON_PICTURES + slot;
 }
 
+int icon_find(const char *path)
+{
+    for (int i = 0; i < PICTURES; i++) {
+        if (pictures[i].s != NULL && strcmp(pictures[i].path, path) == 0) {
+            return ICON_PICTURES + i;
+        }
+    }
+    return 0;
+}
+
 const surface_t *icon_get(int id, int size)
 {
     int victim = 0;

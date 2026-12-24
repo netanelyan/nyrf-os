@@ -88,6 +88,10 @@ proc_t     *proc_spawn(const char *path, int argc, char **argv, const char *cwd,
  * its exit status (128 + n for a fault, 130 for Ctrl+C). */
 int         proc_wait(proc_t *p);
 int         proc_is_program(const char *path); /* an ELF executable for this machine */
+/* A program of the desktop's, started from the launcher or the dock: it
+ * reads no keyboard (its window has the keys), writes to the serial log,
+ * and frees itself when it ends. Its pid, or -1 and why into err. */
+int         proc_spawn_detached(const char *path, int argc, char **argv, const char *cwd, char *err, size_t errcap);
 void        proc_init(void);
 int         proc_count(void);
 

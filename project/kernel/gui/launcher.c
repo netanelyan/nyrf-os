@@ -2,8 +2,9 @@
  *
  * Super on its own, Ctrl+Space, or a click on the mark in the top bar opens
  * it over a dimmed screen. Each key narrows the list - apps whose names
- * contain what is typed, then files and folders anywhere in the filesystem;
- * the arrows choose, Enter opens (an app; a folder in Files; a file in
+ * contain what is typed, the programs that have .app entries (entries.c),
+ * then files and folders anywhere in the filesystem; the arrows choose,
+ * Enter opens (an app; a program, started; a folder in Files; a file in
  * Text), Escape or a click outside closes. */
 
 #include "widgets.h"
@@ -20,8 +21,9 @@
 #define RESULTS  40
 
 typedef struct {
-    const app_t *app;  /* or NULL for a file */
-    int          icon;
+    const app_t       *app;   /* or NULL for a file */
+    const gui_entry_t *entry; /* or a program to start */
+    int                icon;
     char         name[VFS_NAME_MAX + 1];
     char         path[VFS_PATH_MAX];
 } result_t;
@@ -66,6 +68,7 @@ static void find_files(vfs_node_t *dir, char *path, size_t plen, int depth)
         if (e.name[0] != '.' && contains(e.name, query)) {
             result_t *r = &results[nresults++];
             r->app      = NULL;
+            r->entry    = NULL;
             r->icon     = e.type == VFS_DIR ? ICON_FOLDER : ICON_TEXT;
             ksnprintf(r->name, sizeof(r->name), "%s", e.name);
             ksnprintf(r->path, sizeof(r->path), "%s", path);
@@ -87,9 +90,24 @@ static void search(void)
         if (contains(gui_apps[i]->name, query)) {
             result_t *r = &results[nresults++];
             r->app      = gui_apps[i];
+            r->entry    = NULL;
             r->icon     = gui_apps[i]->icon;
             ksnprintf(r->name, sizeof(r->name), "%s", gui_apps[i]->name);
             ksnprintf(r->path, sizeof(r->path), "Application");
+        }
+    }
+    for (int i = 0; nresults < RESULTS; i++) {
+        const gui_entry_t *e = gui_entry(i);
+        if (e == NULL) {
+            break;
+        }
+        if (contains(e->name, query) || (qlen > 1 && contains(e->summary, query))) {
+            result_t *r = &results[nresults++];
+            r->app      = NULL;
+            r->entry    = e;
+            r->icon     = e->icon;
+            ksnprintf(r->name, sizeof(r->name), "%s", e->name);
+            ksnprintf(r->path, sizeof(r->path), "%s", e->summary[0] != '\0' ? e->summary : e->category);
         }
     }
     if (qlen > 0) {
@@ -131,6 +149,7 @@ void launcher_show(int on)
     if (on) {
         query[0]  = '\0';
         qlen      = 0;
+        gui_entries_load();
         search();
     }
     gui_damage_top(reach());
@@ -145,6 +164,8 @@ static void activate(int i)
     launcher_show(0);
     if (r.app != NULL) {
         gui_open(r.app);
+    } else if (r.entry != NULL) {
+        gui_launch(r.entry->exec, r.entry->name);
     } else if (r.icon == ICON_FOLDER) {
         files_open_path(r.path);
     } else {
@@ -201,7 +222,7 @@ void launcher_paint(canvas_t *c)
         icon_draw(c, r->icon, row.x + 12, row.y + 7, 32);
         text_draw_ex(c, face_bold, 14, row.x + 56, row.y + 21, GFX_RGB(UI_TEXT), r->name, 0, row.w - 80);
         char where[VFS_PATH_MAX];
-        if (r->app != NULL) {
+        if (r->app != NULL || r->entry != NULL) {
             ksnprintf(where, sizeof(where), "%s", r->path);
         } else {
             nysh_display_path(r->path, where, sizeof(where));
@@ -210,7 +231,9 @@ void launcher_paint(canvas_t *c)
                      where, 0, row.w - 80);
         if (i == selected) {
             text_draw_right(c, face_regular, 12, row.x + row.w - 14, row.y + 28, GFX_RGB(UI_TEXT2),
-                            r->app != NULL ? "Open" : r->icon == ICON_FOLDER ? "Show in Files" : "Open in Text");
+                            r->app != NULL || r->entry != NULL ? "Open"
+                            : r->icon == ICON_FOLDER             ? "Show in Files"
+                                                                 : "Open in Text");
         }
     }
 }

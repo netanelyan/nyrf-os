@@ -64,6 +64,7 @@ struct proc {
     int          nkids;
     waitq_t      kids_wq; /* a kid ended */
     input_t     *in;      /* fd 0, if it is not the keyboard */
+    int          detached; /* the desktop's: no keyboard, no terminal, nobody waiting */
 };
 
 /* The shell's piped text as plain text: each line's escapes taken out. */
@@ -355,7 +356,7 @@ static void proc_exit(proc_t *p, int status)
     p->nkids = 0;
     input_drop(p->in);
     p->in = NULL;
-    if (p->parent == NULL) {
+    if (p->parent == NULL && !p->detached) {
         input_set_foreground(NULL);
     }
     uwin_exit(p->pid, p->space); /* its windows' pixels out of its tables, before they are freed */
@@ -375,12 +376,19 @@ static void proc_exit(proc_t *p, int status)
         sched_wake_all(&p->parent->kids_wq);
     }
     irq_restore(flags);
+    if (p->detached && p->parent == NULL) {
+        /* Nobody waits for the desktop's programs: each frees itself. Its
+         * task's stop flag is in it, so that goes first. */
+        sched_set_stop(NULL);
+        kfree(p);
+    }
     sched_exit();
     for (;;) {
     }
 }
 
-static proc_t *spawn(proc_t *parent, const char *path, int argc, char **argv, const char *cwd, char *err, size_t errcap)
+static proc_t *spawn(proc_t *parent, const char *path, int argc, char **argv, const char *cwd, char *err, size_t errcap,
+                     int detached)
 {
     char    *data;
     uint64_t len;
@@ -420,18 +428,19 @@ static proc_t *spawn(proc_t *parent, const char *path, int argc, char **argv, co
     p->pid    = next_pid++;
     p->parent = parent;
     p->kill   = parent != NULL ? parent->kill : &p->killed;
-    p->in     = parent != NULL ? parent->in : input_from_shell();
+    p->in     = parent != NULL ? parent->in : detached ? NULL : input_from_shell();
     if (parent != NULL && p->in != NULL) {
         p->in->refs++;
     }
+    p->detached = parent != NULL ? parent->detached : detached;
     live++;
-    if (parent == NULL) {
+    if (parent == NULL && !detached) {
         input_set_foreground(&p->killed);
     }
     p->task = sched_create(p->name, proc_main, p, SCHED_PRIO_SHELL);
     if (p->task < 0) {
         live--;
-        if (parent == NULL) {
+        if (parent == NULL && !detached) {
             input_set_foreground(NULL);
         }
         vmm_space_free(p->space);
@@ -448,7 +457,13 @@ static proc_t *spawn(proc_t *parent, const char *path, int argc, char **argv, co
 
 proc_t *proc_spawn(const char *path, int argc, char **argv, const char *cwd, char *err, size_t errcap)
 {
-    return spawn(NULL, path, argc, argv, cwd, err, errcap);
+    return spawn(NULL, path, argc, argv, cwd, err, errcap, 0);
+}
+
+int proc_spawn_detached(const char *path, int argc, char **argv, const char *cwd, char *err, size_t errcap)
+{
+    const proc_t *p = spawn(NULL, path, argc, argv, cwd, err, errcap, 1);
+    return p != NULL ? p->pid : -1;
 }
 
 int proc_wait(proc_t *p)
@@ -637,7 +652,9 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
             if (!copy_in(p->space, chunk, b + done, kk)) {
                 return -14;
             }
-            if (p->fd[a].node == NULL) {
+            if (p->fd[a].node == NULL && p->detached) {
+                serial_write(chunk, kk);
+            } else if (p->fd[a].node == NULL) {
                 term_write(chunk, kk);
             } else {
                 const int64_t w = vfs_write(p->fd[a].node, p->fd[a].off, chunk, kk);
@@ -668,6 +685,8 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
             }
             in->off += k;
             got = (int64_t)k;
+        } else if (p->fd[a].node == NULL && p->detached) {
+            got = 0; /* no terminal: the end of input */
         } else if (p->fd[a].node == NULL) {
             got = read_line(p, buf, (int)want);
             if (got < 0) {
@@ -926,7 +945,7 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
             argv[argc++] = path;
         }
         char          err[96] = "";
-        const proc_t *k       = spawn(p, abs, argc, argv, p->cwd, err, sizeof(err));
+        const proc_t *k       = spawn(p, abs, argc, argv, p->cwd, err, sizeof(err), 0);
         return k != NULL ? k->pid : -2;
     }
     case SYS_WAIT: {
@@ -963,6 +982,12 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
     case SYS_GETKEY: {
         input_event_t  ev;
         const uint64_t until = timer_ticks() + timer_ms_to_ticks(a);
+        if (p->detached) {
+            while (timer_ticks() < until && !*p->kill) {
+                sched_sleep(20);
+            }
+            return 0;
+        }
         for (;;) {
             const uint64_t now = timer_ticks();
             if (*p->kill) {
