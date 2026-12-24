@@ -351,6 +351,7 @@ struct rtw89_pci_rx_ring {
     dma_addr_t *buf_dma;
     u32 buf_sz;
     u64 frames, errors;
+    u32 short_logged;
 };
 
 struct rtw89_pci {

@@ -2097,7 +2097,20 @@ int rtw89_pci_poll_rx(struct rtw89_dev *rtwdev, int budget)
             rtw89_core_query_rxdesc(rtwdev, &desc_info, buf, rxinfo_size);
             /* first segment has RX desc */
             offset = desc_info.offset + desc_info.rxd_len;
-            if (offset > len || desc_info.pkt_size > len - offset) {
+            /* Linux copies what the write size covers, and a single
+             * buffer's packet is pkt_size long (the write size counts
+             * from the buffer's start, its first dword included, as
+             * Linux's release reports show); what is read here must be
+             * in the buffer, and a write size that disagrees is noted
+             * once, with the numbers, for the log */
+            if (offset > len && !rx_ring->short_logged++)
+                klog("[rtw89] receive: a packet at %u in a write of %u bytes (length %u)\n", offset, len,
+                     desc_info.pkt_size);
+            else if (offset <= len && desc_info.pkt_size != len - offset && !rx_ring->short_logged++)
+                klog("[rtw89] receive: write of %u bytes for a packet of %u at %u\n", len, desc_info.pkt_size,
+                     offset);
+            if (offset > rx_ring->buf_sz || desc_info.pkt_size > rx_ring->buf_sz - offset ||
+                offset + desc_info.pkt_size > len + sizeof(struct rtw89_pci_rxbd_info)) {
                 rx_ring->errors++;
             } else {
                 rx_ring->frames++;
