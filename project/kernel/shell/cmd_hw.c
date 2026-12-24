@@ -1,4 +1,4 @@
-/* The hardware, from the shell: lspci, hwinfo, netinfo, usbnet, dmesg.
+/* The hardware, from the shell: lspci, hwinfo, netinfo, usbnet, wifihw, dmesg.
  *
  * These are for a machine nobody here can see - a laptop booted once, its
  * log brought back. Everything they print goes into that log too
@@ -22,6 +22,8 @@
 #include <kernel/string.h>
 #include <kernel/terminal.h>
 #include <kernel/usb.h>
+
+#include "../dev/rtw89/rtw89.h"
 
 /* -- lspci ------------------------------------------------------------------------- */
 
@@ -325,6 +327,7 @@ const command_t cmds_hw[] = {
     { "hwinfo",  "",                   "the machine: CPU, memory, disks, network, USB, I2C, sound", "system", cmd_hwinfo, NULL, 0 },
     { "netinfo", "",                   "the network cards, which is in use, and their links", "network", cmd_netinfo, NULL, 0 },
     { "usbnet",  "[prefer ecm|ncm|rndis|auto]", "the USB network device: a phone or a dongle", "network", cmd_usbnet, NULL, 0 },
+    { "wifihw",  "[debug MASK]",       "the Wi-Fi chip's driver: how far it got, and its counters", "network", rtw89_cmd_wifihw, NULL, 0 },
     { "dmesg",   "[-a]",               "the kernel's log since boot (-a: the whole serial log)", "system", cmd_dmesg, NULL, 0 },
 };
 const int cmds_hw_count = (int)(sizeof(cmds_hw) / sizeof(cmds_hw[0]));
