@@ -38,6 +38,8 @@ typedef struct {
     char     trust[96];       /* if not: why not (x509_why) */
     char     error[128];      /* why there is no answer */
     uint64_t ms;              /* how long it took */
+    char    *head;            /* the status line and headers, kmalloc'd: http_header() reads them */
+    int      stopped;         /* a streamed body that on_data cut short */
 } http_response_t;
 
 #define HTTP_GET  0
@@ -46,7 +48,38 @@ typedef struct {
 /* A GET (or a POST of form, application/x-www-form-urlencoded). 0, or -1
  * and r->error says why. At most max bytes of body. */
 int  http_request(int method, const char *url, const char *form, http_response_t *r, size_t max, uint64_t timeout_ms);
-void http_free(http_response_t *r);
+void http_free(http_response_t *r); /* the body and the head */
+
+/* Any request: a method, headers of the caller's, a body of any type, and
+ * the body of the answer kept or streamed.
+ *
+ * Streaming is for answers that come over minutes - a model writing - or
+ * are too big to keep: with on_data set, a 2xx answer's body goes to it as
+ * it arrives, chunked coding undone, and r->body stays NULL; an answer that
+ * is not a success is kept in r->body as usual, since it says why. While
+ * streaming, timeout_ms is how long the server may go silent, not the
+ * whole exchange. */
+typedef struct {
+    const char *method;       /* "GET" if NULL; "POST", "PUT", "PATCH", "DELETE" ... */
+    const char *url;
+    const char *headers;      /* more request headers, each line ending in "\r\n"; NULL for none */
+    const void *body;         /* NULL for none */
+    size_t      body_len;
+    const char *content_type; /* the body's; NULL: application/x-www-form-urlencoded */
+    size_t      max;          /* the most body kept; 0 for 8 MiB */
+    uint64_t    timeout_ms;   /* 0 for 20 s */
+    int       (*on_data)(void *ctx, const uint8_t *p, size_t n); /* nonzero stops the stream */
+    void       *ctx;
+    int         no_redirects; /* a 3xx comes back as it is, its Location resolved into r->url */
+} http_req_t;
+
+int http_send(const http_req_t *q, http_response_t *r);
+/* A header of the answer, the first of that name: 1 if it is there. */
+int http_header(const http_response_t *r, const char *name, char *out, size_t cap);
+/* The next header of that name after from (NULL: the first) - for
+ * Set-Cookie, which comes many times. Returns where it was, to pass as from
+ * next time, or NULL when there are no more. */
+const char *http_header_next(const http_response_t *r, const char *name, const char *from, char *out, size_t cap);
 
 /* -- TLS 1.3 (tls.c) ---------------------------------------------------------------------- */
 

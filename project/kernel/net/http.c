@@ -307,11 +307,133 @@ static void fail(http_response_t *r, const char *why, const char *detail)
     ksnprintf(r->error, sizeof(r->error), "%s%s%s", why, detail != NULL ? ": " : "", detail != NULL ? detail : "");
 }
 
-/* One request, one response; no redirects. */
-static int once(int method, const url_t *u, const char *form, http_response_t *r, size_t max, uint64_t timeout_ms)
+/* -- streaming: a body handed on as it comes ------------------------------------------------
+ *
+ * A streamed body cannot be undone in place, as unchunk() does, because it
+ * never is all in one place: a chunk's size line can end in one read and
+ * its data begin in the next. So chunked coding is undone byte by byte,
+ * by a machine that remembers where in a chunk it is. */
+
+enum { DC_SIZE, DC_EXT, DC_DATA, DC_AFTER, DC_DONE };
+
+typedef struct {
+    int      state;
+    uint64_t left;   /* data still due in this chunk; while reading its size, the size so far */
+    int      digits;
+} dechunk_t;
+
+/* Feeds n bytes; the data in them goes to q->on_data. 1 when the body is
+ * complete, -1 when on_data asked to stop or the coding is broken, else 0. */
+static int dechunk(dechunk_t *d, const uint8_t *p, size_t n, const http_req_t *q)
 {
-    ip4_t ip;
-    int   e = net_resolve(u->host, &ip, timeout_ms < 6000 ? timeout_ms : 6000);
+    size_t i = 0;
+    while (i < n) {
+        const uint8_t c = p[i];
+        switch (d->state) {
+        case DC_SIZE: {
+            const int v = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+            if (v >= 0) {
+                if (d->left > (1u << 30)) {
+                    return -1;
+                }
+                d->left = d->left * 16 + (uint64_t)v;
+                d->digits++;
+            } else if (c == '\n') {
+                if (d->digits == 0) {
+                    return -1;
+                }
+                d->state = d->left == 0 ? DC_DONE : DC_DATA;
+            } else if (c != '\r') {
+                d->state = DC_EXT; /* ";name=value", or spaces */
+            }
+            i++;
+            break;
+        }
+        case DC_EXT:
+            if (c == '\n') {
+                if (d->digits == 0) {
+                    return -1;
+                }
+                d->state = d->left == 0 ? DC_DONE : DC_DATA;
+            }
+            i++;
+            break;
+        case DC_DATA: {
+            const size_t take = d->left < n - i ? (size_t)d->left : n - i;
+            if (q->on_data(q->ctx, p + i, take) != 0) {
+                return -1;
+            }
+            i += take;
+            d->left -= take;
+            if (d->left == 0) {
+                d->state = DC_AFTER;
+            }
+            break;
+        }
+        case DC_AFTER: /* the CRLF that ends a chunk's data */
+            if (c == '\n') {
+                d->state  = DC_SIZE;
+                d->left   = 0;
+                d->digits = 0;
+            }
+            i++;
+            break;
+        default: /* trailers, if any, are of no interest */
+            return 1;
+        }
+    }
+    return d->state == DC_DONE ? 1 : 0;
+}
+
+/* n bytes of a streamed body, passed on - de-chunked, or up to its
+ * Content-Length: 1 when the body is complete or the caller stopped it. */
+static int pass_on(const http_req_t *q, http_response_t *r, dechunk_t *dc, int chunked, int64_t content_length,
+                   uint64_t *passed, const uint8_t *p, size_t n)
+{
+    if (n == 0) {
+        return 0;
+    }
+    if (chunked) {
+        const int k = dechunk(dc, p, n, q);
+        r->stopped  = k < 0;
+        return k != 0;
+    }
+    const size_t give = content_length >= 0 && (int64_t)(*passed + n) > content_length
+                            ? (size_t)(content_length - (int64_t)*passed) : n;
+    *passed += give;
+    r->stopped = give > 0 && q->on_data(q->ctx, p, give) != 0;
+    return r->stopped || (content_length >= 0 && (int64_t)*passed >= content_length);
+}
+
+/* Whether extra, the caller's headers, already says name - so a default
+ * of ours is not sent beside it. */
+static int has_header(const char *extra, const char *name)
+{
+    if (extra == NULL) {
+        return 0;
+    }
+    const size_t n = strlen(name);
+    for (const char *line = extra; *line != '\0';) {
+        if (prefix_ci(line, name) && line[n] == ':') {
+            return 1;
+        }
+        const char *nl = strchr(line, '\n');
+        if (nl == NULL) {
+            break;
+        }
+        line = nl + 1;
+    }
+    return 0;
+}
+
+/* One request, one response; no redirects. */
+static int once(const http_req_t *q, const char *method, const url_t *u, const void *body, size_t body_len,
+                http_response_t *r)
+{
+    const uint64_t timeout_ms = q->timeout_ms != 0 ? q->timeout_ms : 20000;
+    const size_t   max        = q->max != 0 ? q->max : 8u << 20;
+    ip4_t          ip;
+    int            e = net_resolve(u->host, &ip, timeout_ms < 6000 ? timeout_ms : 6000);
     if (e != 0) {
         fail(r, u->host, net_strerror(e));
         return -1;
@@ -335,31 +457,60 @@ static int once(int method, const url_t *u, const char *form, http_response_t *r
         ksnprintf(r->trust, sizeof(r->trust), "%s", r->verified ? "verified" : x509_why());
     }
 
-    char         req[URL_MAX + 640];
-    const size_t flen = form != NULL ? strlen(form) : 0;
-    int          n    = ksnprintf(req, sizeof(req),
-                                  "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0 (nyrf OS; x86_64) nyrf-web/1.0\r\n"
-                                  "Accept: text/html,application/xhtml+xml,text/plain;q=0.9,image/png,*/*;q=0.5\r\n"
-                                  "Accept-Language: en\r\nAccept-Encoding: gzip\r\nConnection: close\r\n",
-                                  method == HTTP_POST ? "POST" : "GET", u->path, u->host);
-    if (method == HTTP_POST) {
-        n += ksnprintf(req + n, sizeof(req) - (size_t)n,
-                       "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: %u\r\n", (unsigned)flen);
+    /* A streamed body is asked for as it is: gzip would have to be undone
+     * as it comes, and the streams this is for are small pieces of text. */
+    const int    stream   = q->on_data != NULL;
+    const int    has_body = body != NULL || strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0 ||
+                         strcmp(method, "PATCH") == 0;
+    const size_t extra    = q->headers != NULL ? strlen(q->headers) : 0;
+    const size_t reqcap   = strlen(u->path) + strlen(u->host) + extra + 768;
+    char        *req      = kmalloc(reqcap);
+    if (req == NULL) {
+        conn_close(&c);
+        fail(r, "out of memory", NULL);
+        return -1;
     }
-    n += ksnprintf(req + n, sizeof(req) - (size_t)n, "\r\n");
-    if (conn_write(&c, req, (size_t)n) < 0 || (flen > 0 && conn_write(&c, form, flen) < 0)) {
+    int n = ksnprintf(req, reqcap, "%s %s HTTP/1.1\r\nHost: %s\r\n", method, u->path, u->host);
+    if (!has_header(q->headers, "user-agent")) {
+        n += ksnprintf(req + n, reqcap - (size_t)n, "User-Agent: Mozilla/5.0 (nyrf OS; x86_64) nyrf-web/1.0\r\n");
+    }
+    if (!has_header(q->headers, "accept")) {
+        n += ksnprintf(req + n, reqcap - (size_t)n,
+                       "Accept: text/html,application/xhtml+xml,text/plain;q=0.9,image/png,*/*;q=0.5\r\n");
+    }
+    if (!has_header(q->headers, "accept-language")) {
+        n += ksnprintf(req + n, reqcap - (size_t)n, "Accept-Language: en\r\n");
+    }
+    n += ksnprintf(req + n, reqcap - (size_t)n, "Accept-Encoding: %s\r\nConnection: close\r\n",
+                   stream ? "identity" : "gzip");
+    if (has_body) {
+        n += ksnprintf(req + n, reqcap - (size_t)n, "Content-Type: %s\r\nContent-Length: %u\r\n",
+                       q->content_type != NULL ? q->content_type : "application/x-www-form-urlencoded",
+                       (unsigned)body_len);
+    }
+    if (extra > 0) {
+        memcpy(req + n, q->headers, extra);
+        n += (int)extra;
+    }
+    n += ksnprintf(req + n, reqcap - (size_t)n, "\r\n");
+    const int sent = conn_write(&c, req, (size_t)n) >= 0 && (body_len == 0 || conn_write(&c, body, body_len) >= 0);
+    kfree(req);
+    if (!sent) {
         conn_close(&c);
         fail(r, "the request could not be sent", NULL);
         return -1;
     }
 
-    /* Everything, to the end of the stream or of the body. */
-    size_t   cap = 65536, len = 0, head_end = 0;
-    uint8_t *buf = kmalloc(cap + 1);
-    int64_t  content_length = -1;
-    int      chunked = 0;
-    const uint64_t until = timer_now_ns() / 1000000 + timeout_ms;
-    while (buf != NULL) {
+    /* Everything, to the end of the stream or of the body - or, streaming,
+     * the head, and then the body passed on as it comes. */
+    size_t    cap = 65536, len = 0, head_end = 0;
+    uint8_t  *buf = kmalloc(cap + 1);
+    int64_t   content_length = -1;
+    int       chunked = 0, streaming = 0, done = 0;
+    uint64_t  passed = 0; /* streamed body bytes, against Content-Length */
+    dechunk_t dc     = { 0 };
+    uint64_t  until  = timer_now_ns() / 1000000 + timeout_ms;
+    while (buf != NULL && !done) {
         if (len == cap) {
             if (cap >= max + 65536) {
                 break;
@@ -375,15 +526,22 @@ static int once(int method, const url_t *u, const char *form, http_response_t *r
         }
         const uint64_t now = timer_now_ns() / 1000000;
         if (now >= until) {
+            if (streaming) {
+                fail(r, "the server stopped sending", NULL);
+            }
             break;
         }
+        const size_t  at  = len;
         const int64_t got = conn_read(&c, buf + len, cap - len, until - now);
         if (got <= 0) {
             break;
         }
         len += (size_t)got;
+        if (streaming) {
+            until = timer_now_ns() / 1000000 + timeout_ms; /* a stream may be long: only silence ends it */
+        }
         if (head_end == 0) {
-            for (size_t i = 3; i < len; i++) {
+            for (size_t i = at > 3 ? at - 3 : 3; i < len; i++) {
                 if (buf[i] == '\n' && buf[i - 1] == '\r' && buf[i - 2] == '\n' && buf[i - 3] == '\r') {
                     head_end = i + 1;
                     break;
@@ -400,8 +558,28 @@ static int once(int method, const url_t *u, const char *form, http_response_t *r
                     }
                 }
                 chunked = header((char *)buf, "transfer-encoding", v, sizeof(v)) && prefix_ci(v, "chunked");
+                int status = 0;
+                for (const char *d = (char *)buf + 9; len > 9 && *d >= '0' && *d <= '9'; d++) {
+                    status = status * 10 + (*d - '0');
+                }
                 buf[head_end - 1] = (uint8_t)saved;
+                /* Only a success is streamed: an error's body is a few
+                 * hundred bytes that say why, and is kept for the caller. */
+                if (stream && status >= 200 && status < 300) {
+                    streaming = 1;
+                    r->status = status;
+                    until     = timer_now_ns() / 1000000 + timeout_ms;
+                }
             }
+            if (streaming) {
+                done = pass_on(q, r, &dc, chunked, content_length, &passed, buf + head_end, len - head_end);
+                len  = head_end; /* the next read lands where this one's body was */
+                continue;
+            }
+        } else if (streaming) {
+            done = pass_on(q, r, &dc, chunked, content_length, &passed, buf + at, len - at);
+            len  = at;
+            continue;
         }
         if (head_end != 0 && content_length >= 0 && len >= head_end + (size_t)content_length) {
             break;
@@ -423,6 +601,10 @@ static int once(int method, const url_t *u, const char *form, http_response_t *r
         fail(r, "the server's answer is not HTTP", NULL);
         return -1;
     }
+    r->head = kmalloc(head_end);
+    if (r->head != NULL) {
+        memcpy(r->head, head, head_end);
+    }
     r->status = 0;
     for (const char *d = head + 9; *d >= '0' && *d <= '9'; d++) {
         r->status = r->status * 10 + (*d - '0');
@@ -437,6 +619,12 @@ static int once(int method, const url_t *u, const char *form, http_response_t *r
     }
     if (r->status >= 300 && r->status < 400 && header(head, "location", v, sizeof(v))) {
         ksnprintf(r->url, sizeof(r->url), "%s", v); /* the caller resolves it */
+    }
+    if (streaming) {
+        kfree(buf);
+        r->body = NULL;
+        r->len  = (size_t)passed;
+        return 0;
     }
     const int gzip = header(head, "content-encoding", v, sizeof(v)) && prefix_ci(v, "gzip");
 
@@ -474,12 +662,17 @@ static int once(int method, const url_t *u, const char *form, http_response_t *r
     return 0;
 }
 
-int http_request(int method, const char *url, const char *form, http_response_t *r, size_t max, uint64_t timeout_ms)
+int http_send(const http_req_t *q, http_response_t *r)
 {
     memset(r, 0, sizeof(*r));
-    const uint64_t t0 = timer_now_ns();
+    const uint64_t t0     = timer_now_ns();
+    const char    *method = q->method != NULL ? q->method : "GET";
+    const void    *body   = q->body;
+    size_t         blen   = q->body_len;
+    char           m[8];
     char           at[URL_MAX];
-    ksnprintf(at, sizeof(at), "%s", url);
+    ksnprintf(m, sizeof(m), "%s", method);
+    ksnprintf(at, sizeof(at), "%s", q->url);
     for (int hop = 0; hop < 8; hop++) {
         url_t u;
         if (!url_parse(at, &u)) {
@@ -491,37 +684,89 @@ int http_request(int method, const char *url, const char *form, http_response_t 
         ksnprintf(current, sizeof(current), "%s", r->url);
         r->status = 0;
         r->url[0] = '\0';
-        if (once(method, &u, form, r, max, timeout_ms) != 0) {
+        if (once(q, m, &u, body, blen, r) != 0) {
             ksnprintf(r->url, sizeof(r->url), "%s", current);
             r->ms = (timer_now_ns() - t0) / 1000000;
             return -1;
         }
-        if (r->status >= 300 && r->status < 400 && r->url[0] != '\0') {
+        if (!q->no_redirects && r->status >= 300 && r->status < 400 && r->url[0] != '\0') {
             char next[URL_MAX];
             if (!url_resolve(current, r->url, next, sizeof(next))) {
                 ksnprintf(r->url, sizeof(r->url), "%s", current);
                 break;
             }
-            kfree(r->body);
-            r->body = NULL;
-            r->len  = 0;
+            http_free(r);
             ksnprintf(at, sizeof(at), "%s", next);
             if (r->status != 307 && r->status != 308) {
-                method = HTTP_GET; /* a POST redirected is a GET, as browsers do it */
-                form   = NULL;
+                ksnprintf(m, sizeof(m), "GET"); /* a POST redirected is a GET, as browsers do it */
+                body = NULL;
+                blen = 0;
             }
             continue;
         }
-        ksnprintf(r->url, sizeof(r->url), "%s", current);
+        if (r->status < 300 || r->status >= 400 || q->no_redirects == 0) {
+            ksnprintf(r->url, sizeof(r->url), "%s", current);
+        } else {
+            /* Not followed: r->url keeps the Location, resolved, for the caller. */
+            char next[URL_MAX];
+            if (url_resolve(current, r->url, next, sizeof(next))) {
+                ksnprintf(r->url, sizeof(r->url), "%s", next);
+            }
+        }
         break;
     }
     r->ms = (timer_now_ns() - t0) / 1000000;
     return 0;
 }
 
+int http_request(int method, const char *url, const char *form, http_response_t *r, size_t max, uint64_t timeout_ms)
+{
+    const http_req_t q = {
+        .method     = method == HTTP_POST ? "POST" : "GET",
+        .url        = url,
+        .body       = form,
+        .body_len   = form != NULL ? strlen(form) : 0,
+        .max        = max,
+        .timeout_ms = timeout_ms,
+    };
+    return http_send(&q, r);
+}
+
+int http_header(const http_response_t *r, const char *name, char *out, size_t cap)
+{
+    return r->head != NULL && header(r->head, name, out, cap);
+}
+
+const char *http_header_next(const http_response_t *r, const char *name, const char *from, char *out, size_t cap)
+{
+    if (r->head == NULL) {
+        return NULL;
+    }
+    const size_t n = strlen(name);
+    for (const char *line = strchr(from != NULL ? from : r->head, '\n'); line != NULL; line = strchr(line, '\n')) {
+        line++;
+        if (prefix_ci(line, name) && line[n] == ':') {
+            const char *v = line + n + 1;
+            while (*v == ' ' || *v == '\t') {
+                v++;
+            }
+            size_t k = 0;
+            while (v[k] != '\0' && v[k] != '\r' && v[k] != '\n' && k + 1 < cap) {
+                out[k] = v[k];
+                k++;
+            }
+            out[k] = '\0';
+            return line;
+        }
+    }
+    return NULL;
+}
+
 void http_free(http_response_t *r)
 {
     kfree(r->body);
+    kfree(r->head);
     r->body = NULL;
+    r->head = NULL;
     r->len  = 0;
 }
