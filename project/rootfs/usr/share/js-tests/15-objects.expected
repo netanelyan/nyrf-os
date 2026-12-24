@@ -1,0 +1,57 @@
+literal JSON: {"2":"two","42":"answer","a":1,"quoted key":2,"dynamic":3,"x":1,"y":2,"double":2,"nested":{"deep":{"value":"found"}},"":"empty key"}
+computed key: 3
+numeric computed key: "two"
+shorthand: 3
+method: 11
+getter: 2
+setter: 5
+nested: "found"
+quoted key access: 2
+number key via string: "answer"
+empty key: "empty key"
+missing prop: undefined
+method name: "method"
+getter in descriptor: "function"
+assign returns target: true
+assign result: {"0":"x","1":"y","a":3,"b":2,"c":4}
+keys: ["b","a"]
+values: [1,2]
+entries: [["b",1],["a",2]]
+fromEntries: {"x":1,"y":2}
+fromEntries Map: {"m":true}
+entries/map/fromEntries: {"A":10,"B":20}
+keys of string: ["0","1","2"]
+keys of array: ["0","1"]
+Object.create inherits: "hi from child"
+getPrototypeOf: true
+isPrototypeOf: true
+own vs inherited: "true false"
+in operator inherited: true
+Object.hasOwn: "true false"
+null proto has no toString: "undefined"
+null proto getPrototypeOf: null
+null proto keys: ["z"]
+Object.hasOwn on null proto: true
+create with descriptors: "7 {\"id\":7}"
+setPrototypeOf: "other undefined"
+prototype of literal: true
+prototype of Object.prototype: null
+__proto__ literal: true
+prototype chain lookup: "a"
+shadowing inherited: "1,2"
+delete returns: true
+after delete: {"b":2}
+delete missing: true
+in after delete: false
+undefined value vs missing: "true false"
+method chaining: 3
+setter-only property read: undefined
+getter size: 2
+Object.entries skips symbols: [["n",2]]
+toString of object: "[object Object]"
+toString override: "me"
+valueOf in arithmetic: 42
+object as key stringifies: "[\"[object Object]\"]"
+numeric keys normalized: "{\"1\":\"b\",\"1000\":\"c\"}"
+Object() wrappers: "object object true"
+Object.keys order: ["1","2","b","a","-1","01","1.5"]

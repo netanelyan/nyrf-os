@@ -1,0 +1,52 @@
+basic: "1 Ann"
+rename and default: "Ann default"
+nested with default: "Paris FR"
+nested array: "a [\"b\"]"
+object rest: {"name":"Ann","address":{"city":"Paris","zip":"75001"},"tags":["a","b"]}
+defaults referencing earlier: "5 6 11"
+null does not trigger default: null
+undefined triggers default: "def"
+computed key destructure: "Ann"
+destructure string length: 5
+index keys: "zt"
+assignment destructure: "1 9"
+destructure into properties: {"first":10,"second":20}
+destructure into elements: ["zero","one"]
+destructure null: "TypeError"
+array-destructure non-iterable: "TypeError"
+default evaluated lazily: "givend calls=1"
+param destructuring: "1,2,3,4"
+param defaults: ",2,3,4"
+param partial: "x,y,z,"
+destructure in for-of: "1=one&2=two"
+for-of object destructure: "a1b2"
+spread merge: {"a":1,"b":3,"c":4}
+spread override order: "{\"a\":\"first?\",\"b\":2} {\"a\":1,\"b\":2}"
+spread null/undefined: {"z":1}
+spread string: {"0":"h","1":"i"}
+spread array into object: {"0":"x","1":"y"}
+spread copies own enumerable only: {"own":2}
+spread invokes getter once: "1 string"
+spread is shallow: 2
+array spread: [0,1,2,3,"4","5"]
+spread in call: 5
+spread empty: []
+spread args into rest: "4:[1,2,3,4]"
+a?.b?.c: 42
+missing?.b: undefined
+missing?.b.c.d (short-circuit whole chain): undefined
+nul?.x: undefined
+arr?.[0]?.v: "first"
+arr?.[5]?.v: undefined
+computed optional: 42
+fn?.(): "called"
+missingFn?.(): undefined
+method?.() on undefined object: undefined
+optional short-circuits arguments: 0
+optional with nullish: "fallback"
+optional call keeps this: 7
+delete with optional: true
+after optional delete: {"b":{}}
+non-optional access: "TypeError"
+optional call on null object: "TypeError"
+call undefined: "TypeError"

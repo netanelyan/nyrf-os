@@ -116,6 +116,9 @@ uint64_t input_dropped(void);
  * it: a pointer moved fast would otherwise fill the queue with positions
  * nobody will look at, and push keystrokes out. */
 void input_push_mouse(int x, int y, uint8_t buttons, int wheel, uint64_t tsc);
+/* The position the last mouse event gave, from any device; -1, -1 before
+ * the first. */
+void input_mouse_position(int *x, int *y);
 
 /* The desktop (kernel/gui). While it runs, the keyboard and the mouse go to
  * a queue of its own, and it hands the shell what belongs to the terminal

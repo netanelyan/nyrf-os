@@ -20,9 +20,17 @@ see what arrived. Special keys and words:
     the word "refuse"        stop_reason "refusal"
     the word "long"          a reply of 200 pieces
     the word "code"          a fenced C code block in the reply
+    the word "markdown"      an answer using most of Markdown: headings, lists,
+                             a table, a quote, links, code in three languages
+    the word "slow"          the pieces 0.3 s apart, to catch it streaming
     the word "drop"          the connection cut a dozen pieces into the reply,
                              as when the network goes away mid-stream
+    an image block           described back: its media type, size and pixels
     --no-beta                400 for the server-side-fallback beta header
+
+GET /v1/models answers 200 with one model for a good key (the app's "Test
+and save"), 401 for a bad one. Two user messages in a row are joined into
+one turn, as the real API does.
 
 For the code editor (Code), the requests it makes are answered in kind:
 
@@ -134,6 +142,77 @@ static int contains_strictly(const rect_t *r, const point_t *p)
 """
 
 
+MARKDOWN = """# A tour of Markdown
+
+Here is **bold**, *italic*, ***both***, ~~struck~~ and `inline code`, with a
+[link to nyrf](https://example.com/nyrf) and a bare https://example.org/page.
+
+## Lists
+
+1. First, a numbered item
+2. Second, with a nested list:
+   - a bullet under it
+   - and another, with **weight**
+3. Third
+
+- A bullet
+  - nested once
+    - and twice
+
+> A block quote, which can run on
+> over two lines, and holds *emphasis*.
+
+### A table
+
+| Model | Speed | Best for |
+|:------|:-----:|---------:|
+| Opus 5.5 | steady | hard problems |
+| Sonnet 5.5 | fast | everyday work |
+| Haiku 4.5 | fastest | quick answers |
+
+```python
+def greet(name):
+    # Say hello, politely.
+    return f"Hello, {name}!" if name else None
+```
+
+```js
+const total = items.reduce((sum, x) => sum + x.price, 0); // all of them
+```
+
+```sh
+make TOOLCHAIN=zig esp && echo "built"
+```
+
+---
+
+That is the end of the tour.
+"""
+
+
+def png_size(data):
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) > 24:
+        return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+    return None
+
+
+def describe_images(body):
+    import base64
+    out = []
+    for m in body.get("messages", []):
+        c = m.get("content")
+        if m.get("role") != "user" or not isinstance(c, list):
+            continue
+        for b in c:
+            if isinstance(b, dict) and b.get("type") == "image":
+                src = b.get("source", {})
+                raw = base64.b64decode(src.get("data", ""))
+                size = png_size(raw)
+                dims = " (%dx%d)" % size if size else ""
+                out.append("%s, %d bytes%s" % (src.get("media_type"), len(raw), dims))
+    return out
+
+
 def last_user_text(body):
     for m in reversed(body.get("messages", [])):
         if m.get("role") == "user":
@@ -171,6 +250,15 @@ class Handler(BaseHTTPRequestHandler):
     def event(self, name, obj):
         self.chunk("event: %s\ndata: %s\n\n" % (name, json.dumps(obj)))
 
+    def do_GET(self):
+        if not self.path.startswith("/v1/models"):
+            return self.error(404, "not_found_error", "no such endpoint: " + self.path)
+        key = self.headers.get("x-api-key", "")
+        if not key or key.startswith("sk-ant-bad"):
+            return self.error(401, "authentication_error", "invalid x-api-key")
+        self.send_json(200, {"data": [{"type": "model", "id": "claude-opus-5-5", "display_name": "Claude Opus 5.5"}],
+                             "has_more": False, "first_id": "claude-opus-5-5", "last_id": "claude-opus-5-5"})
+
     def do_POST(self):
         n = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(n)
@@ -201,8 +289,8 @@ class Handler(BaseHTTPRequestHandler):
         if not msgs or msgs[0].get("role") != "user":
             return self.error(400, "invalid_request_error", "messages: the first must be a user's")
         for a, b in zip(msgs, msgs[1:]):
-            if a.get("role") == b.get("role"):
-                return self.error(400, "invalid_request_error", "messages: roles must alternate")
+            if a.get("role") == b.get("role") == "assistant":
+                return self.error(400, "invalid_request_error", "messages: two assistant turns in a row")
         # A thinking block sent back must be the one we signed.
         for m in msgs:
             if m.get("role") == "assistant" and isinstance(m.get("content"), list):
@@ -234,6 +322,8 @@ class Handler(BaseHTTPRequestHandler):
         self.event("content_block_stop", {"type": "content_block_stop", "index": 0})
         self.event("content_block_start", {"type": "content_block_start", "index": 1,
                                            "content_block": {"type": "text", "text": ""}})
+        images = describe_images(body)
+        delay = 0.3 if "slow" in text else self.server.delay
         if "<CURSOR/>" in text:
             reply = complete(text)
             pieces = [reply[i:i + 9] for i in range(0, len(reply), 9)] or [""]
@@ -247,6 +337,13 @@ class Handler(BaseHTTPRequestHandler):
             pieces = [reply[i:i + 6] for i in range(0, len(reply), 6)]
         elif "refuse" in text:
             pieces = ["I can't help with that."]
+        elif "markdown" in text:
+            pieces = [MARKDOWN[i:i + 9] for i in range(0, len(MARKDOWN), 9)]
+        elif images:
+            reply = "I see %d image%s: %s." % (len(images), "" if len(images) == 1 else "s", "; ".join(images))
+            if text:
+                reply += " You wrote: \u201c%s\u201d." % text
+            pieces = [reply[i:i + 7] for i in range(0, len(reply), 7)]
         elif "long" in text:
             pieces = ["piece %d. " % i for i in range(200)]
         else:
@@ -263,7 +360,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.event("content_block_delta", {"type": "content_block_delta", "index": 1,
                                                "delta": {"type": "text_delta", "text": p}})
-            time.sleep(self.server.delay)
+            time.sleep(delay)
         self.event("content_block_stop", {"type": "content_block_stop", "index": 1})
         stop = "refusal" if "refuse" in text else "end_turn"
         delta = {"stop_reason": stop, "stop_sequence": None}

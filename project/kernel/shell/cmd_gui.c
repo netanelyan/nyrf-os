@@ -57,7 +57,7 @@ static int cmd_open(int argc, char **argv)
             gui_request(GUI_REQ_OPEN, 0, argv[i], NULL); /* in Web */
             continue;
         }
-        if (gui_app_by_name(argv[i]) != NULL) {
+        if (gui_app_by_name(argv[i]) != NULL || (strchr(argv[i], '/') == NULL && gui_has_program(argv[i]))) {
             gui_request(GUI_REQ_OPEN, 0, argv[i], NULL);
             continue;
         }

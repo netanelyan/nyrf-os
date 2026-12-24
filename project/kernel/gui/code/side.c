@@ -1529,7 +1529,7 @@ static void row_menu_picked(void *ctx, int id)
             path_dir(path, dir, sizeof(dir));
         }
         ksnprintf(line, sizeof(line), "cd %s", dir);
-        terminal_run(line);
+        panel_terminal_run(line);
         break;
     }
     case 9: code_open_file(path, -1, -1, 0); code_run_command("run.file"); break;

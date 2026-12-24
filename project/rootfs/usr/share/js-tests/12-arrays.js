@@ -1,0 +1,116 @@
+// Arrays: literals, holes, length, mutators, slice/concat/join, search methods
+function show(label, v) { console.log(label + ": " + (typeof v === "string" ? JSON.stringify(v) : String(v))); }
+const J = (v) => JSON.stringify(v);
+function showJ(label, v) { console.log(label + ": " + JSON.stringify(v)); }
+
+const a = [1, 2, 3];
+showJ("literal", a);
+show("length", a.length);
+show("a[5]", a[5]);
+const holes = [1, , 3];
+show("holes length", holes.length);
+show("1 in holes", 1 in holes);
+show("holes[1]", holes[1]);
+showJ("holes JSON", holes);
+show("trailing comma", [1, 2, ].length);
+show("only commas", [, , ,].length);
+show("new Array(3).length", new Array(3).length);
+show("new Array(3) has 0", 0 in new Array(3));
+showJ("new Array(1, 2)", new Array(1, 2));
+showJ("Array(2, 3)", Array(2, 3));
+try { new Array(-1); } catch (e) { show("new Array(-1)", e.name); }
+try { [].length = 1.5; } catch (e) { show("length = 1.5", e.name); }
+
+const b = [1, 2, 3, 4, 5];
+b.length = 3;
+showJ("truncate via length", b);
+b.length = 5;
+show("extend via length", J(b) + " " + (3 in b));
+const c = [];
+c[4] = "x";
+show("assign past end", c.length + " " + J(c));
+c["2"] = "y";
+showJ("string index", c);
+c.foo = "bar";
+show("non-index prop doesn't change length", c.length);
+
+const st = [1, 2];
+show("push returns", st.push(3, 4));
+showJ("after push", st);
+show("pop returns", st.pop());
+show("shift returns", st.shift());
+show("unshift returns", st.unshift(9, 8));
+showJ("after unshift", st);
+show("pop empty", [].pop());
+show("shift empty", [].shift());
+
+const sp = [0, 1, 2, 3, 4, 5];
+showJ("splice(2, 2) removed", sp.splice(2, 2));
+showJ("after splice(2,2)", sp);
+showJ("splice(1, 0, 'a', 'b') removed", sp.splice(1, 0, "a", "b"));
+showJ("after insert", sp);
+showJ("splice(-2) removed", sp.splice(-2));
+showJ("after splice(-2)", sp);
+showJ("splice(1, 1, 'X') removed", sp.splice(1, 1, "X"));
+showJ("after replace", sp);
+showJ("splice() removed", sp.splice());
+showJ("splice(0) removed", sp.splice(0));
+showJ("after splice(0)", sp);
+const sp2 = [1, 2, 3];
+show("splice(1, 99)", J(sp2.splice(1, 99)) + " -> " + J(sp2));
+const sp3 = [1, 2, 3];
+show("splice(-1, 1, 'z', 'w')", J(sp3.splice(-1, 1, "z", "w")) + " -> " + J(sp3));
+
+const sl = ["a", "b", "c", "d", "e"];
+showJ("slice(1, 3)", sl.slice(1, 3));
+showJ("slice(-2)", sl.slice(-2));
+showJ("slice(2, -1)", sl.slice(2, -1));
+showJ("slice()", sl.slice());
+show("slice copies", sl.slice() !== sl);
+showJ("slice(3, 1)", sl.slice(3, 1));
+showJ("concat", [1].concat(2, [3, 4], [[5]]));
+showJ("concat empty", [].concat());
+show("join default", [1, 2, 3].join());
+show("join ''", [1, 2, 3].join(""));
+show("join ' - '", [1, 2, 3].join(" - "));
+show("join null/undefined", [null, undefined, 1].join("-"));
+show("join nested", [1, [2, [3, 4]]].join(";"));
+show("join holes", [1, , 3].join("|"));
+show("toString nested", [1, [2, [3, [4]]]].toString());
+show("String([])", String([]));
+show("String([null])", String([null]));
+const r = [1, 2, 3];
+show("reverse returns same", r.reverse() === r);
+showJ("reversed", r);
+show("indexOf(2)", [1, 2, 3, 2].indexOf(2));
+show("indexOf(2, 2)", [1, 2, 3, 2].indexOf(2, 2));
+show("lastIndexOf(2)", [1, 2, 3, 2].lastIndexOf(2));
+show("lastIndexOf(2, -2)", [1, 2, 3, 2].lastIndexOf(2, -2));
+show("indexOf('2')", [1, 2, 3].indexOf("2"));
+show("indexOf(NaN)", [NaN].indexOf(NaN));
+show("includes(NaN)", [NaN].includes(NaN));
+show("includes(undefined) on hole", [, 1].includes(undefined));
+show("indexOf(undefined) on hole", [, 1].indexOf(undefined));
+show("includes(-0) for 0", [0].includes(-0));
+show("includes(3, 3)", [1, 2, 3].includes(3, 3));
+show("at(-1)", [1, 2, 3].at(-1));
+show("at(5)", [1, 2, 3].at(5));
+show("Array.isArray([])", Array.isArray([]));
+show("Array.isArray({length:0})", Array.isArray({ length: 0 }));
+show("Array.isArray('abc')", Array.isArray("abc"));
+showJ("Array.of(7)", Array.of(7));
+showJ("Array.of(1, 2, 3)", Array.of(1, 2, 3));
+showJ("nested arrays", [[1, 2], [3, [4, [5]]]]);
+const m = [[1, 2], [3, 4]];
+m[1][0] = 30;
+showJ("matrix", m);
+const grid = Array.from({ length: 3 }, (_, i) => Array.from({ length: 3 }, (_, j) => i * 3 + j));
+showJ("grid", grid);
+showJ("grid transpose", grid[0].map((_, j) => grid.map(row => row[j])));
+const big = [];
+for (let i = 0; i < 10000; i++) big.push(i);
+show("big length", big.length);
+show("big sum", big.reduce((x, y) => x + y, 0));
+show("big[9999]", big[9999]);
+big.length = 0;
+show("cleared", big.length);

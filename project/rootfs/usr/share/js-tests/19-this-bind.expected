@@ -1,0 +1,47 @@
+method this: "obj"
+arrow captures outer this: true
+arrow inside method: "obj"
+plain inner function strict this undefined: "obj"
+detached strict method this undefined: true
+strict plain call this undefined: true
+sloppy plain call this is object: "object"
+strict call with primitive this: "number"
+sloppy call with primitive this boxed: "object"
+call: "Hi, Ann!"
+apply: "Hello, Ann?"
+apply with array-like: "Yo, Ann."
+bind partial: "Hey, Ann..."
+bound name: "bound greet"
+bound length: 1
+bound twice keeps first this: "A, AnnB"
+call on bound ignores this: "Hey, Ann#"
+new on bound: {"x":1,"y":2}
+new bound instanceof original: true
+bound has no prototype: undefined
+Math.max.apply: 9
+call with no thisArg strict: undefined
+Function.prototype.call.call: "cc"
+bind with many partials: 10
+arrow in callback keeps this: [10,20,30]
+thisArg for map callback: [100,200,300]
+bind does not change arrow this: true
+arrow uses outer arguments: "outer arg"
+new.target undefined: "called without new"
+new.target set: {"made":true,"target":true}
+constructor returning object: {"b":2}
+constructor returning primitive: {"a":1}
+new without parens: {"made":true,"target":true}
+new on arrow: "TypeError"
+new on method: "TypeError"
+call non-function: "TypeError"
+property of null: "TypeError"
+method of undefined: "TypeError"
+prototype inheritance: "Rex makes a sound (woof)"
+getter on prototype: "REX"
+instanceof chain: "true true true"
+constructor property: true
+own keys only name: ["name"]
+prototype.constructor default: "F"
+bound methods mutate owner: 2
+parenthesized method call keeps this: 42
+comma expression loses this (strict check): true

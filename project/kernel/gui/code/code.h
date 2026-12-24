@@ -795,7 +795,7 @@ void panel_mouse(const gui_event_t *e, int id, int a, int b);
 void panel_tick(void);
 void panel_show(int which);
 void terminal_new(void);
-void terminal_run(const char *line);      /* typed into the terminal, which is shown */
+void panel_terminal_run(const char *line);      /* typed into the terminal, which is shown */
 void terminals_close_all(void);
 void output_append(const char *s, size_t n);
 void refs_show(const char *title, const char *word);
@@ -885,7 +885,7 @@ typedef struct {
     int block_base;
     int (*code_button)(int block, int which, rect_t r); /* hit regions for a code block's buttons */
 } md_ctx_t;
-int md_draw(canvas_t *c, const char *s, size_t n, md_ctx_t *m);
+int chat_md_draw(canvas_t *c, const char *s, size_t n, md_ctx_t *m);
 int md_code_block(const char *s, size_t n, int which, const char **code, size_t *len, char *lang, size_t lcap);
 
 /* Hit ids, all of them, so they do not collide. */

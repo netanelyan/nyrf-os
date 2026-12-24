@@ -1082,7 +1082,7 @@ static int md(canvas_t *c, int x, int y, int w, const char *s, int measure, int 
     return y - y0;
 }
 
-int md_draw(canvas_t *c, const char *s, size_t n, md_ctx_t *m)
+int chat_md_draw(canvas_t *c, const char *s, size_t n, md_ctx_t *m)
 {
     (void)n;
     return md(c, m->x, m->y, m->w, s, m->measure, m->block_base);

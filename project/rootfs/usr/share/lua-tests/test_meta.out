@@ -1,0 +1,27 @@
+(4,6)	(2,2)	11	(2,4)	(3,6)
+(1.5,2.0)	(1,0)	(1.0,4.0)	(-1,-2)	(1,2)
+true	true	true	true	true	true	2
+(1,2)!	v=(1,2)	(1,2)(3,4)
+1	2	25
+band	bor	bxor	shl	shr	bnot
+hello from base	derived	nil
+anything?	1?	nil
+5	0
+2	30	a,b
+nil	26	26
+false	test_meta.lua:68: read-only table
+Rex says woof	dog	Rex fetches	Tom says meow	animal
+true	true	nil
+locked	false	cannot change a protected metatable
+true
+MyType: ADDR
+true	true	false	false
+1 3 5 9
+1=1 2=4 3=9 
+weak	true	true	kept	strings stay	true
+HEY!
+raw	nil	meta
+3	200
+100,200,300
+100	200	300
+100,200,300

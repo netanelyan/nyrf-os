@@ -1,4 +1,12 @@
-/* The stack below TCP. See include/kernel/net.h. */
+/* The stack below TCP, and which card it uses. See include/kernel/net.h.
+ *
+ * The cards are a short list, in the order their drivers attached them.
+ * The network task looks at their links four times a second and uses the
+ * first that has one; when that changes - another card, or the link back
+ * after a cable was out - the address is given up and DHCP asked again,
+ * since the new link may well be another network. The DHCP task watches a
+ * generation number that each such change moves on, so a lease being
+ * renewed on the old card is dropped rather than applied to the new one. */
 
 #include <kernel/cpu.h>
 #include <kernel/fmt.h>
@@ -15,12 +23,19 @@
 static const uint8_t broadcast_mac[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
 static struct {
-    int      card, up;
+    int      card, up, link;
     uint8_t  mac[6];
     ip4_t    ip, mask, gw, dns;
     uint64_t lease_s;
     uint64_t rx_frames, tx_frames, rx_bytes, tx_bytes, dropped;
+    volatile uint32_t gen; /* moves on whenever the card or its link changes */
 } me;
+
+#define CARDS_MAX 4
+
+static nic_t *cards[CARDS_MAX];
+static int    ncards;
+static nic_t *nic; /* the card in use: NULL only while there is none */
 
 static uint64_t now_ms(void)
 {
@@ -206,7 +221,7 @@ static int eth_send(const uint8_t dst[6], uint16_t type, const void *payload, si
     memcpy(f + 6, me.mac, 6);
     put16(f + 12, type);
     memcpy(f + 14, payload, len);
-    if (!nic_send(f, 14 + len)) {
+    if (nic == NULL || !nic->send(nic, f, 14 + len)) {
         me.dropped++;
         return 0;
     }
@@ -693,8 +708,20 @@ static void dhcp_main(void *arg)
     if (s < 0) {
         sched_exit();
     }
-    uint64_t backoff = 2000;
+    uint64_t backoff  = 2000;
+    uint32_t last_gen = 0;
     for (;;) {
+        /* Nothing to ask on without a link: a cable out, a phone not yet
+         * tethering. The network task moves the generation on when one
+         * comes. */
+        while (!me.link) {
+            sched_sleep(timer_ms_to_ticks(250));
+        }
+        const uint32_t gen = me.gen;
+        if (gen != last_gen) {
+            backoff  = 2000; /* a new link: ask at once, and often */
+            last_gen = gen;
+        }
         const uint32_t xid = (uint32_t)rdtsc();
         dhcp_reply_t   offer, ack;
         size_t         n = dhcp_build(pkt, xid, DHCP_DISCOVER, 0, 0, 0);
@@ -708,6 +735,10 @@ static void dhcp_main(void *arg)
         }
         backoff = 2000;
         net_lock();
+        if (me.gen != gen) {
+            net_unlock(); /* answered on a card or a link that is no longer the one */
+            continue;
+        }
         me.ip      = ack.yiaddr;
         me.mask    = ack.mask != 0 ? ack.mask : IP4(255, 255, 255, 0);
         me.gw      = ack.router;
@@ -723,16 +754,24 @@ static void dhcp_main(void *arg)
         serial_printf("[net]   DHCP: %s, gateway %s, DNS %s, lease %u s\n", ip, gw, dns, (unsigned)me.lease_s);
 
         /* Renewed at half the lease, from the same server; given up at its
-         * end, and asked for anew. */
+         * end, and asked for anew. A second at a time, so a change of card
+         * or link is seen within one. */
         for (;;) {
             const uint64_t half = me.lease_s / 2 < 60 ? 60 : me.lease_s / 2 > 86400 ? 86400 : me.lease_s / 2;
-            sched_sleep(timer_ms_to_ticks(half * 1000));
+            for (uint64_t waited = 0; waited < half && me.gen == gen; waited++) {
+                sched_sleep(timer_ms_to_ticks(1000));
+            }
+            if (me.gen != gen) {
+                break;
+            }
             const uint32_t rx = (uint32_t)rdtsc();
             n                 = dhcp_build(pkt, rx, DHCP_REQUEST, me.ip, 0, 0);
             if (!dhcp_ask(s, pkt, n, rx, DHCP_ACK, DHCP_NAK, &ack, 4000) || ack.type == DHCP_NAK) {
                 net_lock();
-                me.up = 0;
-                me.ip = 0;
+                if (me.gen == gen) {
+                    me.up = 0;
+                    me.ip = 0;
+                }
                 net_unlock();
                 break;
             }
@@ -921,16 +960,61 @@ int net_sntp(ip4_t server, uint64_t *unix_s, uint64_t *rtt_ns, uint64_t timeout_
 
 /* -- the task, and the start ------------------------------------------------------------------------- */
 
+/* What the stack knew about the network it was on, forgotten: a new card or
+ * a link that came back may be another network altogether. */
+static void forget(void)
+{
+    me.up = 0;
+    me.ip = 0;
+    me.gen++;
+    memset(arp, 0, sizeof(arp));
+    net_wake();
+}
+
+/* Which card to use, with the lock held: the first with a link; else the
+ * one in use; else the first there is. */
+static void choose(void)
+{
+    nic_t *best = NULL;
+    for (int i = 0; i < ncards && best == NULL; i++) {
+        best = cards[i]->link(cards[i]) ? cards[i] : NULL;
+    }
+    const int link = best != NULL;
+    if (best == NULL) {
+        best = nic != NULL ? nic : ncards > 0 ? cards[0] : NULL;
+    }
+    const int speed = best != NULL && best->speed != NULL ? best->speed(best) : 0;
+    if (best != nic) {
+        nic = best;
+        if (nic != NULL) {
+            memcpy(me.mac, nic->mac, 6);
+            serial_printf("[net]   using %s: %s, %s\n", nic->driver, nic->model, link ? "link up" : "no link yet");
+        }
+        forget();
+    } else if (link && !me.link) {
+        if (speed > 0) {
+            serial_printf("[net]   %s: link up, %u Mb/s\n", nic->driver, (unsigned)speed);
+        } else {
+            serial_printf("[net]   %s: link up\n", nic->driver);
+        }
+        forget();
+    } else if (!link && me.link && nic != NULL) {
+        serial_printf("[net]   %s: link down\n", nic->driver);
+    }
+    me.link = link;
+    me.card = ncards > 0;
+}
+
 static void net_main(void *arg)
 {
     (void)arg;
     static uint8_t frame[2048];
-    uint64_t       next_timer = 0;
+    uint64_t       next_timer = 0, next_choice = 0;
     for (;;) {
         net_lock();
         int got = 0;
-        for (int i = 0; i < 64; i++) {
-            const size_t n = nic_poll(frame, sizeof(frame));
+        for (int i = 0; i < 64 && nic != NULL; i++) {
+            const size_t n = nic->poll(nic, frame, sizeof(frame));
             if (n == 0) {
                 break;
             }
@@ -945,6 +1029,10 @@ static void net_main(void *arg)
             tcp_timer();
             next_timer = now_ms() + 10;
         }
+        if (now_ms() >= next_choice) {
+            choose();
+            next_choice = now_ms() + 250;
+        }
         net_unlock();
         if (got) {
             busy_until = now_ms() + 500;
@@ -955,16 +1043,83 @@ static void net_main(void *arg)
     }
 }
 
-void net_init(void)
+void net_attach(nic_t *n)
 {
-    if (!nic_init()) {
-        serial_puts("[net]   no network card\n");
+    char m[24];
+    ksnprintf(m, sizeof(m), "%02x:%02x:%02x:%02x:%02x:%02x", n->mac[0], n->mac[1], n->mac[2], n->mac[3], n->mac[4],
+              n->mac[5]);
+    net_lock();
+    if (ncards == CARDS_MAX) {
+        net_unlock();
+        serial_printf("[net]   %s: %s left unused, %u cards already\n", n->driver, n->model, (unsigned)CARDS_MAX);
         return;
     }
-    me.card = 1;
-    nic_mac(me.mac);
-    net_task = sched_create("net", net_main, NULL, SCHED_PRIO_SHELL + 1);
-    sched_create("dhcp", dhcp_main, NULL, SCHED_PRIO_SHELL);
+    cards[ncards++] = n;
+    me.card         = 1;
+    const int start = net_task < 0;
+    if (start) {
+        net_task = -2; /* being started: a second card meanwhile must not start another */
+    }
+    net_unlock();
+    serial_printf("[net]   %s: %s, MAC %s\n", n->driver, n->model, m);
+    if (start) {
+        net_task = sched_create("net", net_main, NULL, SCHED_PRIO_SHELL + 1);
+        sched_create("dhcp", dhcp_main, NULL, SCHED_PRIO_SHELL);
+    } else {
+        net_busy(); /* the network task looks at it now */
+    }
+}
+
+void net_detach(nic_t *n)
+{
+    net_lock();
+    int at = -1;
+    for (int i = 0; i < ncards; i++) {
+        at = cards[i] == n ? i : at;
+    }
+    if (at >= 0) {
+        for (int i = at; i + 1 < ncards; i++) {
+            cards[i] = cards[i + 1];
+        }
+        cards[--ncards] = NULL;
+        if (nic == n) {
+            nic     = NULL;
+            me.link = 0;
+            forget();
+            choose(); /* another card, if there is one */
+        }
+        me.card = ncards > 0;
+    }
+    net_unlock();
+    if (at >= 0) {
+        serial_printf("[net]   %s: %s gone\n", n->driver, n->model);
+    }
+}
+
+int net_cards(nic_t **out, int max, int *in_use)
+{
+    net_lock();
+    int n = 0;
+    *in_use = -1;
+    for (int i = 0; i < ncards && n < max; i++) {
+        if (cards[i] == nic) {
+            *in_use = n;
+        }
+        out[n++] = cards[i];
+    }
+    net_unlock();
+    return n;
+}
+
+void net_init(void)
+{
+    /* The PCI cards are found now; a USB one comes when it is plugged in.
+     * The network task and DHCP start with the first card, so a machine
+     * without one runs neither. */
+    const int found = e1000_probe() + rtl8168_probe();
+    if (!found) {
+        serial_puts("[net]   no network card on PCI (USB ones are looked for as they come)\n");
+    }
 }
 
 void net_info(net_info_t *out)
@@ -972,8 +1127,11 @@ void net_info(net_info_t *out)
     memset(out, 0, sizeof(*out));
     out->card      = me.card;
     out->up        = me.up;
-    out->link      = me.card && nic_link_up();
-    out->model     = nic_model();
+    out->link      = me.card && me.link;
+    out->model     = nic != NULL ? nic->model : "none";
+    out->driver    = nic != NULL ? nic->driver : "";
+    out->cards     = ncards;
+    out->speed     = nic != NULL && nic->speed != NULL && me.link ? nic->speed(nic) : 0;
     memcpy(out->mac, me.mac, 6);
     out->ip        = me.ip;
     out->mask      = me.mask;

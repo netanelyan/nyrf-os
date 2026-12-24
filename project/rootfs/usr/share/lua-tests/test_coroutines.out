@@ -1,0 +1,38 @@
+suspended
+start	1	2
+true	3
+suspended
+got	10
+true	20
+got	3	4
+true	end	7
+dead
+false	cannot resume dead coroutine
+1 2 3 4 5
+6	231 321 312 132 213 123
+a,b,c	dead
+false	true
+inside	running	false	true
+dead
+true	true	normal
+in pcall
+true 42
+in __index key
+index gave value
+yield in pcall again
+false after yield
+false	test_coroutines.lua:92: attempt to index a nil value (local 'x')
+false	cannot resume dead coroutine
+false	cannot resume non-suspended coroutine
+false	attempt to yield from outside a coroutine
+false	test_coroutines.lua:98: wrapped error
+false	cannot resume dead coroutine
+false	bad argument #1 to 'coroutine.resume' (thread expected, got number)
+true	dead
+false	test_coroutines.lua:109: oops
+500 coroutines	126750
+yields	10000
+true	1	2	3
+true
+true	x	nil	z
+deep in coroutine	5000

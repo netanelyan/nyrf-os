@@ -1,0 +1,70 @@
+pretty matches JSON.stringify(v, null, 2): true
+4-space indent matches: true
+tab indent matches: true
+| {
+|   "name": "Widget \"Pro\"",
+|   "version": 3.1,
+|   "tags": [
+|     "a",
+|     "b\nc",
+|     "tab\there",
+|     "é😀",
+|     "\u0001"
+|   ],
+|   "nested": {
+|     "empty": {},
+|     "list": [],
+|     "deep": {
+|       "deeper": {
+|         "deepest": [
+|           1,
+|           [
+|             2,
+|             [
+|               3,
+|               null
+|             ]
+|           ]
+|         ]
+|       }
+|     }
+|   },
+|   "flags": [
+|     true,
+|     false,
+|     null
+|   ],
+|   "numbers": [
+|     0,
+|     0,
+|     1e+21,
+|     1.5e-7,
+|     -42,
+|     0.30000000000000004,
+|     null,
+|     null
+|   ],
+|   "when": "2020-02-29T12:00:00.000Z",
+|   "sparse": [
+|     1,
+|     null,
+|     null,
+|     null
+|   ]
+| }
+parse(pretty) equals JSON.parse: true
+"{\"a\":[1,2,{\"b\":\"c\"}]}" -> {"a":[1,2,{"b":"c"}]} (agrees)
+"  [ ]  " -> [] (agrees)
+"\"\\u00e9\\n\\ud83d\\ude00\"" -> "é\n😀" (agrees)
+"-12.5e+3" -> -12500 (agrees)
+"[true,false,null]" -> [true,false,null] (agrees)
+"{\"k\":\"v\",}" -> SyntaxError (agrees)
+"[1 2]" -> SyntaxError (agrees)
+"\"unterminated" -> SyntaxError (agrees)
+"01" -> SyntaxError (agrees)
+"{\"a\" 1}" -> SyntaxError (agrees)
+"nul" -> SyntaxError (agrees)
+"\"bad \\x escape\"" -> SyntaxError (agrees)
+"[1]x" -> SyntaxError (agrees)
+stats: {"objects":5,"arrays":8,"strings":7,"numbers":11,"maxDepth":7}
+big round trip: true length=9367

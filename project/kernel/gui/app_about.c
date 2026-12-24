@@ -10,6 +10,8 @@
 #include <kernel/string.h>
 #include <kernel/terminal.h>
 #include <kernel/timer.h>
+#include <kernel/sysvol.h>
+#include <kernel/version.h>
 
 static void cpu_brand(char *out, size_t cap)
 {
@@ -66,6 +68,13 @@ static void a_draw(window_t *w, canvas_t *c)
     row(c, y += 24, "Tasks", tasks, cw);
     row(c, y += 24, "Up", up, cw);
     row(c, y += 24, "Home", persist_available() ? "on disk, FAT32" : "in memory only", cw);
+    char ver[64];
+    if (sysvol_installed()) {
+        ksnprintf(ver, sizeof(ver), "%s, installed (slot %c)", nyrf_version, sysvol_slot());
+    } else {
+        ksnprintf(ver, sizeof(ver), "%s, development build", nyrf_version);
+    }
+    row(c, y += 24, "Version", ver, cw);
     text_draw_centered(c, face_regular, 12, cw / 2, w->content->h - 18, GFX_RGB(UI_TEXT3),
                        "Bootloader, kernel, shell and desktop: all our own.");
 }
@@ -76,6 +85,6 @@ static void a_tick(window_t *w)
 }
 
 const app_t app_about = {
-    .name = "About nyrf", .icon = ICON_ABOUT, .w = 460, .h = 424, .flags = APP_FIXED,
+    .name = "About nyrf", .icon = ICON_ABOUT, .w = 460, .h = 448, .flags = APP_FIXED,
     .draw = a_draw, .tick = a_tick, .tick_ms = 1000,
 };

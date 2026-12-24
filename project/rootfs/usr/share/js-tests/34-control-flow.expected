@@ -1,0 +1,33 @@
+labeled break/continue: "00,01,10,11,20,21"
+labeled break in for-of: "1,2,3,found"
+labeled block break: "a"
+labeled continue in while: "1:1 2:1 2:2 3:1 3:2 3:3"
+switch 1 falls through: "one>two"
+switch 2: "two"
+switch 3 falls to 4: "three>four"
+switch default in middle falls through: "default>three>four"
+switch strict equality: "string one"
+switch(true): "neg,zero,small,big"
+switch with block scopes: "block1 block2 none"
+switch case evaluation order: "disc,c1,c2,body2"
+switch no match no default: "fell out"
+do-while: 5
+do-while runs once: 1
+while: "-2 4"
+comma in for: 70
+for(;;) with break: 3
+continue: "02468"
+nested loops: 34
+for-in on array: "0,1,extra"
+for-of on array: "a,b"
+for-of string: "h|é|y"
+for-of sees pushed elements: "1,2,3,4"
+for-of with var: "8 8"
+if/else if/else: "big,medium,small"
+if without braces: "a"
+dangling else: "else binds inner"
+while countdown: "2,1,0"
+loop with return in function: "returned 2"
+for-in loop variable scope: "ab"
+empty statement loops: 5
+continue label same loop: 6

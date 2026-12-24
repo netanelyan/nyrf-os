@@ -132,7 +132,10 @@ int claude_config_load(claude_config_t *c)
     ksnprintf(c->base, sizeof(c->base), "%s", CLAUDE_BASE);
     char    *data;
     uint64_t len;
-    if (vfs_read_file(CLAUDE_CONFIG, NULL, &data, &len) == VFS_OK) {
+    /* Where it was before the chats needed a directory beside it: the
+     * directory's own name, as a file. */
+    if (vfs_read_file(CLAUDE_CONFIG, NULL, &data, &len) == VFS_OK ||
+        vfs_read_file(CLAUDE_DIR, NULL, &data, &len) == VFS_OK) {
         for (const char *line = data; line < data + len;) {
             const char *end = line;
             while (end < data + len && *end != '\n') {
@@ -177,7 +180,11 @@ int claude_config_save(const claude_config_t *c)
     char text[640];
     const int n = ksnprintf(text, sizeof(text), "key=%s\nmodel=%s\ncomplete_model=%s\neffort=%s\nbase=%s\n", c->key,
                             c->model, c->complete_model, c->effort, c->base);
-    vfs_mkdir_p(NYSH_HOME "/.config", NULL);
+    vfs_node_t *old;
+    if (vfs_lookup(CLAUDE_DIR, NULL, &old) == VFS_OK && old->type == VFS_FILE) {
+        vfs_remove(CLAUDE_DIR, NULL); /* read already, by the load before this save */
+    }
+    vfs_mkdir_p(CLAUDE_DIR, NULL);
     return vfs_write_file(CLAUDE_CONFIG, NULL, text, (uint64_t)n, 0);
 }
 

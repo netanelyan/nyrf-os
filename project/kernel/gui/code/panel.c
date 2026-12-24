@@ -227,7 +227,7 @@ static void type_line(pterm_t *t, const char *line)
 }
 
 /* A line typed into the terminal in front - started if need be - which shows. */
-void terminal_run(const char *line)
+void panel_terminal_run(const char *line)
 {
     if (nterms == 0) {
         terminal_new();
@@ -429,7 +429,7 @@ void run_file(void)
     }
     const char *tool = tool_of(d->lang);
     if (!run_have(tool)) {
-        code_toast(SEV_WARNING, "%s is not on this system yet, so %s cannot run. It is on its way.", tool, d->name);
+        code_toast(SEV_WARNING, "%s is not installed, so %s cannot be run here", tool, d->name);
         return;
     }
     if (doc_dirty(d)) {
@@ -445,7 +445,7 @@ void run_file(void)
     char dir[VFS_PATH_MAX], line[VFS_PATH_MAX + 320];
     path_dir(d->path, dir, sizeof(dir));
     ksnprintf(line, sizeof(line), "cd %s && %s", dir, cmd);
-    terminal_run(line);
+    panel_terminal_run(line);
 }
 
 void run_build(void)
@@ -464,7 +464,7 @@ void run_build(void)
     code_cmd_save_all();
     char line[VFS_PATH_MAX + 32];
     ksnprintf(line, sizeof(line), "cd %s && make", C->folder);
-    terminal_run(line);
+    panel_terminal_run(line);
 }
 
 /* -- problems ------------------------------------------------------------------------------------------ */

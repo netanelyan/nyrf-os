@@ -1,0 +1,84 @@
+null == undefined: true
+null === undefined: false
+null == 0: false
+undefined == 0: false
+null == false: false
+undefined == false: false
+null == '': false
+'1' == 1: true
+'1' === 1: false
+0 == '': true
+0 == '0': true
+'' == '0': false
+false == '0': true
+false == 'false': false
+false == '': true
+true == 1: true
+true == 2: false
+true == '1': true
+[] == '': true
+[] == 0: true
+[] == false: true
+[0] == false: true
+[1] == 1: true
+[1,2] == '1,2': true
+[null] == '': true
+![] == false: true
+[] == []: false
+[] == ![]: true
+NaN == NaN: false
+NaN != NaN: true
+NaN === NaN: false
+Object.is(NaN, NaN): true
+0 === -0: true
+0 == -0: true
+Object.is(0, -0): false
+Object.is('a', 'a'): true
+Object.is({}, {}): false
+({}) == '[object Object]': true
+same ref ==: true
+same ref ===: true
+'abc' == new String('abc'): true
+'abc' === new String('abc'): false
+new String('a') == new String('a'): false
+5 == new Number(5): true
+valueOf == 5: true
+toString == 'x': true
+symbol == itself: true
+Symbol('s') == Symbol('s'): false
+'\n' == 0: true
+' 1 ' == 1: true
+'0x10' == 16: true
+'1e1' == 10: true
+1 != '1': false
+1 !== '1': true
+undefined === undefined: true
+null === null: true
+Infinity == 'Infinity': true
+truthy 0: false
+truthy -0: false
+truthy '': false
+truthy '0': true
+truthy ' ': true
+truthy NaN: false
+truthy null: false
+truthy undefined: false
+truthy []: true
+truthy {}: true
+truthy 'false': true
+truthy -1: true
+truthy Infinity: true
+truthy new Boolean(false): true
+truthy function: true
+truthy 0.0: false
+truthy '\0': true
+== row 0: 1.11....1.
+== row 1: .1..1..1..
+== row '': 1.1.....1.
+== row '0': 1..1....1.
+== row '1': .1..1..1..
+== row null: .....11...
+== row undef: .....11...
+== row true: .1..1..1..
+== row false: 1.11....1.
+== row NaN: ..........

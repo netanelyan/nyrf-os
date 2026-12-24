@@ -27,6 +27,7 @@ extern face_t *face_regular, *face_bold, *face_light;
 void text_init(void);
 
 #define TEXT_TABULAR 0x01 /* digits all as wide as the widest: clocks, counters */
+#define TEXT_ITALIC  0x02 /* slanted: the outlines leant, since no italic face ships */
 
 typedef struct {
     int ascent;  /* above the baseline, pixels */

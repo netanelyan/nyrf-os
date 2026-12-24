@@ -1,0 +1,46 @@
+(1, 2, (), 3, 4, {})
+(1, 5, (6, 7), 3, 8, {'e': 9})
+(1, 2, (3,), 3, 4, {'z': 0})
+(1, 2, (), 0, 1, {})
+6 6
+[1, 2] [1, 2] [3]
+1 2 12 1
+11
+[10, 11, 12]
+[2, 2, 2]
+outer
+<hi bob> hello [1, 1, 1] <[2, 2]>
+3628800 265252859812191058636308480000000
+9
+49 6 ['a', 'b']
+[-1, 2, 3] [2, 12]
+[0, 1, 4, 9, 16] [0, 1, 4, 'a', 'b', 's', 'done']
+0 1 2 ['a', 'b']
+[0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89]
+got 1
+got 2
+cleanup
+1
+cleanup
+closed
+stop value 42
+caught boom
+735 ['a', 'b', 'c']
+False True
+TypeError: kwonly() takes 0 positional arguments but 1 was given
+TypeError: f() missing 1 required positional argument: 'a'
+TypeError: g() takes 2 positional arguments but 3 were given
+TypeError: f() got multiple values for argument 'a'
+TypeError: hello() missing 1 required positional argument: 'name'
+1s A docstring. annotated
+15
+5 [3, 1] {'a': 1}
+42
+23416728348467685
+900
+RecursionError: maximum recursion depth exceeded
+After local assignment: test spam
+After nonlocal assignment: nonlocal spam
+After global assignment: nonlocal spam
+In global scope: global spam
+lambda ok True False

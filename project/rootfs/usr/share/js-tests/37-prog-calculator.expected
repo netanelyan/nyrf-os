@@ -1,0 +1,35 @@
+tokens: id(x) op(=) num(3.5) op(*) op(() id(y) op(+) num(2) op()) op(**) num(2) eof
+"1 + 2 * 3" => (+ 1 (* 2 3)) = 7
+"(1 + 2) * 3" => (* (+ 1 2) 3) = 9
+"10 / 4" => (/ 10 4) = 2.5
+"2 ^ 3 ^ 2" => (^ 2 (^ 3 2)) = 512
+"-2 ^ 2" => (neg (^ 2 2)) = -4
+"2 ** -1" => (^ 2 (neg 1)) = 0.5
+"7 % 3 + 0.5" => (+ (% 7 3) 0.5) = 1.5
+"x = 5" => (set x 5) = 5
+"y = x * 2 + 1" => (set y (+ (* x 2) 1)) = 11
+"x * y - pi" => (- (* x y) pi) = 52
+"max(1, x, y, 3)" => (max 1 x y 3) = 11
+"min()" => (min) = Infinity
+"sum(1, 2, 3, 4)" => (sum 1 2 3 4) = 10
+"sqrt(16) + abs(-3)" => (+ (sqrt 16) (abs (neg 3))) = 7
+"fact(10)" => (fact 10) = 3628800
+"fact(20)" => (fact 20) = 2432902008176640000
+"floor(10 / 3)" => (floor (/ 10 3)) = 3
+"1e3 + 2.5e-1" => (+ 1000 0.25) = 1000.25
+"--3" => (neg (neg 3)) = 3
+"+-+4" => (neg 4) = -4
+"((((1))))" => 1 = 1
+"1 - 2 - 3" => (- (- 1 2) 3) = -4
+"2 * 3 % 4" => (% (* 2 3) 4) = 2
+"x = x + 1" => (set x (+ x 1)) = 6
+"x" => x = 6
+"1 +" => SyntaxError: Unexpected eof
+"(1 + 2" => SyntaxError: Expected ')' but found eof
+"1 / 0" => RangeError: Division by zero
+"unknown + 1" => ReferenceError: Undefined variable unknown
+"nofn(1)" => TypeError: Unknown function nofn
+"3 $ 4" => SyntaxError: Unexpected character at 1: '$'
+"1 2" => SyntaxError: Unexpected num(2)
+"max(1,)" => SyntaxError: Unexpected op())
+env: {"pi":3,"x":6,"y":11}

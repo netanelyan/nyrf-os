@@ -1,0 +1,40 @@
+withdraw ok: true
+withdraw denied: false
+balance: 145
+history: "+100 +50 +25 -30 denied 1000"
+private not in keys: ["id"]
+private not in JSON: {"id":1}
+#x in obj: "true false"
+private access other instance: true
+ids: "1 3"
+bracket access to '#balance' is a normal prop: undefined
+private access on wrong object: "TypeError"
+static block: {"ready":true,"hidden":"h"}
+private accessors: "20:10"
+private static method: "private static method"
+private names are per-class: "base derived"
+custom error name: "RequiredError"
+custom error message: "email is required"
+custom error field: "email"
+instanceof RequiredError: true
+instanceof ValidationError: true
+instanceof Error: true
+toString: "RequiredError: email is required"
+String(e): "RequiredError: email is required"
+subclass without name override: "Error msg true"
+error cause: "inner"
+array subclass length: 3
+array subclass peek: 3
+array subclass isArray: true
+array subclass instanceof: "true true"
+array subclass truncate: "1 1"
+array subclass index grows length: 5
+map returns subclass (species): true
+Stack.from: 8
+Stack.of: 9
+Map subclass: "5 0 1"
+private map field: "[20,11] []"
+lazy private caching: "computed 1"
+singleton: true
+field init order: "a,b,ctor"
+derived field init after super: "parent ctor > child field > child ctor"

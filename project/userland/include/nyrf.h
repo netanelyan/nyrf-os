@@ -19,6 +19,9 @@
 #define KEY_DOWN  0x101
 #define KEY_LEFT  0x102
 #define KEY_RIGHT 0x103
+#define KEY_HOME   0x104
+#define KEY_END    0x105
+#define KEY_DELETE 0x106
 
 typedef struct {
     char     name[64];
@@ -26,6 +29,18 @@ typedef struct {
     uint32_t pad;
     uint64_t size;
 } dirent_t;
+
+/* What stat() says of a path. */
+typedef struct {
+    uint64_t size;
+    uint64_t mtime; /* seconds since 1970, UTC */
+    uint32_t type;  /* 1 a file, 2 a directory */
+    uint32_t pad;
+} stat_t;
+
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
 
 typedef struct {
     uint64_t uptime_ns, mem_total, mem_free;
@@ -60,6 +75,14 @@ int      wait(int pid, int *status);
 void     termsize(int *cols, int *rows); /* the terminal's, in characters */
 int      isatty(int fd);                 /* 1 if fd is the terminal, 0 if a file or a pipe */
 
+/* -- files and directories: 0 (lseek: the new offset), or negative -- */
+int      stat(const char *path, stat_t *out);
+int      unlink(const char *path); /* a file, or an empty directory */
+int      mkdir(const char *path);
+int      rename(const char *from, const char *to);
+long     lseek(int fd, long offset, int whence);
+int      chdir(const char *path);
+
 /* -- strings and memory -- */
 size_t strlen(const char *s);
 int    strcmp(const char *a, const char *b);
@@ -74,6 +97,7 @@ void  *memcpy(void *d, const void *s, size_t n);
 void  *memmove(void *d, const void *s, size_t n);
 void  *memset(void *d, int c, size_t n);
 int    memcmp(const void *a, const void *b, size_t n);
+void  *memchr(const void *s, int c, size_t n);
 long   atol(const char *s);
 int    atoi(const char *s);
 
@@ -88,8 +112,13 @@ int  snprintf(char *buf, size_t cap, const char *fmt, ...);
 int  printf(const char *fmt, ...);
 int  puts(const char *s);
 int  putchar(int c);
-/* A line from the terminal, without its newline: its length; -1 at the end. */
+/* A line from the terminal, without its newline: its length; -1 at the end.
+ * On the terminal itself the line can be edited - Left, Right, Home, End,
+ * Backspace, Delete, Ctrl+U/K/W - and Up and Down bring back the lines
+ * entered before (userland/lib/readline.c); from a pipe or a file it is
+ * the next line as it is. */
 int  readline(char *buf, size_t cap);
+int  readline_edit(char *buf, size_t cap); /* the terminal's half of readline */
 
 uint32_t rand(void);
 void     srand(uint32_t seed);

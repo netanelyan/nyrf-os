@@ -112,5 +112,11 @@ int      vmm_space_map(uint64_t space, uint64_t virt, uint64_t phys, uint64_t fl
 /* The physical address behind a user address: 0 if it is not mapped for the
  * user, or not writable and write is asked. */
 uint64_t vmm_space_translate(uint64_t space, uint64_t virt, int write);
+/* A user page taken out of space, not freed: its physical address, or 0 if
+ * none was mapped there. For pages the kernel lent the program, which
+ * vmm_space_free() must not give back as the program's. Other CPUs may
+ * still hold the old translation: only for a space no CPU runs in ring 3,
+ * or pages that stay valid while they might. */
+uint64_t vmm_space_unmap(uint64_t space, uint64_t virt);
 
 #endif /* NYRF_VMM_H */

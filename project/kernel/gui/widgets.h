@@ -50,6 +50,42 @@ void menu_paint(canvas_t *c);
 int  menu_mouse(int x, int y, uint8_t down, uint8_t up);
 int  menu_key(const input_event_t *ev);
 
+/* -- field.c: text fields (tf_) ---------------------------------------------------------- */
+
+/* One line or several, wrapped: what the app draws around it is its own.
+ * Keys edit it as they do in Text - selection with Shift, words with Ctrl,
+ * the terminal's clipboard - and the mouse places the cursor and selects. */
+typedef struct {
+    char *s;           /* NUL-terminated, kmalloc'd */
+    int   n, cap, max; /* max: the most bytes it takes */
+    int   cur, anchor; /* the cursor and the other end of the selection, in bytes */
+    int   multi;       /* several lines: they wrap, and Shift+Enter starts one */
+    int   secret;      /* shown as dots: a key */
+    int   size;        /* the text's size; 14 when 0 */
+    int   scroll;      /* one line: pixels scrolled left; several: up */
+    int   want_x;      /* where Up and Down aim, -1 for the cursor's own */
+    int   drag, reveal, wrap_w, view_h;
+} textfield_t;
+
+#define TF_IGNORED 0 /* not a key for the field: the app may use it */
+#define TF_CHANGED 1 /* the text changed */
+#define TF_MOVED   2 /* the cursor or the selection did */
+#define TF_ENTER   3 /* Enter (without Shift, in several lines) */
+#define TF_ESCAPE  4
+
+void        tf_init(textfield_t *f, int multi, int max);
+void        tf_free(textfield_t *f);
+void        tf_set(textfield_t *f, const char *s);
+void        tf_insert(textfield_t *f, const char *s, int n); /* in place of the selection */
+const char *tf_text(const textfield_t *f);
+int         tf_key(textfield_t *f, const gui_event_t *e);
+/* A press, a drag or a release in r, where the field is drawn: 1 if it was the field's. */
+int         tf_mouse(textfield_t *f, rect_t r, const gui_event_t *e);
+void        tf_draw(canvas_t *c, textfield_t *f, rect_t r, const char *placeholder, int focused);
+/* How tall several lines are at width w, in pixels: for a box that grows. */
+int         tf_height(textfield_t *f, int w);
+int         tf_line_h(const textfield_t *f);
+
 /* Opens a file in the text editor (app_editor), from Files. */
 extern const app_t app_editor;
 void editor_open_path(const char *path);

@@ -1,0 +1,21 @@
+JavaScript conformance tests for the nyrf `js` engine.
+
+Each NN-name.js is a self-contained script (no modules, no require/import)
+that prints lines with console.log. NN-name.expected holds exactly what
+Node.js (v24) prints for that file: UTF-8, LF line endings, one trailing
+newline. The `js` command's test runner runs every .js file and compares
+its output with the .expected file line by line. Each line counts as one
+assertion, so a single wrong line doesn't hide the rest of the file.
+
+The tests print only primitives or strings built with JSON.stringify,
+String or join. They never print -0, engine error messages (only e.name),
+function source, stack traces or local-time dates, and they never depend
+on Math.random or the clock. Async tests (25-27, 40) use promises,
+queueMicrotask and setTimeout with small delays. Timers must run in order
+of due time, then in the order they were added.
+
+40-async-iter.js covers async generators and for-await on their own,
+because they are a newer feature.
+
+To regenerate an expected file from a POSIX shell on a host with Node:
+    node NN-name.js > NN-name.expected

@@ -116,8 +116,21 @@ void input_push_flags(uint16_t key, int pressed, uint8_t source, uint64_t tsc, u
     put(routed && source != INPUT_SOURCE_SERIAL ? &gui_q : &shell_q, &e);
 }
 
+/* Where the last pointer event put the pointer, whichever device sent it:
+ * a device that reports movement, like a touchpad, carries on from there
+ * instead of from a place of its own. */
+static volatile int last_x = -1, last_y = -1;
+
+void input_mouse_position(int *x, int *y)
+{
+    *x = last_x;
+    *y = last_y;
+}
+
 void input_push_mouse(int x, int y, uint8_t buttons, int wheel, uint64_t tsc)
 {
+    last_x = x;
+    last_y = y;
     const input_event_t e = {
         .key = KEY_MOUSE, .pressed = buttons, .source = INPUT_SOURCE_MOUSE,
         .data = MOUSE_PACK(x, y, wheel), .tsc = tsc,

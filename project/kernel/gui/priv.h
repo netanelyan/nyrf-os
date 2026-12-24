@@ -107,11 +107,43 @@ void switcher_paint(canvas_t *c);
 #define ICON_CLOCK    18
 #define ICON_FEEDS    19
 #define ICON_IDE      20 /* Code's */
-#define ICON_COUNT    21
+#define ICON_CLAUDE   21
+#define ICON_STORE    22
+#define ICON_SPOTIFY  23
+#define ICON_APP      24 /* a program's window with no icon of its own */
+#define ICON_COUNT    25
+#define ICON_PICTURES 64 /* and up: pictures, icon_register()'s */
 
 /* An icon size x size, from a cache; NULL if memory is short. */
 const surface_t *icon_get(int id, int size);
 void icon_draw(canvas_t *c, int id, int x, int y, int size);
+/* A picture as an icon - a program's own - by its path: its id, or 0 if
+ * there is no room. The surface is the icon's from then on. */
+int icon_register(const char *path, surface_t *s);
+int icon_find(const char *path); /* the id a picture already has, or 0 */
+
+/* -- entries.c: programs the desktop can start, from their .app files -------------------- */
+
+#define GUI_ENTRIES_MAX 48
+#define GUI_EXEC_MAX    160
+
+typedef struct {
+    char name[48];
+    char summary[96];
+    char exec[GUI_EXEC_MAX];
+    char category[24];
+    int  icon;     /* ICON_APP, or the entry's picture */
+    int  terminal; /* terminal=1: a program of the terminal's, run in a new one */
+} gui_entry_t;
+
+int                gui_entries_load(void); /* read them again; how many */
+const gui_entry_t *gui_entry(int i);
+const gui_entry_t *gui_entry_by_name(const char *name);
+/* Starts exec - a path or a name in ~/.local/bin or /bin, and arguments -
+ * as a program of the desktop's: its pid, or -1, said in a notification. */
+int                gui_launch(const char *exec, const char *name);
+/* An entry, as it asks: in a new terminal, or as the desktop's own. */
+void               gui_entry_start(const gui_entry_t *e);
 /* The nyrf mark, a diamond, in the colour given, for the top bar. */
 void icon_logo(canvas_t *c, int x, int y, int size, uint32_t color);
 
@@ -128,8 +160,12 @@ extern char ui_wallpaper_file[];
 int        viewer_handles(const char *name);
 int        music_handles(const char *name);
 void       music_open_path(const char *path);
+/* What plays, for the top bar: Music's, or Spotify's when Music is not playing (then 2). */
 int        music_status(char *title, size_t tcap, char *artist, size_t acap, int *playing, uint32_t *color);
 void       music_command(int what); /* 0 play or pause, 1 next, -1 previous */
+int        spotify_status(char *title, size_t tcap, char *artist, size_t acap, int *playing, uint32_t *color);
+void       spotify_command(int what);
+void       claude_signin(void);      /* Claude, open at its page for the API key */
 
 /* -- alarms.c: alarms and the countdown, kept by the desktop ----------------------------- */
 
@@ -161,6 +197,7 @@ void           gui_notify_held(const char *title, const char *body); /* stays wh
 int gui_started(void);
 void terminal_attach(void);
 window_t *terminal_primary_window(void);
+void      terminal_run(const char *line); /* a new terminal, line typed into its shell */
 void      terminal_close_of(void *term);
 void terminals_request_theme(const char *name);
 void terminals_request_font(const char *name);

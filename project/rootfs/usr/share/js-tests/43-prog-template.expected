@@ -1,0 +1,20 @@
+Hello, Ada Lovelace!
+Site: [JS TEMPLATES]
+Email: ada@example.com / missing: [] / default: unknown
+Tags: fast · small · fun (3)
+0. Widget x3 @ $9.50; 1. Gadget &lt;pro&gt; x1 @ $120.00; 2. Doohickey x12 @ $0.33.
+<FAST><SMALL><FUN>
+Admin panel / not guest
+empty list
+Bio: Mathematician and writer, chie…
+Padded: [   7]
+Literal braces stay: { not a tag } and QUOTED
+Lower: mixed
+Total: $152.50 for 3 lines
+error: Unknown filter: explode
+page| <ul>
+page|   <li class="first">Widget</li>
+page|   <li class="item">Gadget &lt;pro&gt;</li>
+page|   <li class="item">Doohickey</li>
+page| </ul>
+variables used: a,b.c,d,e

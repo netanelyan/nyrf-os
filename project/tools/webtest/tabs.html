@@ -1,0 +1,32 @@
+<!doctype html>
+<html><head><title>Tabs</title>
+<style>
+body { font-family: sans-serif; margin: 0; padding: 30px; background: #fbfbfd; color: #20232b }
+.tabs { margin-bottom: 0 }
+.tab { display: inline-block; padding: 10px 22px; background: #e4e6ec; border-radius: 8px 8px 0 0; margin-right: 4px; cursor: pointer }
+.tab.on { background: #3355cc; color: #ffffff; font-weight: 700 }
+.panel { display: none; padding: 20px; border: 2px solid #3355cc; min-height: 120px }
+.panel.on { display: block }
+</style></head>
+<body>
+<h1>Tabs</h1>
+<div class="tabs">
+  <span class="tab on" data-for="one">First</span><span class="tab" data-for="two">Second</span><span class="tab" data-for="three">Third</span>
+</div>
+<div id="one" class="panel on"><h2>The first panel</h2><p>Shown at first.</p></div>
+<div id="two" class="panel"><h2>The second panel</h2><p>Shown once its tab is clicked: classList and display.</p></div>
+<div id="three" class="panel"><h2>The third panel</h2><p id="when"></p></div>
+<script>
+document.querySelector('.tabs').addEventListener('click', e => {
+    const tab = e.target.closest('.tab');
+    if (!tab) return;
+    document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t === tab));
+    document.querySelectorAll('.panel').forEach(p => p.classList.toggle('on', p.id === tab.dataset.for));
+    if (tab.dataset.for === 'three') {
+        document.getElementById('when').textContent = 'Opened at ' + new Date().toLocaleTimeString();
+    }
+    location.hash = tab.dataset.for;
+});
+window.addEventListener('hashchange', () => console.log('hash is now', location.hash));
+</script>
+</body></html>
