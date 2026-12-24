@@ -158,8 +158,12 @@ class Session:
             cmd += ["-nic", "user,model=%s,hostfwd=tcp::%d-:8080" % (a.nic, port)]
         else:
             cmd += ["-net", "none"]
-        if a.audio:
-            cmd += ["-audiodev", "dsound,id=snd0", "-device", "ich9-intel-hda",
+        if a.audio or a.speakers:
+            # A sound card - recorded to a file, so a test never plays out of
+            # the host's speakers unless it is asked to.
+            wav = os.path.join(self.out, "audio.wav").replace("\\", "/")
+            backend = "dsound,id=snd0" if a.speakers else "wav,id=snd0,path=" + wav
+            cmd += ["-audiodev", backend, "-device", "ich9-intel-hda",
                     "-device", "hda-output,audiodev=snd0"]
         cmd += ["-display", "none",
                 "-serial", "tcp:127.0.0.1:%d,server=on,wait=on" % sp,
@@ -311,7 +315,9 @@ def main():
     ap.add_argument("--net", action="store_true", help="user-mode network on an e1000")
     ap.add_argument("--net-port", type=int, default=0, help="host port for the guest's 8080 (default: a free one)")
     ap.add_argument("--nic", default="e1000", help="QEMU's network card model for --net")
-    ap.add_argument("--audio", action="store_true")
+    ap.add_argument("--audio", action="store_true",
+                    help="a sound card, recorded to OUT/audio.wav - silent on the host")
+    ap.add_argument("--speakers", action="store_true", help="a sound card played out loud on the host")
     ap.add_argument("--extra", default="", help="more QEMU arguments, space separated")
     ap.add_argument("--out", default=os.path.join(PROJECT, "build", "drive"))
     ap.add_argument("--tmp", help="directory for QEMU's temporary files")
