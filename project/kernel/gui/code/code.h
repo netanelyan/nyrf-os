@@ -809,6 +809,7 @@ int  cc_has_run(void); /* cc -run exists */
 /* intel.c */
 void intel_tick(void);
 void intel_doc_changed(doc_t *d);
+void intel_doc_edited(doc_t *d, uint32_t off, uint32_t ndel, uint32_t nins);
 int  intel_typed(view_t *v, const char *s);  /* after a character is typed: completion and signatures */
 int  intel_key(view_t *v, const gui_event_t *e); /* the popup's keys; 1 if taken */
 void intel_draw(view_t *v, canvas_t *c);
@@ -822,6 +823,8 @@ void intel_references(view_t *v);
 void intel_rename(view_t *v);
 int  intel_rename_key(const gui_event_t *e);
 void intel_mouse(const gui_event_t *e, int id, int a);
+void intel_peek_draw_zone(view_t *v, canvas_t *c, zone_t *z, rect_t r);
+void intel_show_problem(view_t *v, const diag_t *g);
 void editor_context_menu(int sx, int sy);
 void intel_outline(doc_t *d, void (*emit)(const char *name, const char *detail, int kind, int line, int depth, void *ctx),
                    void *ctx);

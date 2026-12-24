@@ -48,6 +48,7 @@ settings_t S;
 #define CHAT_MIN   300
 
 static rect_t r_act, r_side, r_main, r_panel, r_chat, r_status;
+static int    hover_fired; /* the hover for where the pointer rests was asked for */
 static uint64_t last_disk_check, last_state_save, last_autosave_check;
 static int      drawn_once;
 
@@ -221,6 +222,7 @@ void code_doc_edited(doc_t *d, uint32_t off, uint32_t ndel, uint32_t nins)
     d->diag_due = code_now() + 900;
     C->find.version = 0;
     snippet_edited(d, off, ndel, nins);
+    intel_doc_edited(d, off, ndel, nins);
     ai_doc_edited(d, off, ndel, nins);
     intel_doc_changed(d);
 }
@@ -1678,10 +1680,12 @@ static void c_event(window_t *w, const gui_event_t *e)
             C->hover_a     = a;
             C->hover_b     = b;
             C->hover_since = code_now();
+            hover_fired    = 0;
             intel_hover_clear();
             code_redraw();
         } else if (id == H_EDITOR) {
             C->hover_since = code_now();
+            hover_fired    = 0;
             intel_hover_clear();
         }
         if (id == H_EDITOR) {
@@ -2209,6 +2213,51 @@ static void c_key_raw(window_t *w, const input_event_t *ev)
 
 uint64_t code_key_ns;
 
+/* Developer: Measure Typing Speed. Characters typed into the editor in
+ * front one at a time, each followed by the whole window drawn, as the
+ * desktop draws it after a key; then all of it undone. The time a key
+ * takes, start to drawn, is what typing feels like. */
+void code_bench(void)
+{
+    view_t *v = code_view();
+    if (v == NULL || v->kind != VIEW_TEXT || C->w == NULL) {
+        code_toast(SEV_INFO, "Open a file to measure typing in");
+        return;
+    }
+    const char *text = "for (int i = 0; i < count; i++) { total += i; } ";
+    const int   n    = (int)strlen(text);
+    uint64_t    sum = 0, worst = 0, draw_sum = 0;
+    const int   before = v->doc->nundo, lines = v->doc->b.nlines;
+    doc_break(v->doc);
+    intel_close();
+    for (int i = 0; i < n * 2; i++) {
+        const gui_event_t e  = { .type = GUI_KEY, .key = (uint16_t)(uint8_t)text[i % n], .mods = 0 };
+        const uint64_t    t0 = timer_now_ns();
+        dispatch_key(&e);
+        intel_close();
+        canvas_t c = canvas_of(C->w->content);
+        gfx_fill(&c, 0, 0, C->w->content->w, C->w->content->h, GFX_RGB(UI_WINDOW));
+        const uint64_t t1 = timer_now_ns();
+        c_draw(C->w, &c);
+        const uint64_t t2 = timer_now_ns();
+        sum += t2 - t0;
+        draw_sum += t2 - t1;
+        worst = t2 - t0 > worst ? t2 - t0 : worst;
+    }
+    /* back as it was: the steps the typing made, undone */
+    while (v->doc->nundo > before) {
+        doc_undo(v->doc, v);
+    }
+    const int keys = n * 2;
+    serial_printf("[code]  typing: %u keys in a %u-line file, %u us a key on average (%u us drawing), %u us at worst\n",
+                  (uint64_t)keys, (uint64_t)lines, sum / keys / 1000, draw_sum / keys / 1000, worst / 1000);
+    code_toast(SEV_INFO, "Typing: %d keys in a %d-line file: %u.%02u ms a key on average (drawing %u.%02u), %u.%02u ms at worst",
+               keys, lines, (unsigned)(sum / keys / 1000000), (unsigned)(sum / keys / 10000 % 100),
+               (unsigned)(draw_sum / keys / 1000000), (unsigned)(draw_sum / keys / 10000 % 100),
+               (unsigned)(worst / 1000000), (unsigned)(worst / 10000 % 100));
+    code_redraw();
+}
+
 /* -- time --------------------------------------------------------------------------------------------------- */
 
 static void check_disk(void)
@@ -2276,7 +2325,8 @@ static void c_tick(window_t *w)
         }
     }
     /* A hover, after the pointer has rested. */
-    if (C->hover_id == H_EDITOR && C->capture == 0 && C->now - C->hover_since > 500 && C->now - C->hover_since < 520 + 40) {
+    if (C->hover_id == H_EDITOR && C->capture == 0 && !hover_fired && C->now - C->hover_since > 500) {
+        hover_fired = 1;
         view_t *hv = v;
         for (int g = 0; g < C->ngroups; g++) {
             if (g == C->hover_a && G(g)->n > 0) {
@@ -2285,7 +2335,6 @@ static void c_tick(window_t *w)
         }
         if (hv != NULL && hv->kind == VIEW_TEXT && rect_contains(hv->r, C->mx, C->my)) {
             intel_hover(hv, view_offset_at(hv, C->mx, C->my), C->mx, C->my);
-            C->hover_since = 0;
         }
     }
     for (int i = 0; i < C->ntoasts; i++) {

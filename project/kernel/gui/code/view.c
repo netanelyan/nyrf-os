@@ -718,7 +718,7 @@ static int64_t match_bracket(view_t *v, uint32_t off)
     int          depth = 0;
     const int    line0 = buf_line_of(B, off);
     static tok_t toks[TOKS_MAX];
-    for (int line = line0; line >= 0 && line < D->b.nlines && (line - line0) * dir < 3000; line += dir) {
+    for (int line = line0; line >= 0 && line < D->b.nlines && (line - line0) * dir < 400; line += dir) {
         int            n;
         const char    *s     = buf_line(B, line, &n);
         uint32_t       state = doc_lstate(D, line).lex;
@@ -2740,15 +2740,27 @@ void view_draw(view_t *v, canvas_t *c, rect_t r, int focused)
         }
         wn = nonblank ? wn : 0;
     }
-    int64_t br_a = -1, br_b = -1;
-    if (p->a == p->h && !D->large) {
-        br_b = match_bracket(v, p->h);
-        if (br_b >= 0) {
-            br_a = p->h;
-        } else if (p->h > 0) {
-            br_b = match_bracket(v, p->h - 1);
-            br_a = br_b >= 0 ? (int64_t)p->h - 1 : -1;
+    /* the bracket pair at the cursor: found once for a text and a place */
+    static view_t  *br_view;
+    static uint32_t br_version, br_at;
+    static int64_t  br_a = -1, br_b = -1;
+    if (br_view != v || br_version != D->b.version || br_at != p->h) {
+        br_view    = v;
+        br_version = D->b.version;
+        br_at      = p->h;
+        br_a = br_b = -1;
+        if (p->a == p->h && !D->large) {
+            br_b = match_bracket(v, p->h);
+            if (br_b >= 0) {
+                br_a = p->h;
+            } else if (p->h > 0) {
+                br_b = match_bracket(v, p->h - 1);
+                br_a = br_b >= 0 ? (int64_t)p->h - 1 : -1;
+            }
         }
+    }
+    if (p->a != p->h) {
+        br_a = br_b = -1;
     }
     /* The indent guide the cursor is in. */
     const int ts = tabsz(v);
@@ -2762,7 +2774,7 @@ void view_draw(view_t *v, canvas_t *c, rect_t r, int focused)
         if (ind > 0) {
             act_col  = ((ind - 1) / ts) * ts;
             act_from = act_to = cur_line;
-            for (int l = cur_line - 1; l >= 0 && cur_line - l < 2000; l--) {
+            for (int l = cur_line - 1; l >= 0 && cur_line - l < 300; l--) {
                 const char *ls2;
                 int         n2;
                 buf_line(B, l, &n2);
@@ -2775,7 +2787,7 @@ void view_draw(view_t *v, canvas_t *c, rect_t r, int focused)
                 }
                 act_from = l;
             }
-            for (int l = cur_line + 1; l < D->b.nlines && l - cur_line < 2000; l++) {
+            for (int l = cur_line + 1; l < D->b.nlines && l - cur_line < 300; l++) {
                 const char *ls2;
                 int         n2;
                 buf_line(B, l, &n2);
@@ -2827,6 +2839,8 @@ void view_draw(view_t *v, canvas_t *c, rect_t r, int focused)
                 zc.clip         = rect_intersect(c->clip, rect_make(c->ox + r.x, c->oy + r.y, r.w - mini_w - SCROLL_W, r.h));
                 if (z->kind == ZONE_DELETED) {
                     ai_diff_draw_zone(v, &zc, z, zr);
+                } else if (z->kind == ZONE_PEEK) {
+                    intel_peek_draw_zone(v, &zc, z, zr);
                 } else {
                     ai_inline_draw_zone(v, &zc, z, zr);
                 }
@@ -2970,7 +2984,7 @@ void view_draw(view_t *v, canvas_t *c, rect_t r, int focused)
                     if (S.whitespace == 2) {
                         text_draw_cells(&text_c, code_face, M.size,
                                         ((int64_t)(v->r.x - v->scroll_x + ghost_w) << 6) + (int64_t)(col - c0 + sh) * M.cell26 + 0, base,
-                                        GFX_RGB(T->whitespace), "\xE2\x86\x92", 3, M.cell26);
+                                        gfx_rgba(T->dark ? 0xffffff : 0x000000, 64), "\xE2\x86\x92", 3, M.cell26);
                     }
                     col = (col / ts + 1) * ts;
                     a++;
@@ -2987,7 +3001,7 @@ void view_draw(view_t *v, canvas_t *c, rect_t r, int focused)
                         for (int q = a; q < e; q++) {
                             if (s[q] == ' ') {
                                 text_draw_cells(&text_c, code_face, M.size, x26 + (q - a) * M.cell26, base,
-                                                GFX_RGB(T->whitespace), "\xC2\xB7", 2, M.cell26);
+                                                gfx_rgba(T->dark ? 0xffffff : 0x000000, 64), "\xC2\xB7", 2, M.cell26);
                             }
                         }
                     }
@@ -3012,7 +3026,7 @@ void view_draw(view_t *v, canvas_t *c, rect_t r, int focused)
                     if ((s[q] == ' ' || s[q] == '\t') && ls + (uint32_t)q >= qa && ls + (uint32_t)q < qb) {
                         const int qc = view_col_of(v, line, ls + (uint32_t)q) - c0 + sh;
                         text_draw_cells(&text_c, code_face, M.size, ((int64_t)(v->r.x - v->scroll_x) << 6) + (int64_t)qc * M.cell26,
-                                        base, GFX_RGB(T->whitespace), s[q] == ' ' ? "\xC2\xB7" : "\xE2\x86\x92",
+                                        base, gfx_rgba(T->dark ? 0xffffff : 0x000000, 64), s[q] == ' ' ? "\xC2\xB7" : "\xE2\x86\x92",
                                         s[q] == ' ' ? 2 : 3, M.cell26);
                     }
                 }
