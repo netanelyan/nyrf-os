@@ -138,7 +138,7 @@ int gui_scale(void);
 #define UI_GUTTER (ui_palette[UIC_GUTTER])
 #define UI_FIELD  (ui_palette[UIC_FIELD])  /* an input field's inside */
 #define UI_BAR    (ui_palette[UIC_BAR])    /* a second bar, under a title */
-#define UI_GLASS  (ui_palette[UIC_GLASS])  /* the tint of glass: menus, the launcher, the dock */
+#define UI_GLASS  (ui_palette[UIC_GLASS])  /* ink-0: the rail's ground (once the tint of glass) */
 /* Facet's marks (DESIGN.md), the same in dark and light: the accent the
  * person chose is ui_accent; FACET2 is the second accent - Claude, AI. */
 #define UI_FACET2   (ui_light ? 0x6c54e0 : 0x9b86ff)

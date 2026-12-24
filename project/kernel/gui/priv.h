@@ -183,7 +183,7 @@ const gui_entry_t *gui_entry_by_name(const char *name);
 int                gui_launch(const char *exec, const char *name);
 /* An entry, as it asks: in a new terminal, or as the desktop's own. */
 void               gui_entry_start(const gui_entry_t *e);
-/* The nyrf mark, a diamond, in the colour given, for the top bar. */
+/* The nyrf mark, nested diamonds, in the colour given: the rail's. */
 void icon_logo(canvas_t *c, int x, int y, int size, uint32_t color);
 
 /* Settings' switches. */
@@ -199,7 +199,7 @@ extern char ui_wallpaper_file[];
 int        viewer_handles(const char *name);
 int        music_handles(const char *name);
 void       music_open_path(const char *path);
-/* What plays, for the top bar: Music's, or Spotify's when Music is not playing (then 2). */
+/* What plays, for the rail: Music's, or Spotify's when Music is not playing (then 2). */
 int        music_status(char *title, size_t tcap, char *artist, size_t acap, int *playing, uint32_t *color);
 void       music_command(int what); /* 0 play or pause, 1 next, -1 previous */
 int        spotify_status(char *title, size_t tcap, char *artist, size_t acap, int *playing, uint32_t *color);

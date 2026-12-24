@@ -1,6 +1,6 @@
 /* Every app the desktop knows, in one list: the launcher searches it, and
  * `open <name>` and gui_app_by_name() look in it. An app is added here, by
- * its app_t, and nowhere else; the dock keeps its own, shorter, list of the
+ * its app_t, and nowhere else; the rail keeps its own, shorter, list of the
  * ones pinned to it (desktop.c). */
 
 #include "widgets.h"

@@ -35,7 +35,7 @@ static int still_there(const window_t *w)
 }
 
 /* The windows from the top down - the one in front first - that are on
- * the screen or in the dock: not those hidden by closing (APP_KEEP), nor
+ * the screen or minimised to the rail: not those hidden by closing (APP_KEEP), nor
  * any in the middle of an animation. */
 static void collect(void)
 {
@@ -102,7 +102,7 @@ int switcher_key(const input_event_t *ev)
         if (!open_) {
             collect();
             if (n < 2) {
-                /* One window: in front, out of the dock if it is there. */
+                /* One window: in front, back from the rail if it is there. */
                 if (n == 1 && (list[0]->state & WIN_MINIMIZED)) {
                     sel = 0;
                     finish(1);

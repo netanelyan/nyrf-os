@@ -1,9 +1,9 @@
-/* The desktop, from the shell: desktop, open, wallpaper, notify.
+/* The desktop, from the shell: desktop, open, wallpaper, notify, and fps
+ * and icons for looking at the desktop itself.
  *
  * The desktop runs on its own task; these ask it (gui_request) rather than
- * reach into it. `open .` shows the working directory in Files, as macOS's
- * open does; `open notes/todo.txt` opens the file in Text; `open monitor`
- * an app. */
+ * reach into it. `open .` shows the working directory in Files;
+ * `open notes/todo.txt` opens the file in Text; `open monitor` an app. */
 
 #include <kernel/nysh.h>
 #include <kernel/fmt.h>
