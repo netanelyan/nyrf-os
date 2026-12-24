@@ -276,6 +276,16 @@ void kernel_main(boot_info_t *bi_phys)
      * nyrf was installed and booted from one; then the home directory as it
      * was left, if a disk keeps it. */
     sysvol_init(bi);
+    if (sysvol_missing()) {
+        /* Booted from a USB stick: its disk shows itself only once the USB
+         * controller is up and the stick answers - a second or two. The
+         * home is beside the system, so it waits for that too. */
+        usb_init();
+        for (int seen = 0, k = 0; sysvol_missing() && k < 8; k++) {
+            seen = usbstore_wait(seen, 1000);
+            sysvol_retry();
+        }
+    }
     persist_init();
     bootlog_start(); /* the log so far, and from now on, into ~/.log/boot-N.log */
     /* The folders a home has - on a disk kept from before they were thought of, too. */

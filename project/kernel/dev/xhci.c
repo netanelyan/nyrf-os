@@ -110,7 +110,7 @@ struct usb_dev {
 };
 
 /* The class drivers, in the order they are asked. */
-static const usb_class_t *const classes[] = { &usbnet_class };
+static const usb_class_t *const classes[] = { &usbnet_class, &usbstore_class };
 
 static volatile uint8_t  *cap, *op, *rt, *db;
 static int                csz; /* context size: 32 or 64 bytes */
@@ -970,7 +970,22 @@ static void usb_main(void *arg)
     }
 }
 
+static int usb_start(void);
+
 int usb_init(void)
+{
+    /* Started early when the system is on a USB stick (main.c), and then
+     * asked again at its usual place. */
+    static int started, found;
+    if (started) {
+        return found;
+    }
+    started = 1;
+    found   = usb_start();
+    return found;
+}
+
+static int usb_start(void)
 {
     /* One controller is driven. A recent Intel laptop may have two: the
      * chipset's, always at 00:14.0, with the USB-A ports, and the

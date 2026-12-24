@@ -274,7 +274,7 @@ static int cmd_hwinfo(int argc, char **argv)
     }
     for (int i = 0; i < disk_count(); i++) {
         const disk_t *k = disk_get(i);
-        term_printf("  %-5s %-40s %lu MiB\n", k->kind == DISK_NVME ? "nvme" : "sata", k->model,
+        term_printf("  %-5s %-40s %lu MiB\n", k->kind == DISK_NVME ? "nvme" : k->kind == DISK_USB ? "usb" : "sata", k->model,
                     (unsigned long)(k->sectors / 2048));
     }
     term_printf("  " C_GREY "home: %s" C_RESET "\n", persist_status());

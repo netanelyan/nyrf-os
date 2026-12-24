@@ -278,7 +278,7 @@ int ahci_init(void)
     nvme_init(); /* and the NVMe drives', after */
     for (int i = 0; i < ndisks; i++) {
         serial_printf("[disk]  %u: %s, %u MiB, %s %u\n", (unsigned)i, disks[i].model, (unsigned)(disks[i].sectors / 2048),
-                      disks[i].kind == DISK_NVME ? "NVMe namespace" : "AHCI port", (unsigned)disks[i].port);
+                      disks[i].kind == DISK_NVME ? "NVMe namespace" : disks[i].kind == DISK_USB ? "USB storage" : "AHCI port", (unsigned)disks[i].port);
     }
     return ndisks;
 }
@@ -318,6 +318,9 @@ int disk_read(int i, uint64_t lba, uint32_t count, void *buf)
     if (disks[i].kind == DISK_NVME) {
         return nvme_rw(disks[i].port, lba, count, buf, 0);
     }
+    if (disks[i].kind == DISK_USB) {
+        return usbstore_rw(disks[i].port, lba, count, buf, 0);
+    }
     port_t  *pt = &ports[i];
     uint8_t *o  = buf;
     while (count > 0) {
@@ -350,6 +353,9 @@ int disk_write(int i, uint64_t lba, uint32_t count, const void *buf)
     }
     if (disks[i].kind == DISK_NVME) {
         return nvme_rw(disks[i].port, lba, count, (void *)buf, 1);
+    }
+    if (disks[i].kind == DISK_USB) {
+        return usbstore_rw(disks[i].port, lba, count, (void *)buf, 1);
     }
     port_t        *pt = &ports[i];
     const uint8_t *s  = buf;

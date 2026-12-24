@@ -37,6 +37,8 @@ int gui_started(void); /* kernel/gui/gui.c: the desktop's task is running */
 #define CONFIRM_AFTER_MS 5000 /* of the desktop up, before a try counts as having come up */
 
 static int         installed, sysdisk = -1, syspart = -1;
+static int         missing; /* installed, but no disk has its partition yet */
+static uint8_t     sys_guid[16];
 static char        slot;
 static int         flags;
 static char        loader_version[32] = "";
@@ -389,6 +391,55 @@ static void confirm_main(void *arg)
     confirm();
 }
 
+/* The partition the loader said, if a disk has it now: mounted, and the
+ * boot confirmed if it was an update's try. 0 if no disk has it. */
+static int find_system(void)
+{
+    syspart = part_find_guid(sys_guid);
+    if (syspart < 0) {
+        return 0;
+    }
+    const part_t *p = part_get(syspart);
+    sysdisk         = p->disk;
+    const blkdev_t dev = blk_part(syspart);
+    vfs_node_t    *root = fat32_mount(&dev);
+    vfs_node_t    *dir  = root != NULL ? root->ops->lookup(root, "system") : NULL;
+    if (dir == NULL || dir->type != VFS_DIR) {
+        serial_puts("[sys]   the system partition has no \\system directory nyrf can read\n");
+        return 1;
+    }
+    fat32_set_readonly(root, 1);
+    /* Read so far; writable, for an update and the confirmation, only if it
+     * is also called what it should be. */
+    const int named = part_find_nyrf("nyrf-system", "NYRF-SYSTEM", p->disk) == syspart;
+    if (named && part_open_write(syspart) != 0) {
+        serial_puts("[sys]   the system partition cannot be opened for writing: read-only\n");
+    } else if (!named) {
+        serial_printf("[sys]   partition %u of disk %u is not named nyrf-system: read-only, never written\n",
+                      (uint64_t)p->index, (uint64_t)p->disk);
+    }
+    vfs_mkdir_p(SYSVOL_MOUNT, NULL);
+    if (vfs_mount(SYSVOL_MOUNT, dir) != VFS_OK) {
+        return 1;
+    }
+    volroot = root;
+    sysroot = dir;
+
+    bootcfg_t  c;
+    manifest_t m;
+    const int  have = sysvol_cfg_read(&c) == 0;
+    serial_printf("[sys]   slot %c of nyrf-system (disk %u, partition %u), %s%s%s; loader %s\n", (uint64_t)slot,
+                  (uint64_t)p->disk, (uint64_t)p->index,
+                  sysvol_slot_manifest(slot, &m) == 0 ? m.version : "no manifest",
+                  (flags & NYRF_BOOT_TRYING) ? ", its one try after an update" : "",
+                  (flags & NYRF_BOOT_FALLBACK) ? ", fallen back to" : "",
+                  loader_version[0] ? loader_version : "unknown");
+    if ((flags & NYRF_BOOT_TRYING) && have && c.try_slot == slot && part_get(syspart)->writable) {
+        sched_create("boot-ok", confirm_main, NULL, SCHED_PRIO_BACKGROUND);
+    }
+    return 1;
+}
+
 void sysvol_init(const boot_info_t *bi)
 {
     part_init();
@@ -406,51 +457,24 @@ void sysvol_init(const boot_info_t *bi)
             *p = '?';
         }
     }
-    char guid[37];
-    part_guid_text(bi->system_guid, guid);
-    syspart = part_find_guid(bi->system_guid);
-    if (syspart < 0) {
-        serial_printf("[sys]   slot %c of a system partition no disk here has (%s): a USB stick, perhaps; no "
-                      "updates from this boot\n",
+    memcpy(sys_guid, bi->system_guid, sizeof(sys_guid));
+    if (!find_system()) {
+        char guid[37];
+        part_guid_text(sys_guid, guid);
+        serial_printf("[sys]   slot %c of a system partition no disk here has yet (%s): a USB stick, perhaps\n",
                       (uint64_t)slot, guid);
-        return;
+        missing = 1;
     }
-    const part_t *p = part_get(syspart);
-    sysdisk         = p->disk;
-    const blkdev_t dev = blk_part(syspart);
-    vfs_node_t    *root = fat32_mount(&dev);
-    vfs_node_t    *dir  = root != NULL ? root->ops->lookup(root, "system") : NULL;
-    if (dir == NULL || dir->type != VFS_DIR) {
-        serial_puts("[sys]   the system partition has no \\system directory nyrf can read\n");
-        return;
-    }
-    fat32_set_readonly(root, 1);
-    /* Read so far; writable, for an update and the confirmation, only if it
-     * is also called what it should be. */
-    const int named = part_find_nyrf("nyrf-system", "NYRF-SYSTEM", p->disk) == syspart;
-    if (named && part_open_write(syspart) != 0) {
-        serial_puts("[sys]   the system partition cannot be opened for writing: read-only\n");
-    } else if (!named) {
-        serial_printf("[sys]   partition %u of disk %u is not named nyrf-system: read-only, never written\n",
-                      (uint64_t)p->index, (uint64_t)p->disk);
-    }
-    vfs_mkdir_p(SYSVOL_MOUNT, NULL);
-    if (vfs_mount(SYSVOL_MOUNT, dir) != VFS_OK) {
-        return;
-    }
-    volroot = root;
-    sysroot = dir;
+}
 
-    bootcfg_t  c;
-    manifest_t m;
-    const int  have = sysvol_cfg_read(&c) == 0;
-    serial_printf("[sys]   slot %c of nyrf-system (disk %u, partition %u), %s%s%s; loader %s\n", (uint64_t)slot,
-                  (uint64_t)p->disk, (uint64_t)p->index,
-                  sysvol_slot_manifest(slot, &m) == 0 ? m.version : "no manifest",
-                  (flags & NYRF_BOOT_TRYING) ? ", its one try after an update" : "",
-                  (flags & NYRF_BOOT_FALLBACK) ? ", fallen back to" : "",
-                  loader_version[0] ? loader_version : "unknown");
-    if ((flags & NYRF_BOOT_TRYING) && have && c.try_slot == slot && part_get(syspart)->writable) {
-        sched_create("boot-ok", confirm_main, NULL, SCHED_PRIO_BACKGROUND);
+int sysvol_missing(void)
+{
+    return missing;
+}
+
+void sysvol_retry(void)
+{
+    if (missing && find_system()) {
+        missing = 0;
     }
 }

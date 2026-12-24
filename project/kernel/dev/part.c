@@ -30,6 +30,7 @@
 #include <kernel/disk.h>
 #include <kernel/fmt.h>
 #include <kernel/heap.h>
+#include <kernel/sched.h>
 #include <kernel/serial.h>
 #include <kernel/string.h>
 #include <kernel/vfs.h>
@@ -403,15 +404,20 @@ static int scan(int d)
     return DISK_TABLE_UNKNOWN;
 }
 
-int part_init(void)
+static int disks_read; /* the disks whose tables have been read: 0 .. this - 1 */
+
+void part_scan_new(void)
 {
-    if (scanned) {
-        return nparts;
-    }
-    scanned = 1;
-    ahci_init();
     static const char *const table_names[] = { "no partition table", "GPT", "MBR", "unrecognised: left alone" };
-    for (int d = 0; d < disk_count(); d++) {
+    for (;;) {
+        /* Claimed before it is read: two sticks set up at once must not
+         * both read the same new disk. */
+        sched_preempt_disable();
+        const int d = disks_read < disk_count() ? disks_read++ : -1;
+        sched_preempt_enable();
+        if (d < 0) {
+            break;
+        }
         const int from = nparts;
         disk_t   *k    = (disk_t *)disk_get(d);
         /* Set before any partition is read, so detect() can read them;
@@ -429,6 +435,15 @@ int part_init(void)
                           p->fs[0] ? ", " : "", p->fs, p->label[0] ? " " : "", p->label);
         }
     }
+}
+
+int part_init(void)
+{
+    if (!scanned) {
+        scanned = 1;
+        ahci_init();
+    }
+    part_scan_new();
     return nparts;
 }
 

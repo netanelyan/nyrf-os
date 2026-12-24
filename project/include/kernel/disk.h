@@ -28,6 +28,7 @@ void     pci_write(int bus, int dev, int fn, int off, uint32_t value);
 
 #define DISK_AHCI 0
 #define DISK_NVME 1
+#define DISK_USB  2 /* USB storage: kernel/dev/usbstore.c */
 
 /* What is at the start of a disk, as part_scan() found it. Until it has
  * looked, a disk counts as UNKNOWN, so nothing is written to it before. */
@@ -50,6 +51,12 @@ int           ahci_init(void);
 int           nvme_init(void);
 int           disk_add(const char *model, uint64_t sectors, int kind, int unit); /* its index, or -1 */
 int           nvme_rw(int nsid, uint64_t lba, uint32_t count, void *buf, int write);
+int           usbstore_rw(int unit, uint64_t lba, uint32_t count, void *buf, int write);
+/* USB disks found so far; and waiting, up to timeout_ms, for one more than
+ * `had`: how many there are then. A stick shows itself a second or two
+ * after the controller starts. */
+int           usbstore_arrived(void);
+int           usbstore_wait(int had, uint64_t timeout_ms);
 int           disk_count(void);
 const disk_t *disk_get(int i);
 /* 0 on success. count sectors from lba, to or from buf. A write that
@@ -79,6 +86,8 @@ typedef struct {
 /* The disks found (ahci_init) and every table on them read, once; later
  * calls do nothing. The number of partitions. */
 int           part_init(void);
+/* The tables of disks added since the last look - a USB stick plugged in. */
+void          part_scan_new(void);
 int           part_count(void);
 const part_t *part_get(int i);
 const char   *part_type_name(const part_t *p);

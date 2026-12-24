@@ -81,6 +81,7 @@ project/
     ├── dev/xhci.c                USB: xHCI, HID keyboards, mice and tablets (polled);
     │                             class drivers' bulk and interrupt endpoints
     ├── dev/usbnet.c              USB network devices: CDC-ECM, CDC-NCM, RNDIS
+    ├── dev/usbstore.c            USB storage: sticks as disks, so nyrf can run from one
     ├── dev/pci.c                 PCI: every function, found through the bridges; claims, names
     ├── dev/bootlog.c             the boot log: COM1 kept, written to ~/.log/boot-N.log
     ├── dev/iommu.c               VT-d turned off if the firmware left it on

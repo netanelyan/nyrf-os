@@ -66,7 +66,7 @@ static int cmd_disks(int argc, char **argv)
         char          size[24];
         size_text(k->sectors, size, sizeof(size));
         term_printf(C_BOLD "disk %d" C_RESET "  %s " C_GREY G_MIDDOT " %s " G_MIDDOT " %s %d " G_MIDDOT C_RESET " %s\n", d,
-                    k->model, size, k->kind == DISK_NVME ? "NVMe namespace" : "AHCI port", k->port,
+                    k->model, size, k->kind == DISK_NVME ? "NVMe namespace" : k->kind == DISK_USB ? "USB storage" : "AHCI port", k->port,
                     table_name(k->table));
         if (k->table == DISK_TABLE_NONE) {
             const blkdev_t whole = blk_whole(d);

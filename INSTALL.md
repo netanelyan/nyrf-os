@@ -66,14 +66,39 @@ menu.
    ("RAID"), nyrf cannot see it; the installer checks for this and stops.
    The HP 240 G9 normally ships in AHCI mode.
 
-## Try it from a USB stick first (optional)
+## Or run it from a USB stick, and change nothing on the laptop
 
 `nyrf-usb.img.gz` from the release is a whole disk, laid out as an install
-is. Write it to a USB stick with [Rufus](https://rufus.ie) or balenaEtcher
-(either takes the `.gz` as it is), then power on with F9 held and pick the
-stick. This shows whether the display, keyboard, touchpad and network work,
-without changing the laptop. nyrf has no driver for USB storage, so from a
-stick your home directory lasts only until you switch off.
+is: the loader, nyrf-system with the system in slot a, and a 3 GiB
+nyrf-home. Write it to a USB stick of 4 GB or more with
+[balenaEtcher](https://etcher.balena.io) (it takes the `.gz` as it is) or
+[Rufus](https://rufus.ie) (unpack it first, then write it in DD mode) -
+everything on the stick is replaced. Then, with Secure Boot off (see above),
+power on with F9 held and pick the stick.
+
+nyrf reads and writes the stick as a disk of its own (USB storage, Bulk-Only:
+almost every stick and USB drive), so this is a whole nyrf, kept on the
+stick:
+
+- **Your home directory is on the stick.** Files, settings, chats, games'
+  saves and installed packages are there at the next boot, on this laptop
+  or another one.
+- **`update` updates the stick**, into its other slot, and goes back by
+  itself if the new version does not come up - as an installed nyrf does.
+- **Nothing on the laptop changes.** No partition is made, no boot entry
+  added; the laptop's own disk is only read (nyrf writes nowhere outside its
+  own partitions). Take the stick out and Windows and Linux boot as before.
+- **Windows can open the stick's home**: it is FAT32, the volume labelled
+  NYRF-HOME.
+
+Switch nyrf off (`shutdown`, or the menu) before pulling the stick out:
+every change is written to it as it is made, but a write under way when it
+goes would be lost. A stick is slower than the laptop's SSD, so programs
+start a little slower than they would from an install.
+
+To make the image yourself, with a home of another size:
+`make TOOLCHAIN=zig dist USB_HOME_MIB=8192` (the whole stick then needs to
+be a little over that), and write `dist/nyrf-usb.img`.
 
 ## Installing from Windows
 
