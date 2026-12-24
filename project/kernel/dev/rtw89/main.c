@@ -711,6 +711,11 @@ static int tx_frame(struct rtw89_dev *rtwdev, const u8 *f, u32 len)
         desc.ch_dma = rtw89_core_get_ch_dma(rtwdev, desc.qsel);
         desc.data_retry_lowest_rate = band2g ? RTW89_HW_RATE_CCK1 : RTW89_HW_RATE_OFDM6;
         desc.hdr_llc_len = h >> 1; /* in unit of 2 bytes */
+        /* rtw89_core_tx_update_ampdu_info(): an EAPOL frame (its LLC
+         * header, in the clear) breaks aggregation */
+        if (!(fc & 0x4000) && len >= h + 8 && f[h] == 0xaa && f[h + 1] == 0xaa && f[h + 2] == 0x03 &&
+            f[h + 3] == 0 && f[h + 4] == 0 && f[h + 5] == 0 && f[h + 6] == 0x88 && f[h + 7] == 0x8e)
+            desc.bk = true;
 
         /* mac80211 numbers data frames; a station that leaves it to the
          * driver gets numbers from here (the CCMP header does not
