@@ -201,18 +201,18 @@ static void dropdown(canvas_t *c, int x, int y, const char *value, int id, int a
     gfx_chamfer(c, r.x, r.y, r.w, r.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(T->input_bg));
     gfx_chamfer_stroke(c, r.x, r.y, r.w, r.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(hv ? T->accent : T->input_border));
     ui_text(c, r.x + 10, ui_baseline(r.y, r.h), GFX_RGB(T->fg), value, w - 34);
-    gfx_diamond(c, r.x + w - 16, r.y + 14, 3, GFX_RGB(hv ? T->accent : T->fg3));
+    icon(c, IC_CHEVRON_D, r.x + w - 16, r.y + 14, 14, GFX_RGB(hv ? T->accent : T->fg3));
     hit_add(r, H_SETTINGS, id, a, CURSOR_ARROW);
 }
 
-/* A switch: Facet's, a chamfered track and a diamond that moves. */
+/* A switch, as macOS draws one: a pill, and a white knob that moves. */
 static void switch_draw(canvas_t *c, int x, int y, int on, int hover)
 {
-    gfx_chamfer(c, x, y, 40, 20, FACET_CHIP, CORNERS_ALL, GFX_RGB(on ? T->accent : hover ? T->select : T->hover));
+    gfx_rrect(c, x, y, 40, 22, 11, GFX_RGB(on ? T->accent : hover ? T->select : T->hover));
     if (!on) {
-        gfx_chamfer_stroke(c, x, y, 40, 20, FACET_CHIP, CORNERS_ALL, GFX_RGB(T->border));
+        gfx_rrect_stroke(c, x, y, 40, 22, 11, GFX_RGB(T->border));
     }
-    gfx_diamond(c, on ? x + 29 : x + 11, y + 10, 6, GFX_RGB(on ? T->accent_fg : T->fg2));
+    gfx_circle(c, FX(on ? x + 29 : x + 11), FX(y + 11), FX(9), 0xFFFFFFFFu);
 }
 
 /* The page: left-aligned, a section's name as a tiny label, each setting a
@@ -244,7 +244,7 @@ void settings_draw(canvas_t *c, rect_t r)
         if (strcmp(section, s->section) != 0) {
             section = s->section;
             y += 14;
-            gfx_diamond(c, x0 + 3, y + 11, 3, GFX_RGB(T->accent));
+            code_dot(c, x0 + 3, y + 11, 3, GFX_RGB(T->accent));
             code_caps(c, x0 + 14, y + 15, GFX_RGB(T->fg3), section);
             y += 26;
             gfx_fill(c, x0, y, pw, 1, GFX_RGB(T->border));
@@ -291,10 +291,11 @@ void settings_draw(canvas_t *c, rect_t r)
     claude_key_hint(cfg, hint, sizeof(hint));
     text_draw(c, face_bold, UI_SIZE, x0, y + 24, GFX_RGB(T->fg), "API Key");
     char about[160];
-    ksnprintf(about, sizeof(about), "%s. Kept in ~/.config/claude, shared with the shell's claude command.", hint);
+    ksnprintf(about, sizeof(about), "%s. Kept in ~/.config/claude, shared with the Claude app and the shell.",
+              cfg->key[0] != '\0' ? "Connected" : "Not connected");
     text_draw_ex(c, face_regular, 12, x0, y + 44, GFX_RGB(T->fg2), about, 0, cx - x0 - 24);
     {
-        const char  *label = cfg->key[0] != '\0' ? "Change the key" : "Sign in";
+        const char  *label = cfg->key[0] != '\0' ? "Account" : "Connect";
         const int    bw    = code_text_w(label) + 32;
         const rect_t b     = rect_make(cx + 220 - bw, y + (ROW_H - 30) / 2, bw, 30);
         code_button(c, b, label, 1, hit_hover(H_SETTINGS, 103, 0));
@@ -339,7 +340,7 @@ void settings_mouse(const gui_event_t *e, int id, int a, int b)
         return;
     }
     if (a == 103) {
-        chat_show(1);
+        chat_show_signin(); /* the connect sheet, or the account */
         return;
     }
     const int sx = C->w->frame.x + e->x, sy = C->w->frame.y + TITLE_H + e->y;

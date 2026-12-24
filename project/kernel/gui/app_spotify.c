@@ -1547,9 +1547,9 @@ static void draw_signin(window_t *w, canvas_t *c, sw_t *s)
          "1. Make a free app at developer.spotify.com (Dashboard, Web API) with the redirect URI "
          "http://127.0.0.1:8888/callback.");
     para(c, r.x + 30, r.y + 256, r.w - 60, 13, UI_TEXT,
-         "2. On any computer, run python tools/spotify-login.py and sign in in its browser.");
+         "2. On any computer, run python tools/spotify-login.py and sign in, in the browser it opens.");
     para(c, r.x + 30, r.y + 278, r.w - 60, 13, UI_TEXT,
-         "3. It writes ~/.config/spotify onto nyrf's home (the NYRFHOME volume) - or paste its two values here:");
+         "3. It writes ~/.config/spotify onto nyrf's home (the NYRF-HOME drive, in Windows) - or paste its two values here:");
     ui_section(c, r.x + 30, r.y + 336, "CLIENT ID");
     const rect_t f1 = rect_make(r.x + 30, r.y + 344, r.w - 60, 36);
     ui_section(c, r.x + 30, r.y + 398, "REFRESH TOKEN");

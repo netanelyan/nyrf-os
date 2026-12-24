@@ -200,6 +200,9 @@ extern face_t *code_face;
 
 /* One glyph, size pixels, centred on (cx, cy). */
 void icon(canvas_t *c, uint32_t cp, int cx, int cy, int size, uint32_t color);
+/* A dot, and a ring: state - chosen, unsaved, a bullet - where r was a diamond's. */
+void code_dot(canvas_t *c, int cx, int cy, int r, uint32_t color);
+void code_ring(canvas_t *c, int cx, int cy, int r, uint32_t color);
 
 /* UI text: Inter at 13 for most of it, 11 for the capitals of headers. */
 #define UI_SIZE 13
@@ -892,6 +895,12 @@ void chat_show(int on);
 void chat_ask(const char *prompt, int with_file, int with_sel);
 void chat_folder_changed(void);
 void chat_wheel(int n);
+/* The connect sheet (connect.c), over the whole window while it is up. */
+void chat_show_signin(void);
+int  chat_connect_up(void);
+void chat_connect_draw(canvas_t *c);
+int  chat_connect_event(const gui_event_t *e); /* 1: it was the sheet's */
+int  chat_connect_tick(void);                   /* 1: something to draw */
 
 /* Markdown, drawn: the chat's. Returns the height taken. */
 typedef struct {

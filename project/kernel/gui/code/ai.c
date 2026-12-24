@@ -183,7 +183,7 @@ static void report(const ajob_t *j)
 {
     char msg[240];
     if (j->status == 401 || strstr(j->error, "authentication") != NULL || strstr(j->error, "x-api-key") != NULL) {
-        ksnprintf(msg, sizeof(msg), "Claude refused the API key (%s). Sign in again with a key from console.anthropic.com.",
+        ksnprintf(msg, sizeof(msg), "Claude refused the API key (%s). Connect your Anthropic account again.",
                   j->error);
     } else if (j->status == 429) {
         ksnprintf(msg, sizeof(msg), "Claude is rate limited for now: %s", j->error);
@@ -199,7 +199,7 @@ static void report(const ajob_t *j)
         ksnprintf(last_error, sizeof(last_error), "%s", msg);
         extern void chat_show_signin(void);
         if (j->status == 401) {
-            code_toast_action(SEV_ERROR, "Sign In", chat_show_signin, "%s", msg);
+            code_toast_action(SEV_ERROR, "Connect", chat_show_signin, "%s", msg);
         } else {
             code_toast(SEV_ERROR, "%s", msg);
         }
@@ -937,7 +937,7 @@ void ai_inline_open(view_t *v)
     if (!ai_signed_in()) {
         extern void chat_show_signin(void);
         chat_show_signin();
-        code_toast(SEV_INFO, "Sign in to Claude to edit with it");
+        code_toast(SEV_INFO, "Connect your Anthropic account to edit with Claude");
         return;
     }
     if (df.active) {
@@ -1132,7 +1132,7 @@ void ai_inline_draw_zone(view_t *v, canvas_t *c, zone_t *z, rect_t r)
         /* working: three diamonds, lit in turn */
         const int k = (int)((code_now() / 200) % 3);
         for (int i = 0; i < 3; i++) {
-            gfx_diamond(c, box.x + box.w - 44 + i * 12, box.y + 46, 4, gfx_rgba(UI_FACET2, i == k ? 255 : 70));
+            code_dot(c, box.x + box.w - 44 + i * 12, box.y + 46, 4, gfx_rgba(UI_FACET2, i == k ? 255 : 70));
         }
         code_redraw();
     }
@@ -1353,7 +1353,7 @@ void ai_doc_edited(doc_t *d, uint32_t off, uint32_t ndel, uint32_t nins)
 int ai_status(char *out, size_t cap)
 {
     if (!ai_signed_in()) {
-        ksnprintf(out, cap, "Sign in to Claude");
+        ksnprintf(out, cap, "Connect Claude");
         return 0;
     }
     extern int chat_busy(void);

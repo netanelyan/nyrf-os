@@ -32,8 +32,11 @@ int         sound_available(void);
 const char *sound_describe(void);
 void        sound_play(int sfx);
 void        sound_tone(int hz, int ms);   /* a beep, of any pitch */
-void        sound_set_volume(int percent);
-int         sound_volume(void);
+void        sound_set_volume(int percent); /* 0..100, heard as its square; ends a mute */
+int         sound_volume(void);            /* the level heard: 0 while muted */
+int         sound_level(void);             /* the level, muted or not */
+void        sound_set_muted(int on);       /* the mixer silent, and the codec's converters muted */
+int         sound_muted(void);
 
 #define SOUND_RATE 48000
 int      sound_stream_open(void);  /* 1 if the stream is now the caller's; 0 if no card, or taken */

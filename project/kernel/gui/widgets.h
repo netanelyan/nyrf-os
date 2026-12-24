@@ -4,6 +4,8 @@
 
 #include "priv.h"
 
+#include <kernel/claude.h>
+
 void ui_button(canvas_t *c, rect_t r, const char *label, int primary, int hover);
 void ui_sidebar(canvas_t *c, rect_t r);
 void ui_sidebar_item(canvas_t *c, rect_t r, int icon, const char *label, int selected, int hover);
@@ -85,6 +87,50 @@ void        tf_draw(canvas_t *c, textfield_t *f, rect_t r, const char *placehold
 /* How tall several lines are at width w, in pixels: for a box that grows. */
 int         tf_height(textfield_t *f, int w);
 int         tf_line_h(const textfield_t *f);
+
+/* -- connect.c: Connect your Anthropic account ------------------------------------------- */
+
+/* The sheet Claude and Code show while there is no API key - three ways
+ * in: paste one (checked at once), bring it on the USB stick as
+ * claude-key.txt, or make one in the Console - and, once connected, the
+ * account: the key's last four, what it reaches, Replace and Disconnect.
+ * The app draws it where connect_place says and passes it its events
+ * while it is up; connect_tick takes the check's answer. */
+typedef struct connect_job connect_job_t;
+
+#define CONNECT_PASTE   0
+#define CONNECT_ACCOUNT 1
+
+typedef struct {
+    int            mode;   /* CONNECT_PASTE or CONNECT_ACCOUNT */
+    int            cancel; /* a way back without connecting: a key is kept already */
+    int            imported; /* the key being checked came from a file */
+    textfield_t    key;
+    int            focus;  /* the field has the keys */
+    int            hover;
+    connect_job_t *job;    /* the check, on a task of its own */
+    int            state;  /* what it said (connect.c) */
+    char           msg[256];
+    claude_check_t found;  /* what a working key reaches */
+    rect_t         hit[8]; /* the controls, where they were last drawn */
+} connect_t;
+
+/* What happened, from connect_event and connect_tick. */
+#define CONNECT_NONE   0
+#define CONNECT_DONE   1 /* a key is saved: the sheet can go */
+#define CONNECT_CLOSE  2 /* Cancel, Done or Escape: nothing changed */
+#define CONNECT_OUT    3 /* Disconnect: there is no key now */
+#define CONNECT_REDRAW 4 /* from the tick: something to draw */
+
+void   connect_init(connect_t *s, int mode); /* and a key file in the home taken in */
+void   connect_free(connect_t *s);
+rect_t connect_place(connect_t *s, rect_t area); /* centred in area, as wide as fits */
+void   connect_draw(connect_t *s, canvas_t *c, rect_t r, int focused);
+int    connect_event(connect_t *s, rect_t r, const gui_event_t *e);
+int    connect_tick(connect_t *s);
+/* 1, once a boot, when a key came in from a file and nobody has seen
+ * that yet: for Claude to show the account as it opens. */
+int    connect_announce(void);
 
 /* Opens a file in the text editor (app_editor), from Files. */
 extern const app_t app_editor;

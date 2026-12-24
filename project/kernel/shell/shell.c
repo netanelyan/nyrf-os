@@ -107,6 +107,7 @@ static const struct {
     { cmds_fs, &cmds_fs_count },         { cmds_edit, &cmds_edit_count },
     { cmds_text, &cmds_text_count },     { cmds_gui, &cmds_gui_count },
     { cmds_fun, &cmds_fun_count },       { cmds_net, &cmds_net_count },
+    { cmds_wifi, &cmds_wifi_count },
     { cmds_archive, &cmds_archive_count },
     { cmds_audio, &cmds_audio_count },
     { cmds_claude, &cmds_claude_count },

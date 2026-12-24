@@ -194,11 +194,14 @@ Code's window, left to right: the editors, the drawers, the spine.
   with the edge on its left. Its top tile (24 px, the folder's initial,
   cut 6 px) lines up with the chips row and opens Quick Open. Under it the
   modes, 52 px each: Files, Find, Run, Claude; at its foot Console and
-  Settings. Each is a 6 px diamond with its name under it in 11 px; at rest
-  the diamond is a `text-3` outline, under the pointer `text-1` on ink-3,
-  open it is filled `facet` and a 3 px bar of `facet` runs down the spine's
-  inner edge, towards what it opened. Claude's mark is the spark in
-  `facet-2`. Problems are counted on Console in `ember` (or `amber`).
+  Settings. Each is an 18 px line symbol with its name under it in 11 px -
+  a folder, a magnifying glass, a play triangle, the sparkle, a terminal's
+  prompt, a gear, drawn as the macOS-like desktop draws (round ends,
+  rounded rectangles; the diamonds went with the rest of Facet's marks) -
+  `text-2` at rest, `text-1` under the pointer, the accent when open, with
+  a 3 px bar of the accent down the spine's inner edge, towards what it
+  opened. Claude's mark is the sparkle in `facet-2`. Problems are counted
+  on Console in a red badge (yellow for warnings only).
   Why the right: the screen's Rail is on the left already, and a second
   vertical strip beside it is what an activity bar looks like; and code is
   ragged on the right, so what slides out from there covers the space lines

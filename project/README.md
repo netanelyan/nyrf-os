@@ -545,7 +545,8 @@ default `git describe`), and shown by `update status` and About.
 
 **Releases.** `make dist` leaves in `dist/` the kernel, the initrd, the
 loader, `manifest.txt` and `nyrf-usb.img`, a GPT disk laid out as an install
-is, to flash onto a USB stick. [`tools/nyrfimg.py`](tools/nyrfimg.py) builds
+is, to flash onto a USB stick - its home with the built-in packages
+installed (Packages, above). [`tools/nyrfimg.py`](tools/nyrfimg.py) builds
 it, and reads, writes and checksums such images, with nothing but Python: no
 parted, no mtools, no root, the same on Windows and on GitHub's runners. The
 volumes it makes are FAT32 as Windows makes them, and Linux's `fsck.fat`
@@ -739,6 +740,16 @@ from the initrd at every boot.
   `~/.config/pkg/sources`; with no such file, the one source is this
   project's latest release on GitHub,
   `https://github.com/netanelyan/nyrf-os/releases/latest/download/packages.txt`.
+- **Built in.** The packages the build makes also come with nyrf, in the
+  initrd at `/usr/share/packages` - `packages.txt` and its `.npk` files -
+  offered after every source's (a source's copy of the same version is
+  the one taken), with `file:` addresses read where they lie, so they
+  install with no network, checked by SHA-256 as any other. They are also
+  installed in the initrd's home, which is the home of a development
+  boot and what a new home disk is given, and `make dist` installs them
+  into the stick's nyrf-home (`nyrfimg.py usb --packages`), each with the
+  record `pkg` would write: Calc, Fortune, Guess, Mandelbrot and Snake are
+  apps from the first start, and can be removed and upgraded.
 - **Installing** downloads the `.npk` whole, checks its SHA-256 against the
   index before anything is unpacked, gunzips it, and walks the archive. A
   name that is absolute or climbs with `..` is refused, so a package can
@@ -1284,11 +1295,14 @@ frame up, with no code taken from anywhere.
     Ethernet port of most laptops (see [real hardware](#real-hardware-a-laptop)).
   - USB network devices ([`usbnet.c`](kernel/dev/usbnet.c)): a phone
     tethering over RNDIS or CDC-NCM, a dongle over CDC-ECM.
+  - Wi-Fi ([`kernel/net/wifi/`](kernel/net/wifi/)): a radio, once joined
+    to a network, is one more card, named `wifi` (see [Wi-Fi](#wi-fi)).
 
   A driver hands its card to the stack with `net_attach()`, and a USB one
   takes it back with `net_detach()` when it is pulled out. The stack uses
-  the first card, in the order they came, that has a link, and moves to
-  another when that one loses its link; a new card or a link that comes
+  the first card, in the order they came, that has a link - a cable or a
+  phone before Wi-Fi, which is used only when neither has one - and moves
+  to another when that one loses its link; a new card or a link that comes
   back means asking DHCP again, since it may be another network. `netinfo`
   lists the cards, which is in use and their links.
 - **The stack** ([`net.c`](kernel/net/net.c)): Ethernet, ARP with a cache,
@@ -1305,7 +1319,8 @@ frame up, with no code taken from anywhere.
 - **TLS 1.3** ([`tls.c`](kernel/net/tls.c)): the client side of RFC 8446,
   with X25519 and TLS_AES_128_GCM_SHA256 or TLS_CHACHA20_POLY1305_SHA256.
   The cryptography is our own ([`kernel/lib/crypto.c`](kernel/lib/crypto.c)):
-  SHA-256/384/512, HMAC, HKDF, X25519, ChaCha20-Poly1305 and AES-128-GCM.
+  SHA-256/384/512, HMAC, HKDF, X25519, ChaCha20-Poly1305 and AES-128-GCM
+  (and, for Wi-Fi, SHA-1 and AES a block at a time, both ways).
   It was checked against the test vectors in RFC 5869, RFC 7748 and
   RFC 8439 and in the GCM specification, and against Python's hashlib.
   Wikipedia, GitHub and DuckDuckGo all load over it.
@@ -1400,6 +1415,148 @@ Underneath, `http_send()` takes any method, the caller's headers and a body
 of any type, and can hand a 2xx answer's body over as it arrives, chunked
 coding undone a byte at a time; the answer's headers stay readable, a
 `Set-Cookie` at a time.
+
+## Wi-Fi
+
+nyrf joins Wi-Fi networks - open ones and WPA2-Personal - with an 802.11
+station of its own, written here from the standard. It is in two halves
+that meet at [`include/kernel/wifi.h`](include/kernel/wifi.h). A radio's
+driver knows its chip: how to wake it, tune a channel, and move raw
+802.11 frames in and out; the laptop's Realtek RTL8852BE has its own
+(kernel/dev/rtw89/). The station, in [`kernel/net/wifi/`](kernel/net/wifi/),
+knows 802.11 and nothing of any chip - so it was made right against a
+simulated radio and simulated access points, in QEMU, before the chip's
+driver ever ran.
+
+**What it does** ([`station.c`](kernel/net/wifi/station.c), one task):
+
+- **Scans** 2.4 GHz channels 1-13 and the 5 GHz ones without radar rules
+  (36-48, 149-165). On 1-11 it sends a probe request and listens 60 ms;
+  elsewhere it only listens, 110 ms, for a beacon, as a radio that does
+  not know which country it is in must. Beacons and probe responses are
+  read for the name, the rates, the channel, the signal and the RSN
+  element ([`frames.c`](kernel/net/wifi/frames.c)), into a table kept
+  strongest first; a network that was not heard on the last round is
+  gone.
+- **Knows what it cannot join, and says so:** WPA3 (SAE),
+  WPA2-Enterprise, TKIP or a TKIP group key, WEP, the first WPA,
+  networks that require protected management frames or admit only
+  802.11n stations. They are listed, marked, and refused with the reason.
+- **Joins**: Open System authentication, association with the access
+  point's rates and, for WPA2, an RSN element asking for PSK and CCMP
+  for both keys; each step tried three times. It joins as an 802.11a/g
+  station - no HT elements - so the access point sends it legacy rates,
+  54 Mb/s at most, and plain data frames; block-ack offers are declined.
+- **WPA2-Personal** ([`eapol.c`](kernel/net/wifi/eapol.c),
+  [`wpa_crypto.c`](kernel/net/wifi/wpa_crypto.c)): the passphrase becomes
+  the PSK by PBKDF2-HMAC-SHA1 (4096 rounds, the SSID as salt), and the
+  four-way handshake makes the PTK with 802.11's PRF, checks every MIC
+  and replay counter, unwraps the group key with AES key wrap, and
+  refuses a message 3 whose RSN element is not the beacon's (a
+  downgrade). Group rekeys are answered. A WPA2 network that goes quiet
+  after our message 2, or sends us away then, did not take the password,
+  and that is what it says: "the password was not accepted".
+- **CCMP in software**, both ways: AES-128 in CCM mode over each frame,
+  its AAD and nonce from the header, a 48-bit packet number, and receive
+  numbers kept per key and per traffic class, so a replayed frame is
+  dropped, as is one with a wrong MIC or one in the clear. The driver
+  never sees a key.
+- **The data path** ([`data.c`](kernel/net/wifi/data.c)): data frames to
+  Ethernet frames and back through LLC/SNAP, EAPOL kept for the
+  supplicant, our own broadcasts that the access point relays back
+  dropped. It is a `nic_t` named `wifi`, so DHCP, DNS, TCP, TLS and the
+  browser use it as they use a cable - which, when there is one, wins.
+- **Stays joined.** The access point must be heard from: after 2 s of
+  nothing it is probed, after 3.5 s it is lost. Lost, or deauthenticated,
+  the station tries the same access point at once, then scans for the
+  network with a growing pause until it is back - unless you left it or
+  turned Wi-Fi off. There is no power saving: the radio always listens.
+- **Remembers networks** in `~/.config/wifi`, the latest joined first,
+  with the PSK rather than the passphrase, and joins the strongest of
+  them by itself - at boot, and every half minute while none is joined.
+  `wifi off` is remembered too.
+
+**Joining one.** In the top bar, the Wi-Fi icon - its arcs lit as strong
+as the signal, hollow when not joined, struck through when off - opens a
+menu: a switch, the networks with their signal and a padlock for those
+with a password, a tick on the one joined, then *Other Network…* for one
+that does not announce its name, and *Wi-Fi Settings…*. Choosing a
+network with a password opens a dialog for it (show or hide it, Join or
+Cancel), which stays until the station has joined or says why not.
+Settings has a Wi-Fi page: the switch, the networks, the remembered ones
+with Forget. In the shell:
+
+```
+wifi                          the radio, the state, the address
+wifi scan                     the networks near, strongest first
+wifi join nyrf-home 'correct horse battery'
+wifi join cafe                an open one, or a remembered one
+wifi leave | on | off | known | forget name
+```
+
+**How it was tested, without a radio.** QEMU has no Wi-Fi device, so
+[`hwsim.c`](kernel/net/wifi/hwsim.c) is a radio whose air is a program
+on the host: QEMU's RTL8139 is given a TCP socket for its network
+(`-netdev stream`), and every 802.11 frame - and the radio's own tune,
+BSSID and power messages - goes over it in an Ethernet frame of type
+0x88B5. It takes the card only when it is QEMU's and the simulator
+answers, so a real RTL8139 is left alone.
+[`tools/wifi_ap_sim.py`](tools/wifi_ap_sim.py) plays four access points
+on that air - nyrf-home (WPA2, 5 GHz), nyrf-open, nyrf-wpa3 (SAE only)
+and a weak Cafe Lumen - heard only while the radio is tuned to their
+channel: beacons, probe responses, authentication, association, the
+authenticator's side of the four-way handshake (message 1 three times,
+then reason 15, as hostapd does), CCMP with replay checks, and a group
+rekey when asked. Behind them is a LAN: ARP, ping, DHCP, DNS and HTTP
+over a small TCP of its own; `--wifi-internet` carries other connections
+and names on to the host's network, as a NAT would. Its cryptography is
+written a second time, independently - AES in pure Python, PBKDF2 and
+HMAC from hashlib - so the two sides agreeing is itself a test.
+`python tools/drive.py --wifi-sim "cmd:wifi scan"` starts one beside a
+session, with steps `sim:deauth`, `sim:rekey`, `sim:quiet:SECONDS` and
+`sim:arp`.
+
+**`make check-wifi`** proves it in two parts:
+
+- **The cryptography**, against the test vectors its standards publish:
+  FIPS 180-4 and RFC 2202 for SHA-1 and HMAC-SHA1, FIPS 197 both ways
+  for AES, 802.11 Annex J's PSKs ("password" on "IEEE" is f42c6fc5…),
+  PRF-512 cases and CCMP frame, RFC 3394 for the key wrap and RFC 3610's
+  first packet for CCM - and a CCMP frame with one bit flipped refused.
+  All 18 hold on the host ([`tools/test/wifi_crypto_test.c`](tools/test/wifi_crypto_test.c))
+  and again in the kernel when a radio first attaches.
+- **The station, end to end** ([`tools/wifitest.py`](tools/wifitest.py)):
+  three boots under the host's hypervisor, 35 checks judged from the
+  shell, the kernel's log and what the access points saw - a scan of all
+  four networks with their security, channel and band; WPA3 refused with
+  its reason; a wrong passphrase refused as such, after the access point
+  saw a bad MIC and gave up; the right one joined with DHCP, ping, DNS
+  and a 19 KiB page over TCP; a scan while joined, the network still
+  there after; the PSK and not the passphrase on disk; a group rekey,
+  then a broadcast ARP under the new key answered; a deauthentication
+  and six seconds of silence, each rejoined by itself; leave, an open
+  network, off and on; a reboot that rejoins by itself; and a cable
+  preferred to the radio. **35 of 35 pass**, in 45 s. With `--internet`
+  one more: TLS 1.3 to example.com, verified, through the simulated
+  access point - and by hand, Wikipedia's 948 KiB Wi-Fi article.
+
+**For the real radio**, the driver must: call `wifi_attach()` once its
+chip can tune and send; hand every frame received to `wifi_rx()` -
+beacons and probe responses from every network while scanning, so no
+BSSID filter until `set_bssid()` names one, and broadcast and unicast to
+our address after - as it was on the air, without the FCS, still
+encrypted, with the signal in dBm and the channel it came in on;
+acknowledge unicast frames to our address in hardware; retune in
+`set_channel()` before it returns; and send what `tx()` is given as it
+is, with no keys of its own and nothing encrypted or rewritten but the
+sequence number and duration. Management frames go at a basic rate.
+
+**Not yet:** WPA3 (SAE) and protected management frames; Enterprise;
+TKIP and WEP; 802.11n/ac rates (it joins as a/g); power saving; moving
+between access points of one network while joined (it moves only when
+it loses the one it is on); hidden networks on the channels it only
+listens on; DFS channels; and more than one radio.
+
 ## Real hardware: a laptop
 
 The machine this is meant to run on next is an HP 240 G9: Alder Lake-P, a
@@ -1411,7 +1568,10 @@ what it read, and the log of every boot is kept on disk to bring back.
 **The boot log** ([`bootlog.c`](kernel/dev/bootlog.c)). Every byte the
 kernel sends to COM1 is also kept from its first line, with the
 terminal's colours and cursor movements taken out, so it reads as plain
-text. Once the home directory is mounted, a task writes it to
+text. A line drawn again after a carriage return - the C prompt redraws
+its line at every key - is kept as it was last drawn, and only finished
+lines go into the file, so `c> int x = 5;` reads as on the screen, not
+`c> c> ic> inc>...`. Once the home directory is mounted, a task writes it to
 `~/.log/boot-N.log`, one more than the last, keeping the five newest; it
 appends what is new every two seconds at first and every five after, and
 before a reboot. The shell's session is mirrored to COM1 too, so running
@@ -1498,15 +1658,65 @@ at run time); this laptop's own tables, read from Windows' registry, give
 where Windows has it. Those are tried first, then the usual addresses,
 never one ACPI gives to another kind of device (this machine has power
 monitors at 0x15 on another bus). The device is reset, its report
-descriptor parsed, and a precision touchpad switched to reporting
-contacts: one finger moves the pointer, two scroll, a tap clicks, a
-two-finger tap right-clicks, the pad pressed clicks. Its interrupt line
-is a GPIO pin of a controller not driven here, so it is read 125 times a
-second instead, and how it answers that is logged.
-[`tools/test/hid_test.c`](tools/test/hid_test.c) checks the parser and the
-gestures with Microsoft's sample precision touchpad descriptor, and
-[`tools/test/acpi_i2c_test.c`](tools/test/acpi_i2c_test.c) runs the ACPI
-search over table files.
+descriptor parsed - and logged in full, once, with where each field of
+the touch pad's report lies - and a precision touchpad switched to
+reporting contacts. Its interrupt line is a GPIO pin of a controller not
+driven here, so it is read 125 times a second instead, and read again at
+once after each report; how it answers that is logged, and the first few
+clicks.
+
+This ELAN (04f3:30a0) is a *hybrid* pad: each report names one finger,
+the first of a scan carrying the count of them all and the rest a count
+of 0. Taken one at a time, each report said the other fingers had gone,
+so nothing with two fingers worked. Reports are now put together into
+frames first, and from frames come, as on a Mac
+([`touchpad.c`](kernel/dev/touchpad.c), worked in millimetres from the
+descriptor's physical units):
+
+- **the pointer**, about 4 pixels a millimetre when the finger is slow,
+  rising to 17 at 150 mm/s and 30 at 400 - a Mac's curve, roughly - so
+  aiming is fine and a flick crosses the screen;
+- **tap to click**: a tap (under 220 ms, moving under 1.8 mm) is a left
+  click, two fingers a right click, three a middle one; a tap and then a
+  touch that moves drags, and two taps are a double click;
+- **the pad pressed** (a clickpad: one button under all of it): a left
+  click, or a right one with two fingers on it or a finger in its
+  bottom-right corner; the pointer holds still while the pressing finger
+  rolls, and a thumb resting at the bottom while another finger works is
+  not counted;
+- **two-finger scrolling**, up and down or across - the first millimetre
+  picks the axis - a notch each 3 mm slowly and each 1.1 mm quickly,
+  naturally (the page follows the fingers), and carried on after a flick,
+  slowing to a stop, until a finger touches again; sideways reaches a
+  window as `GUI_HWHEEL` (Code scrolls with it);
+- **palms**: a contact the pad is not confident of is no finger, and
+  makes a touch no tap.
+
+`~/.config/desktop` keeps `tap=1`, `natural=1` and `tpspeed=5` (1 to 10);
+Settings, System, has the first two. Until its input mode is accepted the
+pad reports as a mouse, and those reports are still used.
+[`tools/test/touchpad_test.c`](tools/test/touchpad_test.c) feeds every
+gesture, as report sequences, to two pads - one laid out as this ELAN is,
+one Microsoft's sample with two fingers a report - and checks what comes
+out (59 checks); [`tools/test/hid_test.c`](tools/test/hid_test.c) checks
+the parser, and [`tools/test/acpi_i2c_test.c`](tools/test/acpi_i2c_test.c)
+runs the ACPI search over table files.
+
+**The keys.** HP puts mute and the volume on F6 to F8, sending the PS/2
+scancodes E0 20, E0 2E and E0 30; the decoder now knows those and the
+other media keys (E0 22 play or pause, E0 24 stop, E0 10 and E0 19 the
+previous and next track), and logs, once each, any other 0xE0 code -
+`[kbd]   unhandled e0 xx` - so the boot log says what this keyboard's
+other keys send. A USB keyboard's media keys, on a HID interface of their
+own in the consumer page, are read through its report descriptor. The
+volume keys step a sixteenth (Shift+Alt, a sixty-fourth) and mute keeps
+the level; muted, the codec's converters are muted too. Play, stop, next
+and previous go to Music, or to Spotify. The brightness keys of this
+laptop go to its firmware, through ACPI events nyrf cannot hear (it runs
+no AML); [`backlight.c`](kernel/dev/backlight.c) reads the display
+engine's backlight PWM and logs it, and where the firmware left it on,
+Super+F1 and Super+F2 and a slider in Settings, Display, set its duty -
+never below a twentieth.
 
 **Sound.** The Smart Sound controller calls itself a multimedia device
 (class 0x0401), not HD Audio, so [`sound.c`](kernel/dev/sound.c) now takes
@@ -1753,7 +1963,11 @@ right are the processor's load and a power button (Restart, Shut Down), and
 beside the load, the status: the song Music is playing, the network (three
 bars, lit with an address, struck through with no card) and the sound (a
 speaker, with as many waves as it is loud). The wheel over the status turns
-the sound up or down. A click opens a panel that shows:
+the sound up or down; so do the volume keys, and as on a Mac a rounded
+square of frosted glass shows it low in the middle of the screen - a
+speaker and sixteen segments - for a second and a half
+([`osd.c`](kernel/gui/osd.c)); the brightness shows there too, as a sun.
+A click opens a panel that shows:
 - the network's address, gateway, DNS, the traffic both ways and the card;
 - a volume slider;
 - the song, with back, play or pause and on, and a click on its title to
@@ -1822,17 +2036,38 @@ and Comet.
 
 **Claude** ([`app_claude.c`](kernel/gui/app_claude.c)) is a chat with
 Claude, on the client in [`kernel/net/claude.c`](kernel/net/claude.c). It
-signs in with an **API key from console.anthropic.com**: a claude.ai Pro or
-Max subscription cannot be used, because Anthropic lets only its own apps
-sign in with one, so a program of our own uses the API, which is billed by
-use. With no key the app opens on a page that says so, with a field to
-paste the key into (Ctrl+V, or the middle button), Test and save (it asks
-`GET /v1/models`, which costs nothing) and a button that opens
-console.anthropic.com in Web. `claude key sk-ant-...` in the shell does the
-same, and so does a line `key=sk-ant-...` in `.config/claude/config` on the
-home partition, written from Windows (it is FAT32) - easier than typing a
-key a hundred letters long. Settings has a Claude page: the key, Sign out,
-and the model and effort new chats start with.
+connects to the person's **Anthropic account with an API key**: signing in
+with a claude.ai account is not open to other programs - Anthropic's terms
+keep that sign-in, and a Pro or Max plan's use, for its own apps - so nyrf
+makes the key feel like signing in. With no key the app opens on **Connect
+your Anthropic account** ([`connect.c`](kernel/gui/connect.c)), a sheet
+with three ways in, one under the other:
+- *Paste an API key.* The field shows dots, with an eye to show the key;
+  Connect (or Enter) asks the API at once - `GET /v1/models`, which costs
+  nothing - and says what it found in words: the organisation the key
+  belongs to (the `anthropic-organization-id` header) and the models it
+  reaches, or the API's own reason ("invalid x-api-key"). A key that
+  cannot be checked because nothing answered is kept all the same, and
+  said so: there may be no network yet.
+- *Bring it on the USB stick.* The home partition is the FAT32 drive
+  Windows shows as NYRF-HOME: a file `claude-key.txt` (or
+  `anthropic-key.txt`, or either with the second `.txt` Windows adds) in
+  its root is taken in at boot and whenever Claude or Code opens - the
+  first `sk-ant-...` in it, alone, as `key=...` or `ANTHROPIC_API_KEY=...`,
+  after a BOM or not - put into `~/.config/claude/config`, and the plain
+  file deleted (`claude_key_import`). The app then shows the account,
+  checked; a key the API refuses is not kept.
+- *Get a key* opens console.anthropic.com/settings/keys in Web, and writes
+  the address out too, for a phone.
+
+Connected, the account sits at the bottom of the side, quietly:
+"Anthropic account", a green dot, Connected and the key's last four. A
+click shows the same sheet as the account - the key's last four, its
+organisation, the models, where the key came from - with Replace key and
+Disconnect. `claude key sk-ant-...` in the shell does the same as pasting.
+Settings has a Claude page: Connected or not, Account and Disconnect, and
+the model and effort new chats start with. Code uses the same key, and the
+same sheet.
 - **Chats** are listed down the side by day (Today, Yesterday, Previous 7
   days...), with New chat (Ctrl+N) and a search over titles and words
   (Ctrl+K). A right click renames or deletes one; a double click renames.
@@ -1889,17 +2124,25 @@ built into nyrf, so it is also where Claude and Spotify are found.
   a bar that fills as it downloads, is checked and unpacks, its
   description and the details: versions, sizes, how it runs, what it
   needs, where from. A built-in app's page says what it needs - for
-  Claude an API key from console.anthropic.com, for Spotify Premium and a
-  device to play on - and opens it.
+  Claude an Anthropic account, connected with an API key, for Spotify
+  Premium and a device to play on - and opens it.
 - **Installed** lists what is installed, each with Open and Remove, and
   Update when the indexes have newer; Update all does them all. Its
   sidebar entry carries the number waiting.
 - **Sources** lists the indexes, each with a remove button, a field to add
-  one, and Refresh now.
+  one, and Refresh now; above them, *Built into nyrf*, the packages that
+  came with it (Packages, above), which is always there.
+- **Without a network**, or when a source is not there, the Store says so
+  in words, in a card above Discover and Sources - "You're offline", "No
+  catalogue online yet" (a 404: the default source until a release is
+  published), "The catalogue could not be reached" - and offers what came
+  with nyrf, installed or ready to install; each source on Sources says
+  the same of itself. It is never empty.
 
 The work is a task of its own, one job at a time, its progress read every
 tick. The indexes are fetched once a boot when the Store opens (after
-DHCP, if it is quicker than that). Icons come with the index and are kept
+DHCP, if it is quicker than that - and at once with no network card at
+all); the built-in packages and their icons show before that is done. Icons come with the index and are kept
 in `~/.local/var/pkg/icons`. A program made for the terminal (terminal=1)
 opens in a new terminal with its command typed in; any other starts as the
 launcher starts one. Claude and the Store are in the dock.
@@ -2029,7 +2272,9 @@ ring. A task wakes every 5 ms and mixes 40 ms ahead of where the card is
 reading. It mixes up to eight short sounds made at boot (Comet's, the
 desktop's chime, `beep`) with one stream of music. A player writes the
 music into a two-second ring, and the mixer takes it a frame at a time. It
-can be paused, and flushed for a seek. `volume` sets how loud.
+can be paused, and flushed for a seek. `volume` sets how loud: the
+level is heard as its square, so half way is a quarter of the loudness
+(-12 dB), as an ear hears it, and a mute keeps the level for after.
 
 **Music** plays the WAV and FLAC files in `~/Music` and `~/Downloads`, and
 any opened from Files or with `open song.flac`. They are listed by title,
@@ -2112,40 +2357,46 @@ still works. `desktop off` returns to the plain full-screen terminal.
 **Code** ([`kernel/gui/app_code.c`](kernel/gui/app_code.c) and
 [`kernel/gui/code/`](kernel/gui/code/)) is nyrf's code editor, laid out and
 drawn in Facet, nyrf's design language ([DESIGN.md](DESIGN.md), section 6
-has Code's own part): its text in JetBrains Mono, its glyphs its own, made
-from Facet's chamfers and diamonds ([`glyph.c`](kernel/gui/code/glyph.c)).
+has Code's own part): its text in JetBrains Mono, its glyphs its own
+([`glyph.c`](kernel/gui/code/glyph.c)), line symbols drawn the way the rest
+of the macOS-like desktop is - round ends and joins, rounded rectangles,
+circles - and dots for state.
 `code [file|folder]...` opens it from the shell, and Files has Open with
 Code.
 
 **The window.** Left to right: the editors, the drawers, the spine.
 
 - *The spine* is a strip of modes down the right edge - Files, Find, Run
-  and Claude at the top, Console and Settings at its foot - each a diamond
-  with its name under it; the open one's diamond is filled and a bar of the
-  accent joins it to what it opened. It is on the right because the
+  and Claude at the top, Console and Settings at its foot - each a symbol
+  with its name under it: a folder, a magnifying glass, a play triangle,
+  the sparkle, a terminal's prompt, a gear. The open one's is in the
+  accent, and a bar of the accent joins it to what it opened; problems
+  show on the console as a red badge (yellow for warnings only), as the
+  dock's would. It is on the right because the
   screen's rail is already on the left, and because code is ragged on the
   right: what the spine opens slides out over the space lines rarely
   reach, and the left edge of the text, where the eye returns on every
   line, never moves. Its top tile, the folder's initial, opens Quick Open.
 - *The drawer* slides out from the spine with Files (the folder's tree:
-  a diamond before each folder, outlined shut and filled open, the
+  a dot before each folder, a ring shut and filled open, the
   selected row ink-4 with a bar of the accent), Find (in every file of the
   folder) or Run; Ctrl+B brings it out with the keys in it, Esc gives
   them back, Ctrl+B again puts it away. *The conversation* with Claude
   slides out beside it.
 - *Chips*: each group's open files are chips in a row, the one in front
-  with the accent's text and a line under it, an amber diamond on one with
+  with the accent's text and a line under it, an amber dot on one with
   unsaved changes, a cross under the pointer. At the row's right end, in
   the quietest text, where the file is: its folder, then the symbol the
   cursor is in.
 - *The console* rises over the bottom of the editors as a sheet with its
-  top corners cut, its head a row of chips: Problems with their count,
+  top corners rounded, its head a row of chips: Problems with their count,
   Output, a chip for each terminal and one to start another, References
   when there are some.
 - *The status line* is not a bar: a quiet line under the editors - line
   and column, the language, UTF-8, the line ends, the indentation; at the
-  right the problems as an ember and an amber diamond with their counts,
-  and Claude's spark with its state.
+  right the problems - a red circle with a cross, a yellow triangle with
+  an exclamation mark - with their counts, and Claude's sparkle with its
+  state.
 
 **The editor.** The text is a gap buffer with the start of every line
 kept; undo and redo go by transactions, typing grouped, and a document
@@ -2154,13 +2405,13 @@ Ctrl+Shift+L, Alt+click, Ctrl+Alt+Up/Down), box selection (Shift+Alt+drag),
 auto-closing and overtyped brackets and quotes, smart indent and dedent,
 Ctrl+/ and Shift+Alt+A, Alt+Up/Down to move lines and Shift+Alt+Up/Down to
 copy them, Ctrl+Shift+K, Ctrl+Enter, smart Home, word moves, Alt+Z for
-wrap, folding by indent, brackets and Markdown headings (a diamond in the
+wrap, folding by indent, brackets and Markdown headings (a dot in the
 gutter, Ctrl+Shift+[ and ], Ctrl+K Ctrl+0 and Ctrl+K Ctrl+J), smooth
 scrolling, a scrollbar marked with the cursors, the matches and the
 problems, drag and drop of text, zoom; an overview strip of the whole file
 beside the scrollbar if Settings ask for it. The gutter has at its left a
-margin rail, where a line with a problem gets a diamond - filled ember for
-an error, an amber outline for a warning - then the numbers in the third
+margin rail, where a line with a problem gets a dot - filled ember for an
+error, an amber ring for a warning - then the numbers in the third
 text tone; the line the cursor is on is a faint band of ink-2 with a bar of
 the accent at the gutter's edge. Lines are coloured by tokenizers for C,
 Python, JavaScript and TypeScript, JSON, Lua, Markdown (fenced code in its
@@ -2203,9 +2454,9 @@ interpreter is missing says so), Ctrl+Shift+B runs make. A C file is
 checked by `cc -fsyntax-only` when it is saved and when typing pauses - a
 file with unsaved changes from a hidden copy beside it - on a task of
 Code's own (`proc_run_captured`); `file:line:col: error:` lines become the
-rail's diamonds, a stitched line under the range, hovers, and Problems
+rail's dots, a stitched line under the range, hovers, and Problems
 (Ctrl+Shift+M, F8 and Shift+F8): a row per problem with its severity's
-diamond, where it is, and what cc said.
+mark, where it is, and what cc said.
 
 **IntelliSense for C** ([`intel.c`](kernel/gui/code/intel.c)): a parser of
 its own indexes the folder and `/usr/include` on a task - functions with
@@ -2223,8 +2474,10 @@ languages complete from the words in their open files.
 [`chat.c`](kernel/gui/code/chat.c)) is called through `claude.c` and the
 Messages API, every request a job on a task of its own, streamed, with a
 cancel flag. In Code facet-2, Facet's second accent, means Claude and
-nothing else: its spark on the spine and in the status line, its
-conversation, its suggestions.
+nothing else: its sparkle on the spine and in the status line, its
+conversation, its suggestions. Without a key the drawer says what Claude
+does here and has Connect, which brings up the connect sheet over the
+window - the Claude app's, the same key.
 - *Suggestions as you type:* half a second after typing stops, 6 KiB
   before the cursor and 2 KiB after go to `complete_model` at effort
   "low" for at most 256 tokens, with a system prompt asking for only the
@@ -2235,7 +2488,7 @@ conversation, its suggestions.
   are kept by their context.
 - *The conversation* (Ctrl+Shift+I or Ctrl+L) is a drawer from the spine:
   Claude's turns unboxed under its spark, the person's in ink-3 cards, the
-  composer docked at the bottom with a diamond that sends. The file in
+  composer docked at the bottom with an arrow in a circle that sends. The file in
   front, the selection, the problems and @-mentioned files go as context;
   the answer streams as Markdown, code blocks with Copy, Insert and Apply
   (shown as a diff to accept); Stop, New, a model picker, a history per
@@ -2377,9 +2630,11 @@ a calibration error that a 10 ms window cannot.
 | `kernel/dev/bootlog.c` | the boot log: COM1 kept, written to `~/.log/boot-N.log` |
 | `kernel/dev/iommu.c` | Intel VT-d, turned off if the firmware left it on |
 | `kernel/dev/i2c_dw.c`, `i2c_hid.c` | Intel LPSS DesignWare I2C; HID over I2C, the touchpad, found through ACPI |
-| `kernel/dev/hid.c`, `touchpad.c` | HID report descriptors; a precision touchpad's contacts as pointer events |
+| `kernel/dev/hid.c`, `touchpad.c` | HID report descriptors; a precision touchpad's frames as a Mac's gestures |
+| `kernel/dev/backlight.c` | the screen's backlight: Intel's display PWM, read, and its duty set |
+| `kernel/gui/osd.c` | the volume and brightness overlay; the media keys |
 | `kernel/shell/cmd_hw.c` | lspci, hwinfo, netinfo, usbnet, dmesg |
-| `tools/test/*.c` | host tests: the RTL8168 against a simulated chip, the HID parser and gestures, the ACPI I2C search |
+| `tools/test/*.c` | host tests: the RTL8168 against a simulated chip, the HID parser, the touchpad's gestures, the ACPI I2C search, WPA2's test vectors |
 | `kernel/gfx/gfx.c`, `raster.c`, `ttf.c` | surfaces and drawing; paths; TrueType and text |
 | `kernel/gfx/png.c`, `kernel/lib/zlib.c` | PNG both ways; inflate (raw, zlib, gzip) and deflate |
 | `kernel/gfx/jpeg.c` | JPEG, baseline and progressive |
@@ -2404,18 +2659,24 @@ a calibration error that a 10 ms window cannot.
 | `kernel/js/*.c`, `include/kernel/js.h` | the JavaScript engine: parser, compiler, VM, collector, built-ins |
 | `userland/bin/js.c` | `js`: scripts, a REPL, and the test runner |
 | `kernel/net/*.c`, `kernel/lib/crypto.c`, `pubkey.c` | the network stack and its cards (e1000, RTL8168), TLS 1.3 and 1.2, certificates |
+| `kernel/net/wifi/station.c`, `frames.c` | the 802.11 station: scanning, joining, staying joined, remembered networks; management frames |
+| `kernel/net/wifi/eapol.c`, `wpa_crypto.c`, `data.c` | WPA2's handshakes; its cryptography and test vectors; data frames, CCMP and the `wifi` card |
+| `kernel/net/wifi/hwsim.c` | the simulated radio: QEMU's RTL8139 as a wire to `tools/wifi_ap_sim.py` |
+| `kernel/gui/wifi_menu.c` | the top bar's Wi-Fi icon and menu, the password dialog |
+| `kernel/shell/cmd_wifi.c` | `wifi`: scan, join, leave, on, off, known, forget |
 | `kernel/gui/gui.c`, `wm.c`, `desktop.c` | the compositor; windows; wallpaper, top bar, dock, toasts |
 | `kernel/gui/launcher.c`, `icons.c`, `widgets.c` | the launcher; icons; the pieces apps share |
 | `kernel/gui/app_*.c` | the apps, one file each |
 | `kernel/gui/apps.c` | every app, in one list |
 | `kernel/gui/userwin.c`, `entries.c` | programs' windows; the `.app` entries of programs the desktop can start |
-| `kernel/net/claude.c` | Claude, over the Messages API, streamed |
+| `kernel/net/claude.c` | Claude, over the Messages API, streamed; a key checked, or taken in from `claude-key.txt` |
+| `kernel/gui/connect.c` | Connect your Anthropic account: the sheet Claude and Code share |
 | `userland/include/gui.h`, `userland/lib/gui.c` | a program's side of its window: events, drawing, text, sound |
 | `userland/apps/` | programs of more than one file |
 | `userland/apps/outbound/` | Outbound, the driving game, and its software renderer |
 | `kernel/gui/code/*.c` | Code's parts: the text, languages, the editor, find, the side bar, the palette, the panel, problems, IntelliSense, Claude |
 | `tools/mock_claude.py` | a stand-in for the Messages API, for testing the Claude clients without a key |
-| `rootfs/` | what the initrd holds: start-up files, the home directory, fonts |
+| `rootfs/` | what the initrd holds: start-up files, the home directory, fonts - and, built, the packages in `/usr/share/packages` |
 | `kernel/shell/arith.c` | `$(( ))`: a precedence-climbing evaluator for 64-bit integers |
 | `kernel/lib/fmt.c`, `string.c` | a freestanding `vsnprintf`; `mem*` and `str*` |
 | `kernel/lib/json.c` | JSON read where it lies: paths into it, numbers without floating point |
@@ -2425,6 +2686,7 @@ a calibration error that a 10 ms window cannot.
 | `tools/bdf2c.py` | generates `font.c` from BDF fonts |
 | `tools/homefs.py` | reads `home.img`, the FAT32 home disk, on the host |
 | `tools/drive.py` | boots the ESP under WHPX and drives a session: commands, keys, the pointer, screenshots |
+| `tools/wifi_ap_sim.py`, `wifitest.py` | simulated access points and their LAN; `make check-wifi`'s end-to-end test |
 | `tools/mock_claude.py` | a stand-in for the Messages API, for tests |
 | `tools/nyrfimg.py` | GPT and FAT32 images made, read and checksummed; manifests; the USB image |
 | `tools/installtest.py`, `fakeboot.c` | `make check-install`, and the stand-in for other systems' loaders |
@@ -2524,6 +2786,14 @@ keyboard, the pointer moved and clicked through QMP, screenshots. It is
 how the desktop's apps are tried: `python tools/drive.py --net "cmd:open
 web" sleep:3000 shot:web`. Each session takes a free host port for the
 guest's 8080, so several run side by side.
+
+**`make check-wifi`** checks Wi-Fi, which QEMU cannot give a guest: WPA2's
+cryptography against its published test vectors on the host, then three
+boots with a simulated radio and access points, 35 checks from a scan to
+a reboot that rejoins by itself (see [Wi-Fi](#wi-fi)). It runs under the
+host's hypervisor, not `-icount`: the access points are a program on the
+host, and the guest's clock has to keep the host's pace for their
+timeouts and its own to mean anything.
 
 **Why under `-icount`.** Without it, the guest's clocks are the host's
 clocks, and a desktop OS delivers timer events to an emulator late whenever it
@@ -2680,7 +2950,7 @@ Tiny5.ttf Jersey15.ttf`, with the licence beside it in
 [`OFL.txt`](userland/apps/lastember/OFL.txt).
 Code's editor font is JetBrains Mono by JetBrains, under the SIL Open Font
 License 1.1, in [`rootfs/usr/share/fonts/`](rootfs/usr/share/fonts/) with
-its licence. Code's glyphs and colours are its own (Facet's, DESIGN.md).
+its licence. Code's glyphs and colours are its own (DESIGN.md).
 
 The colour themes other than `nyrf` follow the published palettes of
 Catppuccin (MIT), Tokyo Night (Apache-2.0), Gruvbox (MIT), Nord (MIT),

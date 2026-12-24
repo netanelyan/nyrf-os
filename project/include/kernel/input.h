@@ -44,7 +44,18 @@
 #define KEY_SUPER       0x110 /* the Windows key, which the desktop takes */
 #define KEY_F1          0x111 /* KEY_F1 + n - 1 is Fn, up to F12 */
 #define KEY_PRINT       0x11D /* Print Screen */
-#define KEY_MAX    0x120
+/* The media keys: a laptop's (HP's F6 to F8 send them, as 0xE0 scancodes)
+ * and a USB keyboard's consumer controls. The desktop takes them. */
+#define KEY_MUTE            0x11E
+#define KEY_VOLUME_DOWN     0x11F
+#define KEY_VOLUME_UP       0x120
+#define KEY_PLAY            0x121 /* play or pause */
+#define KEY_STOP            0x122
+#define KEY_PREVIOUS        0x123
+#define KEY_NEXT            0x124
+#define KEY_BRIGHTNESS_DOWN 0x125
+#define KEY_BRIGHTNESS_UP   0x126
+#define KEY_MAX    0x130
 
 /* Modifiers held when a key event was made: in `data` of keyboard events. */
 #define MOD_SHIFT 0x01
@@ -86,6 +97,11 @@ void input_set_foreground(volatile int *kill_flag);
 #define MOUSE_X(d)     ((int)((d) & 0x3FFF))
 #define MOUSE_Y(d)     ((int)(((d) >> 14) & 0x3FFF))
 #define MOUSE_WHEEL(d) (((int)((d) >> 28) ^ 8) - 8) /* -8..7; negative is up */
+/* A touchpad's sideways scroll rides in the high half of `pressed`, above
+ * the buttons: -8..7, positive to the right. Only while the desktop has
+ * the pointer; to anything else, pressed is the buttons alone. */
+#define MOUSE_BUTTONS(p) ((uint8_t)((p) & 0x0F))
+#define MOUSE_HWHEEL(p)  (((int)((p) >> 4) ^ 8) - 8)
 
 typedef struct {
     uint16_t key;
@@ -116,6 +132,8 @@ uint64_t input_dropped(void);
  * it: a pointer moved fast would otherwise fill the queue with positions
  * nobody will look at, and push keystrokes out. */
 void input_push_mouse(int x, int y, uint8_t buttons, int wheel, uint64_t tsc);
+/* The same with a sideways wheel too. */
+void input_push_mouse_wheels(int x, int y, uint8_t buttons, int wheel, int hwheel, uint64_t tsc);
 /* The position the last mouse event gave, from any device; -1, -1 before
  * the first. */
 void input_mouse_position(int *x, int *y);

@@ -28,8 +28,8 @@ see what arrived. Special keys and words:
     an image block           described back: its media type, size and pixels
     --no-beta                400 for the server-side-fallback beta header
 
-GET /v1/models answers 200 with one model for a good key (the app's "Test
-and save"), 401 for a bad one. Two user messages in a row are joined into
+GET /v1/models answers 200 with four models and an anthropic-organization-id
+header for a good key (the connect sheet's check), 401 for a bad one. Two user messages in a row are joined into
 one turn, as the real API does.
 
 For the code editor (Code), the requests it makes are answered in kind:
@@ -229,9 +229,11 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write("mock: " + fmt % args + "\n")
 
-    def send_json(self, status, obj):
+    def send_json(self, status, obj, headers=None):
         data = json.dumps(obj).encode()
         self.send_response(status)
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Connection", "close")
@@ -256,8 +258,11 @@ class Handler(BaseHTTPRequestHandler):
         key = self.headers.get("x-api-key", "")
         if not key or key.startswith("sk-ant-bad"):
             return self.error(401, "authentication_error", "invalid x-api-key")
-        self.send_json(200, {"data": [{"type": "model", "id": "claude-opus-5-5", "display_name": "Claude Opus 5.5"}],
-                             "has_more": False, "first_id": "claude-opus-5-5", "last_id": "claude-opus-5-5"})
+        models = [("claude-opus-5-5", "Claude Opus 5.5"), ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+                  ("claude-haiku-4-5", "Claude Haiku 4.5"), ("claude-fable-5-1", "Claude Fable 5.1")]
+        self.send_json(200, {"data": [{"type": "model", "id": i, "display_name": n} for i, n in models],
+                             "has_more": False, "first_id": models[0][0], "last_id": models[-1][0]},
+                       {"anthropic-organization-id": "0f1e2d3c-mock-4b5a-9687-org000000001"})
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length", "0"))

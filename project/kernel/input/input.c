@@ -44,7 +44,7 @@ static void put(ring_t *q, const input_event_t *e)
     if (q->head != q->tail) {
         input_event_t *last = &q->ev[(q->head - 1) & QUEUE_MASK];
         if (e->key == KEY_MOUSE && MOUSE_WHEEL(e->data) == 0 && last->key == KEY_MOUSE &&
-            last->pressed == e->pressed && MOUSE_WHEEL(last->data) == 0) {
+            last->pressed == e->pressed && MOUSE_WHEEL(last->data) == 0 && MOUSE_HWHEEL(e->pressed) == 0) {
             last->data = e->data;
             last->tsc  = e->tsc;
             return;
@@ -129,11 +129,17 @@ void input_mouse_position(int *x, int *y)
 
 void input_push_mouse(int x, int y, uint8_t buttons, int wheel, uint64_t tsc)
 {
+    input_push_mouse_wheels(x, y, buttons, wheel, 0, tsc);
+}
+
+void input_push_mouse_wheels(int x, int y, uint8_t buttons, int wheel, int hwheel, uint64_t tsc)
+{
     last_x = x;
     last_y = y;
+    hwheel = routed ? (hwheel < -8 ? -8 : hwheel > 7 ? 7 : hwheel) : 0; /* the shell knows no sideways */
     const input_event_t e = {
-        .key = KEY_MOUSE, .pressed = buttons, .source = INPUT_SOURCE_MOUSE,
-        .data = MOUSE_PACK(x, y, wheel), .tsc = tsc,
+        .key = KEY_MOUSE, .pressed = (uint8_t)(MOUSE_BUTTONS(buttons) | (uint8_t)((hwheel & 0xF) << 4)),
+        .source = INPUT_SOURCE_MOUSE, .data = MOUSE_PACK(x, y, wheel), .tsc = tsc,
     };
     put(routed ? &gui_q : &shell_q, &e);
 }

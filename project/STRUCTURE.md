@@ -77,9 +77,9 @@ project/
     ├── mm/vmm.c                  our own 4-level page tables, direct map, W^X
     ├── mm/heap.c                 kmalloc/kfree: size classes + mapped pages
     ├── input/input.c             the queue the keyboards and the mouse feed
-    ├── dev/ps2kbd.c, ps2mouse.c  the 8042's two ports
-    ├── dev/xhci.c                USB: xHCI, HID keyboards, mice and tablets (polled);
-    │                             class drivers' bulk and interrupt endpoints
+    ├── dev/ps2kbd.c, ps2mouse.c  the 8042's two ports; the media keys' 0xE0 codes
+    ├── dev/xhci.c                USB: xHCI, HID keyboards (and their media keys),
+    │                             mice and tablets (polled); class drivers' endpoints
     ├── dev/usbnet.c              USB network devices: CDC-ECM, CDC-NCM, RNDIS
     ├── dev/usbstore.c            USB storage: sticks as disks, so nyrf can run from one
     ├── dev/pci.c                 PCI: every function, found through the bridges; claims, names
@@ -87,7 +87,9 @@ project/
     ├── dev/iommu.c               VT-d turned off if the firmware left it on
     ├── dev/i2c_dw.c              Intel LPSS DesignWare I2C masters (polled)
     ├── dev/i2c_hid.c             HID over I2C: the touchpad, found through ACPI's bytes
-    ├── dev/hid.c, touchpad.c     HID report descriptors; a precision touchpad's gestures
+    ├── dev/hid.c, touchpad.c     HID report descriptors; a precision touchpad's frames,
+    │                             as a Mac's gestures: taps, drags, clicks, scrolling
+    ├── dev/backlight.c           the screen's backlight: Intel's display PWM
     ├── dev/serial.c              16550 UART driver (compiled into BOTH halves)
     ├── dev/serial_tx.c, serial_input.c   COM1 output ring; COM1 as a keyboard
     ├── term/                     the terminal emulator, glyphs, themes, fonts
@@ -110,7 +112,16 @@ project/
     ├── net/e1000.c               a network card: Intel e1000 / e1000e, polled
     ├── net/rtl8168.c             a network card: Realtek RTL8111/8168, polled
     ├── net/net.c                 Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, SNTP;
-    │                             which card is used
+    │                             which card is used (a cable before Wi-Fi)
+    ├── net/wifi/                 the 802.11 station, the station side of wifi.h:
+    │     station.c               its task: scan, join, beacon loss, rejoin; the API
+    │                             the shell and desktop call; ~/.config/wifi
+    │     frames.c                beacons read (security, and why not), requests written
+    │     eapol.c                 the supplicant: four-way and group key handshakes
+    │     data.c                  data frames <-> Ethernet, CCMP, the "wifi" nic_t
+    │     wpa_crypto.c            PSK, PRF, MIC, key wrap, CCM/CCMP; the test vectors
+    │     hwsim.c                 the tests' radio: QEMU's RTL8139 wired to
+    │                             tools/wifi_ap_sim.py
     ├── net/tcp.c                 TCP: connections out and in, retransmission, windows
     ├── net/httpd.c               serve: a folder shared over HTTP, uploads too
     ├── net/ssh.c                 ssh: SSH 2, curve25519, aes128-ctr, known_hosts, a pty
@@ -142,12 +153,16 @@ project/
     ├── gui/gui.c                 the compositor: damage, layers, the desktop task
     ├── gui/wm.c                  windows: focus, frames, drag, resize, snap, animation
     ├── gui/desktop.c             wallpapers, the top bar, the dock, toasts
+    ├── gui/osd.c                 the volume and brightness overlay; the media keys
+    ├── gui/wifi_menu.c           the top bar's Wi-Fi icon and menu, the password
+    │                             dialog; the pieces Settings' Wi-Fi page draws too
     ├── gui/launcher.c, icons.c, widgets.c   search; icons; shared widgets
     ├── gui/switcher.c            Alt+Tab: every window as it looks, to pick from
     ├── gui/app_web.c             Web: the browser - tabs, forms, selection, menus
     ├── gui/web_pages.c           Web's own pages: start, history, cookies, source, errors
     ├── gui/web_store.c           Web's history, bookmarks, zoom, certificates, downloads
     ├── gui/app_claude.c          Claude: chats over the API, streamed, kept per chat
+    ├── gui/connect.c             Connect your Anthropic account: paste, the USB stick, the Console
     ├── gui/app_store.c           the Store: packages and built-in apps, install, update, remove
     ├── gui/app_spotify.c         Spotify: a Spotify Connect remote over the Web API
     ├── gui/markdown.c            Markdown laid out into runs and boxes, drawn, hit-tested
@@ -167,16 +182,18 @@ project/
     │                             signatures, hovers, definitions, rename
     │     ai.c, chat.c            Claude: suggestions, inline edits, the conversation
     │     settings.c, ui.c        settings and their page; themes, fields
-    │     glyph.c                 Code's glyphs, from Facet's chamfers and diamonds
+    │     glyph.c                 Code's glyphs: line symbols, rounded, and dots
     ├── gui/apps.c                every app, in one list: the launcher's and open's
     ├── gui/userwin.c             programs' windows: their pixels, events, text, sound
     ├── gui/entries.c             .app entries: programs the desktop can start
     ├── net/claude.c              Claude over the Messages API, streamed
     ├── lib/string.c, fmt.c       mem*/str* and a freestanding vsnprintf
     ├── lib/zlib.c                inflate (raw, zlib, gzip), deflate, CRC-32, Adler-32
-    ├── lib/crypto.c              SHA-2, HMAC, HKDF, X25519, ChaCha20-Poly1305, AES-GCM
+    ├── lib/crypto.c              SHA-2, HMAC, HKDF, X25519, ChaCha20-Poly1305, AES-GCM;
+    │                             SHA-1 and AES a block at a time, for Wi-Fi
     ├── lib/pkg.c                 packages: indexes, download, SHA-256, unpack into ~/.local, records
     ├── shell/cmd_pkg.c           pkg: update, search, info, install, remove, upgrade, list, source
+    ├── shell/cmd_wifi.c          wifi: scan, join, leave, on, off, known, forget
     └── link.ld                   loaded at 0x100000, linked at
                                   0xFFFFFFFF80100000; section layout
 tools/                            check.py (the make check harness), drive.py (a
@@ -188,10 +205,13 @@ tools/                            check.py (the make check harness), drive.py (a
                                   FAT32 images, the USB image, manifests),
                                   installtest.py and fakeboot.c (make check-install),
                                   the installers: install-windows.ps1,
-                                  uninstall-windows.ps1, install-linux.sh; test/:
-                                  host tests of the RTL8168 driver (a simulated
-                                  chip), the HID parser and gestures, and the ACPI
-                                  search for I2C devices; webtest/: pages that prove
+                                  uninstall-windows.ps1, install-linux.sh;
+                                  wifi_ap_sim.py (access points and a LAN on a
+                                  simulated air) and wifitest.py (make check-wifi);
+                                  test/: host tests of the RTL8168 driver (a simulated
+                                  chip), the HID parser and gestures, the ACPI
+                                  search for I2C devices, and WPA2's cryptography
+                                  against its test vectors; webtest/: pages that prove
                                   scripts run in Web; sse_check.py: only script.c
                                   enters SSE code
 tools/pixfont2c.py                pixel TrueType fonts into bitmaps (Last Ember's Tiny5 and Jersey 15)

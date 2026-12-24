@@ -9,6 +9,8 @@
 #                   every criterion in README.md judged
 #   make check-hw   the same sessions with hardware virtualisation, for real
 #                   CPU numbers (ACCEL=whpx on Windows, kvm on Linux)
+#   make check-wifi the Wi-Fi station end to end: WPA2's test vectors on the
+#                   host, then a simulated radio and access points in QEMU
 #   make check-boot ten headless boots to the shell, the boot consistency test
 #   make check-fat  same, but with QEMU's virtual FAT (no parted/mtools needed)
 #   make jitter     one boot on a simulated clock: the kernel's own jitter
@@ -184,7 +186,7 @@ PYTHON ?= $(or $(shell command -v python3 2>/dev/null),python)
 # .DELETE_ON_ERROR removes a target whose recipe failed partway. Without it a
 # half-written disk image would be left behind looking newer than its sources,
 # and the next make would consider it up to date and boot it.
-.PHONY: all run run-fat debug check check-hw check-boot check-fat jitter clean
+.PHONY: all run run-fat debug check check-hw check-wifi check-boot check-fat jitter clean
 .DELETE_ON_ERROR:
 
 all: $(IMAGE)
@@ -358,7 +360,14 @@ $(BUILD)/userroot/bin/js: $(BUILD)/user/bin/js.o $(JS_USER_OBJ) $(USER_LIB_OBJ) 
 	@mkdir -p $(dir $@)
 	$(USER_LINK) -o $@ $(USER_LIB_OBJ) $(BUILD)/user/bin/js.o $(JS_USER_OBJ)
 
-$(INITRD): $(ROOTFS_FILES) $(USER_BINS) $(USER_APP_BINS) $(CC_SRC_FILES)
+# The packages come with nyrf too (include/kernel/pkg.h): built into
+# /usr/share/packages of the initrd, the Store's built-in source, and
+# installed in the initrd's home - which is the home of a development
+# boot, and what a new home disk or USB stick is given on its first start.
+BUILTIN_PKGS := $(BUILD)/userroot/usr/share/packages/packages.txt
+BUILTIN_INST := $(BUILD)/userroot/home/root/.local/var/pkg/installed
+
+$(INITRD): $(ROOTFS_FILES) $(USER_BINS) $(USER_APP_BINS) $(CC_SRC_FILES) $(BUILTIN_PKGS) $(BUILTIN_INST)
 	@mkdir -p $(BUILD) $(BUILD)/userroot
 	tar --format=ustar --owner=0 --group=0 -cf $@ -C rootfs . -C $(abspath $(BUILD)/userroot) .
 
@@ -391,6 +400,17 @@ $(foreach s,$(PKG_SRC),$(eval $(call PKG_PROG_RULE,$(call pkg_of,$(s)),$(basenam
 .PHONY: packages
 packages: $(USER_BINS) $(USER_APP_BINS) $(PKG_OWN)
 	$(PYTHON) tools/mkpkg.py --bin $(BUILD)/userroot/bin --own $(BUILD)/pkgbin --out $(PKG_OUT) $(PKG_DIRS)
+
+# The same packages, for the initrd: what the Store offers with no
+# network, and what make dist installs into the stick's home.
+PKG_INPUTS := $(wildcard packages/*/PKG packages/*/icon.png packages/*/files/* packages/*/files/*/*)
+$(BUILTIN_PKGS): $(USER_BINS) $(USER_APP_BINS) $(PKG_OWN) $(PKG_INPUTS) tools/mkpkg.py tools/pkgicons.py
+	@mkdir -p $(dir $@)
+	$(PYTHON) tools/mkpkg.py --bin $(BUILD)/userroot/bin --own $(BUILD)/pkgbin --out $(dir $@) $(PKG_DIRS) >/dev/null
+$(BUILTIN_INST): $(BUILTIN_PKGS) tools/nyrfimg.py
+	rm -rf $(BUILD)/userroot/home/root/.local
+	$(PYTHON) tools/nyrfimg.py install $(dir $(BUILTIN_PKGS)) $(BUILD)/userroot/home/root >/dev/null
+	@touch $@
 
 esp: $(EFI_APP) $(KERNEL) $(INITRD)
 	@mkdir -p $(ESP)/EFI/BOOT
@@ -454,13 +474,15 @@ dist-files: $(EFI_APP) $(KERNEL) $(INITRD)
 	$(PYTHON) tools/nyrfimg.py manifest $(DIST)/manifest.txt --version '$(VERSION)' \
 	  $(if $(RELEASE_BASE),--base '$(RELEASE_BASE)') $(DIST_FILES)
 
-# The stick's home: 3 GiB, so the whole image fits a 4 GB stick; empty, it
-# gzips to almost nothing for the release. make dist USB_HOME_MIB=128 for a
-# small one to test with.
+# The stick's home: 3 GiB, so the whole image fits a 4 GB stick; nearly
+# empty, it gzips to almost nothing for the release - just the built-in
+# packages, installed, so they are apps from the first start. make dist
+# USB_HOME_MIB=128 for a small one to test with.
 USB_HOME_MIB ?= 3072
 
 dist: dist-files
-	$(PYTHON) tools/nyrfimg.py usb $(DIST)/nyrf-usb.img --dist $(DIST) --home-mib $(USB_HOME_MIB)
+	$(PYTHON) tools/nyrfimg.py usb $(DIST)/nyrf-usb.img --dist $(DIST) --home-mib $(USB_HOME_MIB) \
+	  --packages $(dir $(BUILTIN_PKGS))
 	cp tools/install-windows.ps1 tools/uninstall-windows.ps1 tools/install-linux.sh ../INSTALL.md $(DIST)/
 	@echo "dist: nyrf $(VERSION) in $(DIST)/"
 
@@ -651,6 +673,21 @@ ACCEL ?= $(if $(wildcard /dev/kvm),kvm,whpx)
 
 check-hw: esp
 	$(PYTHON) tools/check.py $(CHECK_ARGS) --accel $(ACCEL)
+
+# Wi-Fi, which QEMU cannot give a guest: first WPA2's cryptography against
+# its published test vectors on the host (tools/test/wifi_crypto_test.c),
+# then tools/wifitest.py - three boots under the host's hypervisor with a
+# simulated radio talking to tools/wifi_ap_sim.py's access points: a scan,
+# WPA3 refused, a wrong passphrase and the right one, DHCP, ping, DNS and
+# TCP in CCMP, a group rekey, a deauthentication and beacon loss rejoined,
+# off and on, a reboot that rejoins by itself, and a cable preferred.
+HOST_CC ?= cc
+
+check-wifi: esp
+	$(QEMU_ENV) $(HOST_CC) -O1 -Wall -Wextra -I include -o $(BUILD)/wifi_crypto_test tools/test/wifi_crypto_test.c
+	$(BUILD)/wifi_crypto_test
+	$(PYTHON) tools/wifitest.py --accel $(ACCEL) --qemu '$(QEMU)' --esp '$(ESP_QEMU)' \
+	    --ovmf-code '$(OVMF_CODE)' --ovmf-vars '$(OVMF_VARS)'
 
 clean:
 	rm -rf $(BUILD)

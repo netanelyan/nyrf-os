@@ -121,11 +121,19 @@ static int read_dir(files_t *f)
     return 1;
 }
 
+/* The window is called what the folder is, as a Finder window is: Home,
+ * Computer, or the folder's own name - not "~". */
 static void set_title(window_t *w)
 {
-    char shown[VFS_PATH_MAX];
-    nysh_display_path(F(w)->path, shown, sizeof(shown));
-    gui_set_title(w, shown);
+    const char *path = F(w)->path;
+    const char *last = strrchr(path, '/');
+    if (strcmp(path, NYSH_HOME) == 0) {
+        gui_set_title(w, "Home");
+    } else if (strcmp(path, "/") == 0 || last == NULL || last[1] == '\0') {
+        gui_set_title(w, "Computer");
+    } else {
+        gui_set_title(w, last + 1);
+    }
 }
 
 static void go(window_t *w, const char *path, int remember)

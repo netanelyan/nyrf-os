@@ -39,6 +39,7 @@ void wm_paint(canvas_t *c);
  * and for a press the click count. Returns 1 if it was the windows'. */
 int  wm_mouse(int x, int y, uint8_t buttons, uint8_t down, uint8_t up, int wheel, int clicks);
 int  wm_dragging(void);
+void wm_hwheel(int x, int y, uint8_t buttons, int n); /* sideways, to the content under the pointer */
 void wm_key(const input_event_t *ev);
 /* Animations, app timers, contents to draw again. Returns the milliseconds
  * until it next has something to do. */
@@ -70,6 +71,13 @@ rect_t desktop_dock_icon(const app_t *app);
 void   desktop_launch_bounce(const app_t *app);
 /* A right click on the desktop itself. */
 void   desktop_context_menu(int x, int y);
+
+/* -- osd.c: the volume and brightness overlay, and the media keys -------------------------- */
+
+int      osd_key(const input_event_t *ev); /* 1 if it was a media key, or a brightness shortcut */
+void     osd_paint(canvas_t *c);
+uint64_t osd_tick(uint64_t now);
+void     osd_set_brightness(int percent);  /* Settings' slider: set, and the overlay shown */
 
 /* -- launcher.c: search for apps and files ---------------------------------------------- */
 

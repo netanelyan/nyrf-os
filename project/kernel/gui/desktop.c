@@ -10,6 +10,7 @@
  * frosted glass of the bars. */
 
 #include "widgets.h"
+#include "wifi_menu.h"
 
 #include <kernel/cpu.h>
 #include <kernel/fmt.h>
@@ -970,6 +971,7 @@ static void status_paint(canvas_t *c, int right, int base)
         glyph_note(c, x, cy, playing ? ui_accent : UI_TEXT3);
     }
     status_area = rect_make(x - 8, 0, right - x + 14, TOPBAR_H);
+    wifi_menu_icon(c, status_area.x - 2, cy); /* Wi-Fi, left of the rest: a menu of its own (wifi_menu.c) */
 }
 
 static rect_t cc_rect(void)
@@ -1267,6 +1269,7 @@ void desktop_paint_above(canvas_t *c)
     toast_paint(c, now);
     cal_paint(c);
     cc_paint(c);
+    wifi_menu_paint(c);
     menu_paint(c);
     launcher_paint(c);
     switcher_paint(c);
@@ -1359,6 +1362,15 @@ void desktop_prepare(void)
 
 int desktop_mouse(int x, int y, uint8_t buttons, uint8_t down, uint8_t up, int wheel)
 {
+    if (wifi_menu_mouse(x, y, buttons, down, up)) {
+        if (wifi_menu_open() && cc_open) {
+            cc_show(0); /* one panel at a time */
+        }
+        if (wifi_menu_open() && cal_open) {
+            cal_show(0);
+        }
+        return 1;
+    }
     if (switcher_mouse(x, y, down) || launcher_mouse(x, y, down) || menu_mouse(x, y, down, up) ||
         cal_mouse(x, y, down) || cc_mouse(x, y, buttons, down, up)) {
         return 1;
@@ -1423,7 +1435,7 @@ static int super_alone;
 
 int desktop_key(const input_event_t *ev)
 {
-    if (switcher_key(ev)) {
+    if (switcher_key(ev) || wifi_menu_key(ev)) {
         return 1;
     }
     if (ev->key == KEY_SUPER) {
@@ -1521,6 +1533,8 @@ uint64_t desktop_tick(uint64_t now)
         shown_minute = t.hour * 60 + t.minute;
         gui_damage_top(rect_make(scr_w / 2 - 120, 0, 240, TOPBAR_H));
     }
+    const uint64_t wifi = wifi_menu_tick(now);
+    next                = wifi < next ? wifi : next;
     const uint64_t to_second = 1000 - (ticks - cpu_last_ticks) * 1000 / timer_ms_to_ticks(1000);
     return next < to_second ? next : to_second;
 }
