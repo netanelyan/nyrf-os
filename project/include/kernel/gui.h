@@ -221,6 +221,17 @@ const char *gui_wallpaper_picture(void); /* its path, or NULL for a painted one 
  * 1 while the game runs. */
 int comet_frame_stats(uint64_t *frames, uint64_t *p50_ns, uint64_t *p99_ns, uint64_t *max_ns, uint64_t *late);
 
+/* The desktop's own frames since the last reset (`fps` in the shell): how
+ * many, the pixels composed, and how long each took - composing into the
+ * back buffer, presenting to the framebuffer, the whole frame's median,
+ * p99 and worst. reset: start counting again from now. */
+typedef struct {
+    uint64_t frames, pixels, span_ms;
+    uint32_t mean_us, p50_us, p99_us, max_us;
+    uint32_t compose_us, present_us; /* means */
+} gui_frame_stats_t;
+void gui_frame_stats(gui_frame_stats_t *out, int reset);
+
 /* Screenshots: what the screen shows, as a PNG. The name a new one gets -
  * ~/Pictures/Screenshot 2026-12-23 at 19.09.15.png - into out. */
 void gui_screenshot_name(char *out, size_t cap);
