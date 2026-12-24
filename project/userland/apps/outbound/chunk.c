@@ -826,7 +826,8 @@ void world_stream(int urgent)
 void world_debug(void)
 {
     const int cc = (int)ffloor(G.s_est / SEG / CHUNK);
-    printf("outbound: s %.1f d %.1f chunk %d at %.1f %.1f %.1f:", G.s_est, G.d_est, cc, G.px, G.py, G.pz);
+    printf("outbound: %.1f km/h gear %d %.0f rpm, s %.1f d %.1f chunk %d at %.1f %.1f %.1f:", G.v_long * 3.6, G.gear,
+           G.rpm, G.s_est, G.d_est, cc, G.px, G.py, G.pz);
     for (int i = 0; i < NCH; i++) {
         const chunk_t *c = &chunks[i];
         if (c->used) {

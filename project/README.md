@@ -545,13 +545,16 @@ constant - on a software renderer of its own:
   filtered noise for wind, tyres and a grinding gearbox - a sample at a
   time, about 80 ms ahead of the card.
 
-At the default 960 by 540 window (480 by 270 inside it) a frame takes 13
-ms under WHPX: 3.5 ms for the world, 2 for the cars, 2 for paint, decals
-and sky, 0.8 for the HUD's text and 1.8 to present. `outbound --bench`
-measures it; `--car`, `--road`, `--weather`, `--traffic`, `--manual`,
-`--autopilot`, `--cam`, `--quality`, `--at village`, `--seconds`, `--shot`
-and `--debug` set up a scene without the menu. `host/` builds the same
-sources on the development machine and renders frames to PNG.
+At the default 960 by 540 window (480 by 270 inside it) a frame's work is
+about 10 ms under WHPX, held to 60 frames a second: 3 ms for the world,
+0.8 for the cars, 1.1 for paint and decals, 0.8 for the sky, 0.7 for the
+HUD's text and 1.6 to present. The quality setting's HIGH, every pixel of
+the window, is 16.6 ms. `outbound --bench` drives on the autopilot and
+measures it, `--repeat N` draws one frame N times and reports the least;
+`--car`, `--road`, `--weather`, `--traffic`, `--manual`, `--autopilot`,
+`--cam`, `--quality`, `--at village`, `--seconds`, `--shot` and `--debug`
+(or F3) set up a scene without the menu. `host/` builds the same sources
+on the development machine and renders frames to PNG.
 
 ### cc: C, compiled on nyrf
 

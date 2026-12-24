@@ -22,17 +22,18 @@
 #include "r3d.h"
 
 const choice_t QUALITY[NQUALITY] = {
-    { "LOW", "240 LINES", "240 lines, and 540 m of road ahead|for a slow machine" },
-    { "MEDIUM", "360 LINES", "360 lines, and 720 m of road ahead|the picture the port was made at" },
+    { "LOW", "A THIRD", "a third of the pixels each way, and 540 m of road ahead|for a slow machine" },
+    { "MEDIUM", "HALF", "half the pixels each way, and 720 m of road ahead|the picture the port was made at" },
     { "HIGH", "FULL SIZE", "every pixel of the window, and the original's 900 m|for a quick machine" },
 };
-static const int Q_LINES[NQUALITY] = { 240, 360, 600 };
+static const int Q_LINES[NQUALITY] = { 180, 360, 600 };
 static const int Q_AHEAD[NQUALITY] = { 3, 4, 5 };
 
 #define START_S 420 /* a few hundred metres in: the chase camera sits behind */
 
 static gwin_t *win;
 static int     inner_h = 360;
+static int     bars_dirty = 1; /* the bars beside the picture want presenting once */
 
 uint64_t now_ns(void)
 {
@@ -76,6 +77,7 @@ static void layout(void)
     V.k = vh / 900.0f;
     r3d_resize(iw, ih);
     draw_fill(win, 0, 0, ww, wh, 0x000000);
+    bars_dirty = 1;
 }
 
 void apply_quality(int q)
@@ -226,7 +228,12 @@ static void render(void)
     }
     t[7] = prof_ns();
     /* only the picture: the bars either side of it do not change */
-    win_present_rect(win, V.x, V.y, V.w, V.h);
+    if (bars_dirty) {
+        win_present(win);
+        bars_dirty = 0;
+    } else {
+        win_present_rect(win, V.x, V.y, V.w, V.h);
+    }
     t[8] = prof_ns();
     for (int i = 0; i < P_N; i++) {
         prof_ms[i] = prof_ms[i] * 0.9 + (double)(t[i + 1] - t[i]) / 1e6 * 0.1;

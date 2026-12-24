@@ -107,14 +107,15 @@ int win_mods(void)
     return h != NULL && strchr(h, '_') ? MOD_SHIFT : 0;
 }
 
+/* OB_HOLD's keys are held all the way; OB_LATER's from OB_LATER_T seconds on */
 int key_held(int key)
 {
-    const char *h = getenv("OB_HOLD");
-    if (h == NULL) {
-        return 0;
+    const char  c = key == KEY_UP ? '^' : key == KEY_DOWN ? 'v' : key == KEY_LEFT ? '<' : key == KEY_RIGHT ? '>' : (char)key;
+    const char *h = getenv("OB_HOLD"), *l = getenv("OB_LATER"), *lt = getenv("OB_LATER_T");
+    if (h != NULL && strchr(h, c) != NULL) {
+        return 1;
     }
-    const char c = key == KEY_UP ? '^' : key == KEY_DOWN ? 'v' : key == KEY_LEFT ? '<' : key == KEY_RIGHT ? '>' : (char)key;
-    return strchr(h, c) != NULL;
+    return l != NULL && lt != NULL && vclock / 1e9 > atof(lt) && strchr(l, c) != NULL;
 }
 
 uint32_t mix(uint32_t a, uint32_t b, int t)
