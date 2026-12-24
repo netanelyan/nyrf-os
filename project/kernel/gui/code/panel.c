@@ -44,6 +44,10 @@ static int      nterms, cur_term, term_numbers;
 static pterm_t *dying[16]; /* closed, their shells still ending */
 static int      ndying;
 static rect_t   term_r;     /* where the terminal is drawn, in the content */
+/* A line to type into a shell not yet at its prompt: keys typed before it
+ * go to a typed-ahead buffer of 64, which a long command overflows. */
+static char     pending[600];
+static pterm_t *pending_term;
 static rect_t   body_r;
 static int      list_scroll;
 static int      sel_problem = -1;
@@ -202,6 +206,26 @@ int panel_terminal_focused(void)
     return C->panel_open && C->panel == PANEL_TERMINAL && C->focus == F_PANEL && nterms > 0;
 }
 
+static int at_prompt(pterm_t *t)
+{
+    sched_preempt_disable();
+    const int ready = t->alive && starts_with(term_title_of(t->term), "root@");
+    sched_preempt_enable();
+    return ready;
+}
+
+static void type_line(pterm_t *t, const char *line)
+{
+    for (const char *p = line; *p != '\0'; p++) {
+        input_event_t e = { .key = (uint16_t)(uint8_t)*p, .pressed = 1, .source = INPUT_SOURCE_KEYBOARD, .tsc = rdtsc() };
+        forward(t, &e);
+        e.pressed = 0;
+        forward(t, &e);
+    }
+    kick(t, '\n');
+    code_redraw();
+}
+
 /* A line typed into the terminal in front - started if need be - which shows. */
 void terminal_run(const char *line)
 {
@@ -215,14 +239,12 @@ void terminal_run(const char *line)
     C->panel      = PANEL_TERMINAL;
     C->panel_open = 1;
     code_focus(F_PANEL);
-    for (const char *p = line; *p != '\0'; p++) {
-        input_event_t e = { .key = (uint16_t)(uint8_t)*p, .pressed = 1, .source = INPUT_SOURCE_KEYBOARD, .tsc = rdtsc() };
-        forward(t, &e);
-        e.pressed = 0;
-        forward(t, &e);
+    if (!at_prompt(t)) {
+        ksnprintf(pending, sizeof(pending), "%s", line);
+        pending_term = t;
+        return;
     }
-    kick(t, '\n');
-    code_redraw();
+    type_line(t, line);
 }
 
 int panel_key_raw(const input_event_t *ev)
@@ -821,6 +843,18 @@ void panel_mouse(const gui_event_t *e, int id, int a, int b)
 
 void panel_tick(void)
 {
+    if (pending_term != NULL) {
+        int known = 0;
+        for (int i = 0; i < nterms; i++) {
+            known |= terms[i] == pending_term;
+        }
+        if (!known) {
+            pending_term = NULL;
+        } else if (at_prompt(pending_term)) {
+            type_line(pending_term, pending);
+            pending_term = NULL;
+        }
+    }
     /* What the terminal drew, to the window; shells that ended, gone. */
     for (int i = 0; i < ndying; i++) {
         if (!dying[i]->alive) {
