@@ -104,6 +104,19 @@ enum { POS_STATIC, POS_RELATIVE, POS_ABSOLUTE, POS_FIXED, POS_STICKY };
 
 #define LEN_AUTO (-32768)
 
+/* A grid's columns and named areas (grid-template-*), on the container. */
+#define GRID_TRACKS 16
+enum { GT_FR, GT_PX, GT_PCT, GT_AUTO };
+typedef struct {
+    uint8_t     ncols;              /* tracks named */
+    uint8_t     auto_fill;          /* repeat(auto-fill, minmax(min, 1fr)): as many as fit */
+    int16_t     fill_min;
+    uint8_t     kind[GRID_TRACKS];  /* GT_* */
+    int16_t     val[GRID_TRACKS];   /* fr x100, px, or percent */
+    uint8_t     arows, acols;       /* grid-template-areas: its matrix */
+    const char *area[12][GRID_TRACKS];
+} grid_def_t;
+
 struct style {
     uint8_t  display, align, list, white_space;
     uint8_t  bold, italic, underline, strike, mono, hidden, valign; /* valign: 1 sup, 2 sub */
@@ -132,6 +145,8 @@ struct style {
     uint8_t  flex_dir, flex_wrap, flex_reverse, justify, align_items;
     int16_t  gap_row, gap_col;
     uint8_t  grid_cols;              /* the columns grid-template-columns names; 0: one */
+    grid_def_t *grid;                /* the tracks and areas, if it says */
+    const char *grid_area, *grid_column, *grid_row; /* an item's place, as written */
     /* An item's: */
     uint8_t  grow, shrink;
     int16_t  basis, basis_pct;       /* px or LEN_AUTO; percent or -1 */
@@ -149,6 +164,9 @@ void   css_apply(css_t *c, doc_t *d);
  * viewport given to css_new should then be the window's width / zoom, as
  * @media and vw see it. */
 void   css_set_zoom(css_t *c, int percent);
+/* The window's width (in CSS pixels) changed: 1 if any @media now holds
+ * where it did not or the other way round, and the page needs css_apply. */
+int    css_set_viewport(css_t *c, int viewport_w);
 
 uint32_t css_color(const char *s, int *ok);
 

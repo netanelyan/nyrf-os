@@ -3449,6 +3449,7 @@ static void restyle(window_t *w, web_t *b)
     }
     p->zoom = b->zoom;
     css_set_zoom(p->css, b->zoom);
+    css_set_viewport(p->css, page_w(w) * 100 / (b->zoom > 0 ? b->zoom : 100));
     css_apply(p->css, &p->doc);
     b->relayout       = 1;
     b->last_layout_ms = 0;
@@ -4605,6 +4606,10 @@ static void relayout(window_t *w, int front)
     page_t        *p    = b->page;
     const uint64_t t0   = timer_now_ns();
     const int      old_h = p->height;
+    const int      z     = p->zoom > 0 ? p->zoom : 100;
+    if (p->css != NULL && css_set_viewport(p->css, page_w(w) * 100 / z)) {
+        css_apply(p->css, &p->doc); /* a resize past one of the page's widths */
+    }
     layout_page(p, page_w(w));
     const uint64_t ms = (timer_now_ns() - t0) / 1000000;
     if (ms > 60) {

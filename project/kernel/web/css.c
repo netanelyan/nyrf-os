@@ -33,7 +33,8 @@ enum {
     P_MARGIN_INLINE, P_PADDING_INLINE, P_MARGIN_BLOCK, P_PADDING_BLOCK, P_OPACITY, P_FLEX_DIRECTION, P_FLEX_WRAP,
     P_FLEX_FLOW, P_JUSTIFY_CONTENT, P_ALIGN_ITEMS, P_GAP, P_ROW_GAP, P_COLUMN_GAP, P_FLEX, P_FLEX_GROW, P_FLEX_SHRINK,
     P_FLEX_BASIS, P_GRID_TEMPLATE_COLUMNS, P_MAX_HEIGHT, P_OVERFLOW, P_TEXT_TRANSFORM, P_BACKGROUND_IMAGE, P_CONTENT,
-    P_ALL, P_RIGHT, P_BOTTOM, P_CLEAR, P_INSET, P_CUSTOM, P_COUNT
+    P_ALL, P_RIGHT, P_BOTTOM, P_CLEAR, P_INSET, P_GRID_TEMPLATE_AREAS, P_GRID_TEMPLATE, P_GRID_AREA, P_GRID_COLUMN,
+    P_GRID_ROW, P_CUSTOM, P_COUNT
 };
 
 static const struct {
@@ -71,6 +72,8 @@ static const struct {
     { "overflow", P_OVERFLOW }, { "overflow-y", P_OVERFLOW }, { "text-transform", P_TEXT_TRANSFORM },
     { "background-image", P_BACKGROUND_IMAGE }, { "content", P_CONTENT }, { "all", P_ALL },
     { "right", P_RIGHT }, { "bottom", P_BOTTOM }, { "clear", P_CLEAR }, { "inset", P_INSET },
+    { "grid-template-areas", P_GRID_TEMPLATE_AREAS }, { "grid-template", P_GRID_TEMPLATE }, { "grid-area", P_GRID_AREA },
+    { "grid-column", P_GRID_COLUMN }, { "grid-row", P_GRID_ROW },
 };
 
 typedef struct decl {
@@ -102,6 +105,7 @@ typedef struct rule {
     part_t      *parts;
     int          nparts;
     uint8_t      pseudo; /* 1 ::before, 2 ::after: the rule styles generated content */
+    int16_t      mq;     /* the @media it is inside, or -1 */
     uint32_t     spec, order;
     decl_t      *decls;
     struct rule *next;
@@ -109,9 +113,22 @@ typedef struct rule {
 
 #define BUCKETS 2048
 
+/* An @media block's query, kept so that a window made wider or narrower
+ * can ask it again: its rules are all kept, used while it holds. */
+#define MQ_MAX 768
+typedef struct {
+    const char *q;
+    uint16_t    n;
+    int16_t     parent; /* the @media this one is inside, or -1 */
+    uint8_t     ok;     /* it holds, and so do those it is inside */
+} mq_t;
+
 struct css {
     arena_t *a;
     int      vw;
+    mq_t    *mq;
+    int      nmq;
+    int16_t  cur_mq; /* the @media being read */
     int      zoom; /* percent; 0 is 100 */
     rule_t  *bucket[BUCKETS];
     rule_t  *universal;
@@ -158,8 +175,9 @@ css_t *css_new(arena_t *a, int viewport_w)
 {
     css_t *c = arena_alloc(a, sizeof(css_t));
     if (c != NULL) {
-        c->a  = a;
-        c->vw = viewport_w;
+        c->a      = a;
+        c->vw     = viewport_w;
+        c->cur_mq = -1;
     }
     return c;
 }
@@ -451,6 +469,7 @@ static void add_rule(css_t *c, const char *sel, size_t n, decl_t *decls)
     r->order  = c->order++;
     r->decls  = decls;
     r->pseudo = c->pseudo;
+    r->mq     = c->cur_mq;
     const part_t *k = &ps[np - 1];
     rule_t      **slot;
     if (k->id != NULL) {
@@ -694,6 +713,8 @@ static int media_matches(css_t *c, const char *q, size_t n)
 
 /* -- sheets ---------------------------------------------------------------------------------------------- */
 
+static void media_block(css_t *c, const char *q, size_t qn, const char *body, size_t bl, int depth);
+
 static void sheet(css_t *c, const char *s, size_t n, int depth)
 {
     const char *p = s, *e = s + n;
@@ -750,9 +771,7 @@ static void sheet(css_t *c, const char *s, size_t n, int depth)
         const size_t bl = (size_t)(be - body);
         if (pre[0] == '@') {
             if (strncmp(pre, "@media", 6) == 0 && depth < 4) {
-                if (media_matches(c, pre + 6, (size_t)(pe - pre - 6))) {
-                    sheet(c, body, bl, depth + 1);
-                }
+                media_block(c, pre + 6, (size_t)(pe - pre - 6), body, bl, depth);
             } else if ((strncmp(pre, "@supports", 9) == 0 || strncmp(pre, "@layer", 6) == 0 ||
                         strncmp(pre, "@container", 10) == 0) && depth < 4) {
                 sheet(c, body, bl, depth + 1);
@@ -775,6 +794,62 @@ static void sheet(css_t *c, const char *s, size_t n, int depth)
             s0 = s1 + 1;
         }
     }
+}
+
+/* One @media block. A query that would hold at some width a window could
+ * have is kept with its rules, for a resize to ask again; one that holds
+ * at none (print, a pointer this has not) is passed over. */
+static void media_block(css_t *c, const char *q, size_t qn, const char *body, size_t bl, int depth)
+{
+    static const int widths[] = { 320, 480, 640, 800, 1000, 1200, 1500, 1900, 2600 };
+    const int        now      = media_matches(c, q, qn);
+    int              ever     = now;
+    const int        vw       = c->vw;
+    for (size_t i = 0; i < sizeof(widths) / sizeof(widths[0]) && !ever; i++) {
+        c->vw = widths[i];
+        ever  = media_matches(c, q, qn);
+    }
+    c->vw = vw;
+    if (!ever) {
+        return;
+    }
+    if (c->mq == NULL) {
+        c->mq = arena_alloc(c->a, sizeof(mq_t) * MQ_MAX);
+    }
+    if (c->mq == NULL || c->nmq >= MQ_MAX || qn > 0xFFFF) {
+        if (now) {
+            sheet(c, body, bl, depth + 1); /* no room to remember it: as it is now */
+        }
+        return;
+    }
+    mq_t *m   = &c->mq[c->nmq];
+    m->q      = arena_strndup(c->a, q, qn);
+    m->n      = (uint16_t)qn;
+    m->parent = c->cur_mq;
+    m->ok     = (uint8_t)(now && (m->parent < 0 || c->mq[m->parent].ok));
+    if (m->q == NULL) {
+        return;
+    }
+    const int16_t outer = c->cur_mq;
+    c->cur_mq           = (int16_t)c->nmq++;
+    sheet(c, body, bl, depth + 1);
+    c->cur_mq = outer;
+}
+
+int css_set_viewport(css_t *c, int viewport_w)
+{
+    if (c == NULL || viewport_w == c->vw) {
+        return 0;
+    }
+    c->vw       = viewport_w;
+    int changed = 0;
+    for (int i = 0; i < c->nmq; i++) {
+        mq_t     *m  = &c->mq[i];
+        const int ok = media_matches(c, m->q, m->n) && (m->parent < 0 || c->mq[m->parent].ok);
+        changed |= ok != m->ok;
+        m->ok = (uint8_t)ok;
+    }
+    return changed;
 }
 
 void css_add(css_t *c, const char *text, size_t len)
@@ -1580,6 +1655,180 @@ static void font_size_of(style_t *s, const style_t *parent, const char *v, int v
     }
 }
 
+/* -- grids ---------------------------------------------------------------------------------- */
+
+static grid_def_t *grid_of(css_t *c, style_t *s)
+{
+    if (s->grid == NULL) {
+        s->grid = arena_alloc(c->a, sizeof(grid_def_t));
+    }
+    return s->grid;
+}
+
+/* One track: 200px, 1fr, 25%, auto, minmax(0, 1fr), fit-content(..). */
+static void track(css_t *c, const char *t, size_t n, int em, uint8_t *kind, int16_t *val)
+{
+    char buf[96];
+    n = n < sizeof(buf) - 1 ? n : sizeof(buf) - 1;
+    memcpy(buf, t, n);
+    buf[n] = '\0';
+    if (strncmp(buf, "minmax(", 7) == 0) {
+        /* The larger end decides: an fr or auto there makes the track flexible. */
+        const char *comma = strchr(buf, ',');
+        if (comma != NULL) {
+            const char *b = comma + 1;
+            while (*b == ' ') {
+                b++;
+            }
+            const size_t bl = strlen(b) > 0 && b[strlen(b) - 1] == ')' ? strlen(b) - 1 : strlen(b);
+            track(c, b, bl, em, kind, val);
+            if (*kind == GT_AUTO) {
+                track(c, buf + 7, (size_t)(comma - buf - 7), em, kind, val);
+                if (*kind != GT_PX) {
+                    *kind = GT_AUTO;
+                }
+            }
+            return;
+        }
+    }
+    const char *p = buf, *e = buf + strlen(buf);
+    int         iv, fv;
+    if (strstr(buf, "fr") != NULL && num(&p, e, &iv, &fv)) {
+        *kind = GT_FR;
+        *val  = (int16_t)(iv * 100 + fv);
+        return;
+    }
+    int       pct, ok;
+    const int l = length(&p, e, em, -1, c->vw, &pct, &ok);
+    if (ok == 1 && pct >= 0) {
+        *kind = GT_PCT, *val = (int16_t)pct;
+    } else if (ok == 1) {
+        *kind = GT_PX, *val = clamp16(l);
+    } else {
+        *kind = GT_AUTO, *val = 0;
+    }
+}
+
+/* grid-template-columns: its tracks, repeat() unrolled. */
+static void grid_columns(css_t *c, style_t *s, const char *v, int em)
+{
+    grid_def_t *g = grid_of(c, s);
+    if (g == NULL) {
+        return;
+    }
+    g->ncols     = 0;
+    g->auto_fill = 0;
+    for (const char *p = v; *p != '\0' && g->ncols < GRID_TRACKS;) {
+        while (*p == ' ') {
+            p++;
+        }
+        if (*p == '[') { /* line names */
+            while (*p != '\0' && *p != ']') {
+                p++;
+            }
+            p += *p == ']';
+            continue;
+        }
+        const char *w     = p;
+        int         depth = 0;
+        while (*p != '\0' && (depth > 0 || *p != ' ')) {
+            depth += *p == '(' ? 1 : *p == ')' ? -1 : 0;
+            p++;
+        }
+        const size_t wl = (size_t)(p - w);
+        if (wl == 0) {
+            break;
+        }
+        if (strncmp(w, "repeat(", 7) == 0) {
+            const char *q = w + 7;
+            while (*q == ' ') {
+                q++;
+            }
+            int count = 0;
+            if (strncmp(q, "auto-fill", 9) == 0 || strncmp(q, "auto-fit", 8) == 0) {
+                count = -1;
+            } else {
+                while (*q >= '0' && *q <= '9') {
+                    count = count * 10 + (*q++ - '0');
+                }
+            }
+            const char *comma = strchr(q, ',');
+            if (comma == NULL) {
+                continue;
+            }
+            const char *t = comma + 1;
+            while (*t == ' ') {
+                t++;
+            }
+            const size_t tl = (size_t)(w + wl - 1 - t); /* up to repeat's ')' */
+            uint8_t      k;
+            int16_t      vv;
+            track(c, t, tl, em, &k, &vv);
+            if (count < 0) {
+                /* As many as fit, each at least its minmax's minimum. */
+                int16_t mn = 0;
+                if (strncmp(t, "minmax(", 7) == 0) {
+                    uint8_t k2;
+                    track(c, t + 7, (size_t)(strchr(t, ',') - t - 7), em, &k2, &mn);
+                    mn = k2 == GT_PX ? mn : 0;
+                } else if (k == GT_PX) {
+                    mn = vv;
+                }
+                g->auto_fill = 1;
+                g->fill_min  = mn > 0 ? mn : 160;
+                g->kind[0]   = k == GT_PX && strncmp(t, "minmax(", 7) != 0 ? GT_PX : GT_FR;
+                g->val[0]    = g->kind[0] == GT_PX ? vv : 100;
+                g->ncols     = 1;
+                break;
+            }
+            for (int i = 0; i < count && g->ncols < GRID_TRACKS; i++) {
+                g->kind[g->ncols] = k;
+                g->val[g->ncols]  = vv;
+                g->ncols++;
+            }
+            continue;
+        }
+        track(c, w, wl, em, &g->kind[g->ncols], &g->val[g->ncols]);
+        g->ncols++;
+    }
+    s->grid_cols = (uint8_t)(g->ncols < 1 ? 1 : g->ncols > 12 ? 12 : g->ncols);
+}
+
+/* grid-template-areas: "a a" "b c", each row a string of names. */
+static void grid_areas(css_t *c, style_t *s, const char *v)
+{
+    grid_def_t *g = grid_of(c, s);
+    if (g == NULL) {
+        return;
+    }
+    g->arows = g->acols = 0;
+    for (const char *p = v; *p != '\0' && g->arows < 12;) {
+        while (*p != '\0' && *p != '"' && *p != '\'') {
+            p++;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        const char q = *p++;
+        int        col = 0;
+        while (*p != '\0' && *p != q) {
+            while (*p == ' ') {
+                p++;
+            }
+            const char *w = p;
+            while (*p != '\0' && *p != q && *p != ' ') {
+                p++;
+            }
+            if (p > w && col < GRID_TRACKS) {
+                g->area[g->arows][col++] = w[0] == '.' ? NULL : arena_strndup(c->a, w, (size_t)(p - w));
+            }
+        }
+        p += *p == q;
+        g->acols = (uint8_t)(col > g->acols ? col : g->acols);
+        g->arows++;
+    }
+}
+
 /* inherit, initial, unset and revert. An inherited property takes its
  * parent's for all but initial; the others are reset, or for inherit the
  * parent's. revert keeps the browser's own, already in place. all: does
@@ -1846,7 +2095,33 @@ static void apply(css_t *c, style_t *s, const style_t *parent, int prop, const c
         }
         break;
     }
+    case P_GRID_TEMPLATE_AREAS: grid_areas(c, s, v); break;
+    case P_GRID_TEMPLATE: {
+        /* rows / columns, with the areas' strings among the rows. */
+        const char *slash = NULL;
+        int         depth = 0;
+        for (const char *q = v; *q != '\0'; q++) {
+            depth += *q == '(' ? 1 : *q == ')' ? -1 : 0;
+            if (*q == '/' && depth == 0) {
+                slash = q;
+            }
+        }
+        if (strchr(v, '"') != NULL || strchr(v, '\'') != NULL) {
+            grid_areas(c, s, v);
+        }
+        if (slash != NULL) {
+            grid_columns(c, s, slash + 1, em);
+        }
+        break;
+    }
+    case P_GRID_AREA: s->grid_area = v; break;
+    case P_GRID_COLUMN: s->grid_column = v; break;
+    case P_GRID_ROW: s->grid_row = v; break;
     case P_GRID_TEMPLATE_COLUMNS: {
+        if (strcmp(v, "none") != 0) {
+            grid_columns(c, s, v, em);
+            break;
+        }
         /* How many columns: repeat(n, ...) says; auto-fill with a minimum is
          * as many as fit the viewport; otherwise one a track named. */
         int         n = 0;
@@ -2521,9 +2796,12 @@ typedef struct {
 
 #define HITS_MAX 384
 
-static void collect(rule_t *list, const node_t *n, hit_t *hits, int *nh, int pseudo)
+static void collect(const css_t *c, rule_t *list, const node_t *n, hit_t *hits, int *nh, int pseudo)
 {
     for (rule_t *r = list; r != NULL; r = r->next) {
+        if (r->mq >= 0 && !c->mq[r->mq].ok) {
+            continue; /* its @media does not hold at this width */
+        }
         if (r->pseudo == pseudo && *nh < HITS_MAX && matches(r->parts, r->nparts - 1, n, 64)) {
             int dup = 0;
             for (int i = 0; i < *nh && !dup; i++) {
@@ -2559,7 +2837,7 @@ static int gather_rules(css_t *c, node_t *n, hit_t *hits, int pseudo)
     }
     const char *id = node_attr(n, "id");
     if (id != NULL) {
-        collect(c->bucket[hash('#', id, strlen(id))], n, hits, &nh, pseudo);
+        collect(c, c->bucket[hash('#', id, strlen(id))], n, hits, &nh, pseudo);
     }
     const char *cls = node_attr(n, "class");
     for (const char *p = cls; p != NULL && *p != '\0';) {
@@ -2571,11 +2849,11 @@ static int gather_rules(css_t *c, node_t *n, hit_t *hits, int pseudo)
             p++;
         }
         if (p > w) {
-            collect(c->bucket[hash('.', w, (size_t)(p - w))], n, hits, &nh, pseudo);
+            collect(c, c->bucket[hash('.', w, (size_t)(p - w))], n, hits, &nh, pseudo);
         }
     }
-    collect(c->bucket[hash('t', n->name, strlen(n->name))], n, hits, &nh, pseudo);
-    collect(c->universal, n, hits, &nh, pseudo);
+    collect(c, c->bucket[hash('t', n->name, strlen(n->name))], n, hits, &nh, pseudo);
+    collect(c, c->universal, n, hits, &nh, pseudo);
     sort_hits(hits, nh);
     return nh;
 }

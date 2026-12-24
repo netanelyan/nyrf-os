@@ -1953,37 +1953,296 @@ static int grid(lctx_t *x, node_t *n, int left, int top, int width)
     return r;
 }
 
+/* A line number of grid-column or grid-row ("2", "-1", "span 3") into a
+ * start and a span over n tracks: 1 if it said where. */
+static int grid_line(const char *v, int n, int *start, int *span)
+{
+    if (v == NULL) {
+        return 0;
+    }
+    int  a = 0, b = 0, sa = 0, sb = 0, have_a = 0, have_b = 0;
+    const char *slash = strchr(v, '/');
+    for (int part = 0; part < 2; part++) {
+        const char *p = part == 0 ? v : slash != NULL ? slash + 1 : NULL;
+        if (p == NULL) {
+            break;
+        }
+        while (*p == ' ') {
+            p++;
+        }
+        int is_span = 0, neg = 0, k = 0, digits = 0;
+        if (strncmp(p, "span", 4) == 0) {
+            is_span = 1;
+            p += 4;
+            while (*p == ' ') {
+                p++;
+            }
+        }
+        if (*p == '-') {
+            neg = 1, p++;
+        }
+        while (*p >= '0' && *p <= '9') {
+            k = k * 10 + (*p++ - '0'), digits = 1;
+        }
+        if (!digits) {
+            continue; /* a line's name, or auto */
+        }
+        if (neg) {
+            k = n + 2 - k; /* -1 is the last line */
+        }
+        if (part == 0) {
+            a = k, sa = is_span, have_a = 1;
+        } else {
+            b = k, sb = is_span, have_b = 1;
+        }
+    }
+    if (have_a && !sa) {
+        *start = a - 1;
+        *span  = have_b ? (sb ? b : b - a) : 1;
+    } else if (have_a && sa) {
+        *start = -1;
+        *span  = a;
+        if (have_b && !sb) {
+            *start = b - 1 - a;
+        }
+    } else if (have_b && !sb) {
+        *start = b - 2;
+        *span  = 1;
+    } else {
+        return 0;
+    }
+    if (*span < 0) {
+        *start += *span;
+        *span = -*span;
+    }
+    *span = *span < 1 ? 1 : *span;
+    return 1;
+}
+
+#define GRID_ROWS 256
+
 static int grid_in(lctx_t *x, node_t *n, fitem_t *items, int left, int top, int width)
 {
-    const style_t *st = n->style;
-    const int      k  = flex_items(n, items, 0);
+    const style_t    *st = n->style;
+    const grid_def_t *g  = st->grid;
+    const int         k  = flex_items(n, items, 0);
     if (k <= 0) {
         return k;
     }
-    /* Equal columns, as many as named, fewer if they would be too narrow. */
-    int cols = st->grid_cols > 0 ? st->grid_cols : 1;
-    while (cols > 1 && (width - st->gap_col * (cols - 1)) / cols < 60) {
-        cols--;
+    /* The columns: as many as the tracks or the areas name. */
+    int ncols = st->grid_cols > 0 ? st->grid_cols : 1;
+    if (g != NULL && g->acols > ncols) {
+        ncols = g->acols;
     }
-    const int colw = (width - st->gap_col * (cols - 1)) / cols;
-    int       y    = top;
-    for (int r0 = 0; r0 < k; r0 += cols) {
-        const int r1  = r0 + cols < k ? r0 + cols : k;
-        int       row = 0;
-        for (int i = r0; i < r1; i++) {
-            items[i].h = measure_block(x, items[i].n, colw);
-            row        = items[i].h > row ? items[i].h : row;
+    if (g != NULL && g->auto_fill) {
+        ncols = (width + st->gap_col) / (g->fill_min + st->gap_col);
+    } else if (g == NULL || g->ncols == 0) {
+        while (ncols > 1 && (width - st->gap_col * (ncols - 1)) / ncols < 60) {
+            ncols--; /* equal ones too narrow to read */
         }
-        for (int i = r0; i < r1; i++) {
-            if (items[i].n->style->height == LEN_AUTO) {
-                x->force_h = row;
+    }
+    ncols = ncols < 1 ? 1 : ncols > GRID_TRACKS ? GRID_TRACKS : ncols;
+
+    /* Where each item goes: its area, its lines, or the next free cells. */
+    uint8_t *taken = kzalloc((size_t)GRID_ROWS * GRID_TRACKS);
+    int     *pr    = kmalloc(sizeof(int) * 4 * (size_t)k); /* row, col, row span, col span */
+    if (taken == NULL || pr == NULL) {
+        kfree(taken);
+        kfree(pr);
+        return -1;
+    }
+    int nrows = g != NULL ? g->arows : 0, cur_r = 0, cur_c = 0;
+    for (int i = 0; i < k; i++) {
+        const style_t *is = items[i].n->style;
+        int r = -1, c = -1, rs = 1, cs = 1;
+        if (is->grid_area != NULL && g != NULL && g->arows > 0) {
+            char         name[48];
+            const char  *v = is->grid_area;
+            size_t       l = 0;
+            while (v[l] != '\0' && v[l] != ' ' && v[l] != '/' && l + 1 < sizeof(name)) {
+                name[l] = v[l], l++;
             }
-            layout_block(x, items[i].n, left + (i - r0) * (colw + st->gap_col), y, colw, -1);
-            x->force_h = 0;
+            name[l] = '\0';
+            int r0 = 99, r1 = -1, c0 = 99, c1 = -1;
+            for (int a = 0; a < g->arows; a++) {
+                for (int b = 0; b < g->acols; b++) {
+                    if (g->area[a][b] != NULL && strcmp(g->area[a][b], name) == 0) {
+                        r0 = a < r0 ? a : r0, r1 = a > r1 ? a : r1, c0 = b < c0 ? b : c0, c1 = b > c1 ? b : c1;
+                    }
+                }
+            }
+            if (r1 >= 0) {
+                r = r0, c = c0, rs = r1 - r0 + 1, cs = c1 - c0 + 1;
+            }
         }
-        y += row + (r1 < k ? st->gap_row : 0);
+        if (c < 0 && is->grid_area != NULL && strchr(is->grid_area, '/') != NULL) {
+            /* row-start / column-start / row-end / column-end */
+            int v[4] = { 0, 0, 0, 0 }, nv = 0;
+            for (const char *p = is->grid_area; *p != '\0' && nv < 4; p++) {
+                if (*p >= '0' && *p <= '9') {
+                    while (*p >= '0' && *p <= '9') {
+                        v[nv] = v[nv] * 10 + (*p++ - '0');
+                    }
+                    nv++;
+                    p--;
+                }
+            }
+            if (nv >= 2) {
+                r = v[0] - 1, c = v[1] - 1;
+                rs = nv >= 3 && v[2] > v[0] ? v[2] - v[0] : 1;
+                cs = nv >= 4 && v[3] > v[1] ? v[3] - v[1] : 1;
+            }
+        }
+        int ls, lsp;
+        if (c < 0 && grid_line(is->grid_column, ncols, &ls, &lsp)) {
+            c = ls, cs = lsp;
+        }
+        if (r < 0 && grid_line(is->grid_row, nrows > 0 ? nrows : 1, &ls, &lsp)) {
+            r = ls, rs = lsp;
+        }
+        cs = cs > ncols ? ncols : cs < 1 ? 1 : cs;
+        c  = c >= 0 && c + cs > ncols ? ncols - cs : c;
+        if (r < 0) {
+            /* The next free cells, in the order of reading. */
+            for (int guard = 0; guard < GRID_ROWS * GRID_TRACKS; guard++) {
+                const int tc = c >= 0 ? c : cur_c;
+                if (cur_r >= GRID_ROWS - 1) {
+                    break;
+                }
+                if (tc + cs > ncols) {
+                    cur_r++, cur_c = 0;
+                    continue;
+                }
+                int fits = 1;
+                for (int q = 0; q < cs && fits; q++) {
+                    fits = !taken[cur_r * GRID_TRACKS + tc + q];
+                }
+                if (fits) {
+                    r = cur_r, c = tc;
+                    cur_c = tc + cs;
+                    break;
+                }
+                if (c >= 0) {
+                    cur_r++;
+                } else if (++cur_c >= ncols) {
+                    cur_r++, cur_c = 0;
+                }
+            }
+            r = r < 0 ? cur_r : r;
+        }
+        c  = c < 0 ? 0 : c;
+        r  = r < 0 ? 0 : r >= GRID_ROWS - 1 ? GRID_ROWS - 2 : r;
+        rs = r + rs > GRID_ROWS - 1 ? GRID_ROWS - 1 - r : rs;
+        for (int a = r; a < r + rs; a++) {
+            for (int b = c; b < c + cs; b++) {
+                taken[a * GRID_TRACKS + b] = 1;
+            }
+        }
+        pr[i * 4] = r, pr[i * 4 + 1] = c, pr[i * 4 + 2] = rs, pr[i * 4 + 3] = cs;
+        nrows = r + rs > nrows ? r + rs : nrows;
     }
-    return y - top;
+
+    /* Column widths: fixed ones as they say, auto ones as their contents,
+     * the fr ones sharing what is left. */
+    int       cw[GRID_TRACKS], frs = 0, used = 0;
+    const int avail = width - st->gap_col * (ncols - 1);
+    for (int ci = 0; ci < ncols; ci++) {
+        const int kind = g != NULL && g->ncols > 0 ? g->kind[g->auto_fill ? 0 : ci < g->ncols ? ci : g->ncols - 1] : GT_FR;
+        const int val  = g != NULL && g->ncols > 0 ? g->val[g->auto_fill ? 0 : ci < g->ncols ? ci : g->ncols - 1] : 100;
+        cw[ci]         = 0;
+        if (kind == GT_PX) {
+            cw[ci] = val;
+        } else if (kind == GT_PCT) {
+            cw[ci] = width * val / 100;
+        } else if (kind == GT_AUTO) {
+            for (int i = 0; i < k; i++) {
+                if (pr[i * 4 + 1] == ci && pr[i * 4 + 3] == 1) {
+                    int mn, mx;
+                    iwidth(x, items[i].n, &mn, &mx);
+                    cw[ci] = mx > cw[ci] ? mx : cw[ci];
+                }
+            }
+            cw[ci] = cw[ci] > avail ? avail : cw[ci];
+        } else {
+            frs += val > 0 ? val : 100;
+            continue;
+        }
+        used += cw[ci];
+    }
+    if (frs > 0) {
+        const int rest = avail - used > 0 ? avail - used : 0;
+        for (int ci = 0; ci < ncols; ci++) {
+            const int kind = g != NULL && g->ncols > 0 ? g->kind[g->auto_fill ? 0 : ci < g->ncols ? ci : g->ncols - 1] : GT_FR;
+            const int val  = g != NULL && g->ncols > 0 ? g->val[g->auto_fill ? 0 : ci < g->ncols ? ci : g->ncols - 1] : 100;
+            if (kind == GT_FR) {
+                cw[ci] = (int)((int64_t)rest * (val > 0 ? val : 100) / frs);
+            }
+        }
+    } else if (used > avail && used > 0) {
+        for (int ci = 0; ci < ncols; ci++) {
+            cw[ci] = (int)((int64_t)cw[ci] * avail / used); /* too wide: all of them less */
+        }
+    }
+    int cx[GRID_TRACKS + 1];
+    cx[0] = left;
+    for (int ci = 0; ci < ncols; ci++) {
+        cx[ci + 1] = cx[ci] + cw[ci] + st->gap_col;
+    }
+
+    /* Row heights: each as tall as its tallest item spanning it alone;
+     * an item over several rows makes the last of them taller if it must. */
+    int *rh = kzalloc(sizeof(int) * (size_t)(nrows + 1));
+    if (rh == NULL) {
+        kfree(taken);
+        kfree(pr);
+        return -1;
+    }
+    for (int i = 0; i < k; i++) {
+        const int w = cx[pr[i * 4 + 1] + pr[i * 4 + 3]] - cx[pr[i * 4 + 1]] - st->gap_col;
+        items[i].h  = measure_block(x, items[i].n, w > 1 ? w : 1);
+        if (pr[i * 4 + 2] == 1) {
+            rh[pr[i * 4]] = items[i].h > rh[pr[i * 4]] ? items[i].h : rh[pr[i * 4]];
+        }
+    }
+    for (int i = 0; i < k; i++) {
+        const int r0 = pr[i * 4], rs = pr[i * 4 + 2];
+        if (rs > 1) {
+            int sum = st->gap_row * (rs - 1);
+            for (int a = r0; a < r0 + rs; a++) {
+                sum += rh[a];
+            }
+            if (sum < items[i].h) {
+                rh[r0 + rs - 1] += items[i].h - sum;
+            }
+        }
+    }
+    int *ry = kmalloc(sizeof(int) * (size_t)(nrows + 1));
+    if (ry == NULL) {
+        kfree(taken);
+        kfree(pr);
+        kfree(rh);
+        return -1;
+    }
+    ry[0] = top;
+    for (int a = 0; a < nrows; a++) {
+        ry[a + 1] = ry[a] + rh[a] + (rh[a] > 0 && a + 1 < nrows ? st->gap_row : 0);
+    }
+    for (int i = 0; i < k; i++) {
+        const int r0 = pr[i * 4], c0 = pr[i * 4 + 1], rs = pr[i * 4 + 2], cs = pr[i * 4 + 3];
+        const int w  = cx[c0 + cs] - cx[c0] - st->gap_col;
+        const int h  = ry[r0 + rs] - ry[r0] - (r0 + rs < nrows && rh[r0 + rs - 1] > 0 ? st->gap_row : 0);
+        if (items[i].n->style->height == LEN_AUTO) {
+            x->force_h = h; /* stretched to its area */
+        }
+        layout_block(x, items[i].n, cx[c0], ry[r0], w > 1 ? w : 1, -1);
+        x->force_h = 0;
+    }
+    const int total = ry[nrows] - top;
+    kfree(taken);
+    kfree(pr);
+    kfree(rh);
+    kfree(ry);
+    return total;
 }
 
 #define COLS_MAX  64
