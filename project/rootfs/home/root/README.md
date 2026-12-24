@@ -1,7 +1,9 @@
 # Welcome to nyrf OS
 
-This is your home directory, `~`. Everything here lives in memory
-for now: it is all back as it was the next time the machine starts.
+This is your home directory, `~`. On a USB stick or an installed
+nyrf it is kept on the disk - the nyrf-home drive Windows shows too -
+so what you put here is here the next time. With no home disk it
+lives in memory, and is back as it was at the next start.
 
 ## Getting around
 
