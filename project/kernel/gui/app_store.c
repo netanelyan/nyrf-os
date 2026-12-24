@@ -11,6 +11,12 @@
  * app's page says what it needs - an API key for Claude; Spotify Premium
  * and a device to play on for Spotify.
  *
+ * The packages that come with nyrf (pkg.h: PKG_BUILTIN) are a source of
+ * their own, always there, so Discover is never empty: with no network,
+ * or a source that is not there, the page says so in words - "You're
+ * offline", "No catalogue online yet" - above what came with nyrf, and
+ * Sources says the same of each source.
+ *
  * Downloading and unpacking happen on a task of its own, one at a time;
  * the window reads its progress every tick. Icons of packages not yet
  * installed come with the index, kept under ~/.local/var/pkg/icons, and
@@ -47,8 +53,9 @@ static const struct {
       "tables, and code you can copy. Attach text files and pictures, give a chat its own instructions, choose "
       "the model - Opus 5.5, Sonnet 5.5, Haiku 4.5 or Fable 5.1 - and how hard it thinks. Chats are kept on the "
       "home disk.",
-      "An API key from console.anthropic.com, which is billed by use. A claude.ai Pro or Max subscription cannot "
-      "be used here: Anthropic lets only its own apps sign in with one.",
+      "Your Anthropic account, connected with an API key: pasted in, or brought on the USB stick as "
+      "claude-key.txt. Use is billed in the Console; a claude.ai Pro or Max plan signs in only in Anthropic's "
+      "own apps.",
       0xd97757 },
     { "Spotify", "Your music, from your phone, computer or speaker",
       "A remote for Spotify Connect: see what is playing on any of your devices, with its cover, and play, pause, "
@@ -94,9 +101,17 @@ typedef struct {
     char              current[48]; /* the package it is at, upgrading several */
     volatile int      phase;
     volatile uint64_t got, total;
+    volatile int      stage;   /* updating: 1 once what came with nyrf is ready to show */
     int               e, worked;
+    int               offline; /* no network to ask */
+    int               missing; /* sources not there: 404 */
+    int               local;   /* installing from the built-in source: no network needed */
     char              error[192], result[160];
 } job_t;
+
+/* Each source's last answer, for Sources: "" when it worked. */
+static char src_said[PKG_SOURCES_MAX][96];
+static int  src_known;
 
 static void on_progress(void *ctx, const char *name, int phase, uint64_t done, uint64_t total)
 {
@@ -110,26 +125,47 @@ static void on_progress(void *ctx, const char *name, int phase, uint64_t done, u
 static void on_source(void *ctx, const char *source, int index, int total, int packages, const char *error)
 {
     job_t *j = ctx;
-    (void)index, (void)total;
+    (void)total;
     if (error == NULL || packages > 0) {
         j->worked++;
+        if (index < PKG_SOURCES_MAX) {
+            src_said[index][0] = '\0';
+        }
     } else {
         ksnprintf(j->error, sizeof(j->error), "%s: %s", source, error);
+        j->missing += strstr(error, "404") != NULL;
+        if (index < PKG_SOURCES_MAX) {
+            ksnprintf(src_said[index], sizeof(src_said[index]), "%s",
+                      strstr(error, "404") != NULL ? "Not online yet: nothing at this address" : error);
+        }
     }
+    src_known = 1;
 }
 
 static void job_main(void *arg)
 {
     job_t   *j  = arg;
     pkg_op_t op = { .progress = on_progress, .ctx = j, .cancel = &j->cancel };
-    /* Opened as nyrf starts, the Store can be quicker than DHCP. */
+    if (j->kind == J_UPDATE) {
+        /* What came with nyrf first: its icons are on this computer. */
+        pkg_fetch_icons();
+        j->stage = 1;
+    }
+    /* Opened as nyrf starts, the Store can be quicker than DHCP - but with
+     * no network card at all there is nothing to wait for. */
     net_info_t ni;
     net_info(&ni);
-    if (!ni.up && j->kind != J_REMOVE) {
+    if (!ni.up && ni.card && j->kind != J_REMOVE && !j->local) {
         net_wait_up(15000);
+        net_info(&ni);
     }
     switch (j->kind) {
     case J_UPDATE:
+        if (!ni.up) {
+            j->offline = 1;
+            j->e       = -1;
+            break;
+        }
         pkg_update(on_source, j);
         pkg_fetch_icons();
         j->e = j->worked > 0 ? 0 : -1;
@@ -183,7 +219,11 @@ typedef struct {
     hit_t       hits[HITS_MAX];
     int         nhits, hover, hover_i;
     int         content_h;
+    int         online; /* ON_*: what the last refresh found */
+    int         staged; /* the built-in packages shown, while a refresh goes on */
 } st_t;
+
+enum { ON_UNKNOWN, ON_OK, ON_OFFLINE, ON_MISSING, ON_UNREACHABLE };
 
 static st_t *S(const window_t *w)
 {
@@ -323,6 +363,8 @@ static void start(window_t *w, int kind, const char *name)
     }
     j->kind = kind;
     ksnprintf(j->name, sizeof(j->name), "%s", name != NULL ? name : "");
+    const pkg_info_t *p = name != NULL ? pkg_find(&s->avail, name) : NULL;
+    j->local            = p != NULL && strncmp(p->url, "file:", 5) == 0;
     if (sched_create("store", job_main, j, SCHED_PRIO_SHELL) < 0) {
         kfree(j);
         return;
@@ -582,9 +624,55 @@ static int draw_carousel(canvas_t *c, st_t *s, int x, int y, int w)
 
 static int items[256];
 
+/* Why there is nothing from the sources, in words, with what is offered
+ * anyway: a card at the top of Discover and Sources. Its height. */
+static int network_note(canvas_t *c, const st_t *s, int x, int y, int w)
+{
+    const char *title, *text;
+    switch (s->online) {
+    case ON_OFFLINE:
+        title = "You're offline";
+        text  = "Everything that came with nyrf is below. Connect to a network to see more.";
+        break;
+    case ON_MISSING:
+        title = "No catalogue online yet";
+        text  = "nyrf's online catalogue has not been published yet. Everything that came with nyrf is below.";
+        break;
+    case ON_UNREACHABLE:
+        title = "The catalogue could not be reached";
+        text  = "Everything that came with nyrf is below. The Store asks again the next time it opens.";
+        break;
+    default: return 0;
+    }
+    const int h = 64;
+    gfx_rrect(c, x, y, w, h, 12, gfx_rgba(UI_INK, 10));
+    gfx_rrect_stroke(c, x, y, w, h, 12, gfx_rgba(UI_INK, 18));
+    /* A cloud, crossed for offline: drawn, small. */
+    const int cx = x + 32, cy = y + h / 2;
+    const uint32_t ink = GFX_RGB(s->online == ON_OFFLINE ? UI_TEXT2 : UI_AMBER);
+    gfx_circle(c, FX(cx - 5), FX(cy + 2), FX(6), ink);
+    gfx_circle(c, FX(cx + 3), FX(cy - 2), FX(8), ink);
+    gfx_circle(c, FX(cx + 10), FX(cy + 3), FX(5), ink);
+    gfx_rrect(c, cx - 11, cy + 2, 26, 7, 3, ink);
+    if (s->online == ON_OFFLINE) {
+        path_t         p;
+        static int32_t segs[32][4];
+        path_init(&p, segs, 32);
+        path_stroke(&p, FX(cx - 12), FX(cy - 12), FX(cx + 16), FX(cy + 14), 700);
+        path_fill(c, &p, gfx_over(GFX_RGB(UI_WINDOW), gfx_rgba(UI_INK, 10)));
+        path_init(&p, segs, 32);
+        path_stroke(&p, FX(cx - 12), FX(cy - 12), FX(cx + 16), FX(cy + 14), 300);
+        path_fill(c, &p, ink);
+    }
+    text_draw(c, face_bold, 13, x + 64, y + 27, GFX_RGB(UI_TEXT), title);
+    text_draw_ex(c, face_regular, 12, x + 64, y + 46, GFX_RGB(UI_TEXT2), text, 0, w - 80);
+    return h + 20;
+}
+
 static int draw_discover(canvas_t *c, st_t *s, int x, int y, int w)
 {
     const int y0 = y;
+    y += network_note(c, s, x, y, w);
     y += draw_carousel(c, s, x, y, w) + 12;
     int n = 0;
     for (int i = 0; i < BUILTINS; i++) {
@@ -609,8 +697,7 @@ static int draw_discover(canvas_t *c, st_t *s, int x, int y, int w)
     }
     if (s->avail.n == 0) {
         text_draw(c, face_regular, 13, x, y + 10, GFX_RGB(UI_TEXT3),
-                  s->job != NULL ? "Fetching what there is\xE2\x80\xA6"
-                                 : "No packages yet: the sources could not be read. See Sources.");
+                  s->job != NULL ? "Looking for what there is\xE2\x80\xA6" : "There are no packages to offer yet.");
         y += 40;
     }
     return y - y0;
@@ -752,14 +839,35 @@ static int draw_sources(canvas_t *c, st_t *s, int x, int y, int w)
     const int   y0 = y;
     static char src[PKG_SOURCES_MAX][PKG_URL_MAX];
     const int   n  = pkg_sources(src, PKG_SOURCES_MAX);
-    for (int i = 0; i < n; i++) {
-        const rect_t r = rect_make(x, y, w, 46);
+    y += network_note(c, s, x, y, w);
+    {
+        /* What came with nyrf: always there, and not to be removed. */
+        const rect_t r = rect_make(x, y, w, 54);
+        char         line[96];
+        const int    k = pkg_builtin();
         gfx_rrect(c, r.x, r.y, r.w, r.h, 10, GFX_RGB(UI_CARD));
-        text_draw_ex(c, face_regular, 13, r.x + 16, r.y + 28, GFX_RGB(UI_TEXT), src[i], 0, r.w - 80);
-        if (strcmp(src[i], PKG_DEFAULT) == 0) {
-            text_draw_right(c, face_regular, 11, r.x + r.w - 52, r.y + 28, GFX_RGB(UI_TEXT3), "nyrf's releases");
+        icon_draw(c, ICON_ABOUT, r.x + 14, r.y + 13, 28);
+        text_draw(c, face_bold, 13, r.x + 54, r.y + 23, GFX_RGB(UI_TEXT), "Built into nyrf");
+        ksnprintf(line, sizeof(line), "%d package%s on this computer, ready with no network", k, k == 1 ? "" : "s");
+        text_draw_ex(c, face_regular, 12, r.x + 54, r.y + 41, GFX_RGB(UI_TEXT2), line, 0, r.w - 70);
+        y += 64;
+    }
+    for (int i = 0; i < n; i++) {
+        const int    said = src_known && src_said[i][0] != '\0';
+        const rect_t r    = rect_make(x, y, w, said ? 54 : 46);
+        gfx_rrect(c, r.x, r.y, r.w, r.h, 10, GFX_RGB(UI_CARD));
+        text_draw_ex(c, face_regular, 13, r.x + 16, r.y + (said ? 23 : 28), GFX_RGB(UI_TEXT), src[i], 0, r.w - 200);
+        if (said) {
+            gfx_circle(c, FX(r.x + 20), FX(r.y + 37), FX(3), GFX_RGB(UI_AMBER));
+            text_draw_ex(c, face_regular, 12, r.x + 30, r.y + 41, GFX_RGB(UI_TEXT2),
+                         s->online == ON_OFFLINE ? "Offline: asked again when the network is up" : src_said[i], 0,
+                         r.w - 90);
         }
-        const rect_t xr = rect_make(r.x + r.w - 40, r.y + 9, 28, 28);
+        if (strcmp(src[i], PKG_DEFAULT) == 0) {
+            text_draw_right(c, face_regular, 11, r.x + r.w - 52, r.y + (said ? 23 : 28), GFX_RGB(UI_TEXT3),
+                            "nyrf's releases");
+        }
+        const rect_t xr = rect_make(r.x + r.w - 40, r.y + (r.h - 28) / 2, 28, 28);
         gfx_circle(c, FX(xr.x + 14), FX(xr.y + 14), FX(12), gfx_rgba(UI_INK, is_hover(s, K_SRC_X, i) ? 50 : 20));
         path_t           p;
         static int32_t   segs[64][4];
@@ -768,7 +876,7 @@ static int draw_sources(canvas_t *c, st_t *s, int x, int y, int w)
         path_stroke(&p, FX(xr.x + 18), FX(xr.y + 10), FX(xr.x + 10), FX(xr.y + 18), 320);
         path_fill(c, &p, GFX_RGB(UI_TEXT2));
         hit_add(s, xr, K_SRC_X, i);
-        y += 56;
+        y += r.h + 10;
     }
     if (n == 0) {
         text_draw(c, face_regular, 13, x, y + 16, GFX_RGB(UI_TEXT3), "No sources: add one below.");
@@ -1211,10 +1319,20 @@ static void s_tick(window_t *w)
         return;
     }
     job_t *j = s->job;
+    if (j != NULL && j->kind == J_UPDATE && j->stage && !s->staged) {
+        s->staged = 1;
+        reload(s); /* the icons of what came with nyrf */
+        gui_redraw(w);
+    }
     if (j != NULL && j->done) {
         s->job = NULL;
         reload(s);
-        if (j->e != 0) {
+        if (j->kind == J_UPDATE) {
+            s->online = j->offline ? ON_OFFLINE : j->e == 0 ? ON_OK : j->missing > 0 ? ON_MISSING : ON_UNREACHABLE;
+        }
+        if (j->kind == J_UPDATE && j->e != 0) {
+            /* Said on the page, in words, rather than as the error. */
+        } else if (j->e != 0) {
             set_status(s, 1, j->error[0] ? j->error : "That did not work.");
         } else if (j->kind == J_INSTALL || j->kind == J_UPGRADE) {
             char line[200];
@@ -1224,8 +1342,6 @@ static void s_tick(window_t *w)
             char line[96];
             ksnprintf(line, sizeof(line), "Removed %s", j->name);
             set_status(s, 0, line);
-        } else if (j->kind == J_UPDATE && j->error[0]) {
-            set_status(s, 1, j->error); /* some source failed, though others worked */
         }
         kfree(j);
         gui_redraw(w);

@@ -11,7 +11,13 @@
  * record only exists for a package wholly installed.
  *
  * Removing reads the record back: each file it lists goes, then any
- * directory of the package's left empty, then the record. */
+ * directory of the package's left empty, then the record.
+ *
+ * The packages a build makes also come with nyrf, in the initrd at
+ * /usr/share/packages: an index and its .npk files, read where they lie
+ * (file: addresses) and offered after every source's, so the Store has
+ * something to offer with no network and no catalogue online - and a
+ * USB stick's home has them installed already (tools/nyrfimg.py). */
 
 #include <kernel/crypto.h>
 #include <kernel/fmt.h>
@@ -298,9 +304,24 @@ static int on_data(void *ctx, const uint8_t *p, size_t n)
     return f->op != NULL && f->op->cancel != NULL && *f->op->cancel;
 }
 
-/* url's body, whole, into *out: its length, or -1 and why into err. */
+/* url's body, whole, into *out: its length, or -1 and why into err. A
+ * file: address is a file on this computer: the built-in packages. */
 static int64_t fetch(const char *url, const char *name, uint64_t expect, pkg_op_t *op, uint8_t **out, char *err, size_t cap)
 {
+    if (strncmp(url, "file:", 5) == 0) {
+        char    *data;
+        uint64_t len;
+        const int e = vfs_read_file(url + 5, NULL, &data, &len);
+        if (e != VFS_OK) {
+            ksnprintf(err, cap, "%s: %s", url + 5, vfs_strerror(e));
+            return -1;
+        }
+        if (op != NULL && op->progress != NULL) {
+            op->progress(op->ctx, name, PKG_FETCHING, len, len);
+        }
+        *out = (uint8_t *)data;
+        return (int64_t)len;
+    }
     fetch_t          f = { .op = op, .name = name, .expect = expect };
     const http_req_t q = { .method = "GET", .url = url, .max = 1u << 20, .timeout_ms = 30000, .on_data = on_data, .ctx = &f };
     http_response_t  r;
@@ -325,6 +346,22 @@ static int64_t fetch(const char *url, const char *name, uint64_t expect, pkg_op_
 }
 
 /* -- indexes ------------------------------------------------------------------------------ */
+
+/* ref made absolute against the index at base: a URL, or, for a file:
+ * index, a file beside it. */
+static int resolve(const char *base, const char *ref, char *out, size_t cap)
+{
+    if (strncmp(base, "file:", 5) != 0 || strchr(ref, ':') != NULL) {
+        return url_resolve(base, ref, out, cap);
+    }
+    const char *slash = strrchr(base, '/');
+    if (ref[0] == '/') {
+        ksnprintf(out, cap, "file:%s", ref);
+    } else {
+        ksnprintf(out, cap, "%.*s/%s", slash != NULL ? (int)(slash - base) : (int)strlen(base), base, ref);
+    }
+    return 1;
+}
 
 /* A stanza at a time from text, each into a new entry of l, its links made
  * absolute against base. */
@@ -367,10 +404,10 @@ static int parse_index(const char *text, size_t len, const char *base, pkg_list_
             continue;
         }
         char abs[URL_MAX];
-        if (p->url[0] != '\0' && url_resolve(base, p->url, abs, sizeof(abs))) {
+        if (p->url[0] != '\0' && resolve(base, p->url, abs, sizeof(abs))) {
             ksnprintf(p->url, sizeof(p->url), "%s", abs);
         }
-        if (p->icon[0] != '\0' && url_resolve(base, p->icon, abs, sizeof(abs))) {
+        if (p->icon[0] != '\0' && resolve(base, p->icon, abs, sizeof(abs))) {
             ksnprintf(p->icon, sizeof(p->icon), "%s", abs);
         }
     }
@@ -438,11 +475,8 @@ int pkg_available(pkg_list_t *out)
     pkg_list_t   all = { 0 };
     vfs_node_t  *dir;
     vfs_dirent_t e;
-    if (vfs_lookup(INDEXES, NULL, &dir) != VFS_OK) {
-        return 0;
-    }
     /* In the sources' order: 0.txt, 1.txt ... */
-    for (int k = 0; k < PKG_SOURCES_MAX; k++) {
+    for (int k = 0; k < PKG_SOURCES_MAX && vfs_lookup(INDEXES, NULL, &dir) == VFS_OK; k++) {
         int found = 0;
         for (uint64_t i = 0; vfs_readdir(dir, i, &e) > 0; i++) {
             char want[16];
@@ -471,6 +505,15 @@ int pkg_available(pkg_list_t *out)
         parse_index(body, len - (uint64_t)(body - data), base, &all);
         kfree(data);
     }
+    /* What came with nyrf, last: a source's own copy is the one taken. */
+    {
+        char    *data;
+        uint64_t len;
+        if (vfs_read_file(PKG_BUILTIN, NULL, &data, &len) == VFS_OK) {
+            parse_index(data, (size_t)len, "file:" PKG_BUILTIN, &all);
+            kfree(data);
+        }
+    }
     /* One of each name: the newest, the first source's when equal. */
     for (int i = 0; i < all.n; i++) {
         pkg_info_t *have = (pkg_info_t *)pkg_find(out, all.p[i].name);
@@ -485,6 +528,20 @@ int pkg_available(pkg_list_t *out)
     }
     pkg_list_free(&all);
     return out->n;
+}
+
+int pkg_builtin(void)
+{
+    char    *data;
+    uint64_t len;
+    if (vfs_read_file(PKG_BUILTIN, NULL, &data, &len) != VFS_OK) {
+        return 0;
+    }
+    pkg_list_t l = { 0 };
+    const int  n = parse_index(data, (size_t)len, "file:" PKG_BUILTIN, &l);
+    pkg_list_free(&l);
+    kfree(data);
+    return n;
 }
 
 void pkg_icon_path(const char *name, char *out, size_t cap)
