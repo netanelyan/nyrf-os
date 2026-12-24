@@ -652,6 +652,9 @@ int putchar(int c)
 
 int readline(char *buf, size_t cap)
 {
+    if (isatty(0)) {
+        return readline_edit(buf, cap); /* userland/lib/readline.c */
+    }
     const long n = read(0, buf, cap - 1);
     if (n <= 0) {
         return -1;

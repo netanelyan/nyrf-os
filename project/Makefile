@@ -241,9 +241,16 @@ USER_CFLAGS  := -std=c11 -Wall -Wextra -O2 -ffreestanding -fno-builtin \
                 -fno-stack-protector -fno-stack-check -fno-pic -fno-pie \
                 -msse2 -mfpmath=sse -fno-math-errno -Iuserland/include
 USER_LINK     = $(subst kernel/link.ld,userland/user.ld,$(KERNEL_LINK))
-USER_LIB_OBJ := $(BUILD)/userland/lib/crt0.asm.o $(BUILD)/user/lib/libc.o $(BUILD)/user/lib/math.o
+USER_LIB_OBJ := $(BUILD)/userland/lib/crt0.asm.o $(BUILD)/user/lib/libc.o $(BUILD)/user/lib/math.o \
+                $(BUILD)/user/lib/readline.o
 USER_PROGS   := $(basename $(notdir $(wildcard userland/bin/*.c)))
 USER_BINS    := $(USER_PROGS:%=$(BUILD)/userroot/bin/%)
+# Python and Lua, interpreters of our own: too big for one file, each is
+# userland/<name>/*.c over the layer both stand on (userland/lang/).
+LANG_PROGS   := python lua
+LANG_COMMON  := $(patsubst userland/%.c,$(BUILD)/user/%.o,$(wildcard userland/lang/*.c))
+LANG_OBJ      = $(patsubst userland/%.c,$(BUILD)/user/%.o,$(wildcard userland/$(1)/*.c)) $(LANG_COMMON)
+USER_BINS    += $(LANG_PROGS:%=$(BUILD)/userroot/bin/%)
 # The programs cc can compile on nyrf itself, their source in /usr/src.
 CC_SOURCES   := hello primes guess words dirtree snake sysinfo sysbench fault fstest
 CC_SRC_FILES := $(CC_SOURCES:%=$(BUILD)/userroot/usr/src/%.c)
@@ -259,6 +266,16 @@ $(BUILD)/user/%.o: userland/%.c userland/include/nyrf.h
 $(BUILD)/userroot/bin/%: $(BUILD)/user/bin/%.o $(USER_LIB_OBJ) userland/user.ld
 	@mkdir -p $(dir $@)
 	$(USER_LINK) -o $@ $(USER_LIB_OBJ) $<
+
+$(BUILD)/userroot/bin/python: $(call LANG_OBJ,python) $(USER_LIB_OBJ) userland/user.ld
+	@mkdir -p $(dir $@)
+	$(USER_LINK) -o $@ $(USER_LIB_OBJ) $(call LANG_OBJ,python)
+
+$(BUILD)/userroot/bin/lua: $(call LANG_OBJ,lua) $(USER_LIB_OBJ) userland/user.ld
+	@mkdir -p $(dir $@)
+	$(USER_LINK) -o $@ $(USER_LIB_OBJ) $(call LANG_OBJ,lua)
+
+-include $(patsubst %.o,%.d,$(call LANG_OBJ,python) $(call LANG_OBJ,lua))
 
 $(INITRD): $(ROOTFS_FILES) $(USER_BINS) $(CC_SRC_FILES)
 	@mkdir -p $(BUILD) $(BUILD)/userroot

@@ -19,6 +19,9 @@
 #define KEY_DOWN  0x101
 #define KEY_LEFT  0x102
 #define KEY_RIGHT 0x103
+#define KEY_HOME   0x104
+#define KEY_END    0x105
+#define KEY_DELETE 0x106
 
 typedef struct {
     char     name[64];
@@ -108,8 +111,13 @@ int  snprintf(char *buf, size_t cap, const char *fmt, ...);
 int  printf(const char *fmt, ...);
 int  puts(const char *s);
 int  putchar(int c);
-/* A line from the terminal, without its newline: its length; -1 at the end. */
+/* A line from the terminal, without its newline: its length; -1 at the end.
+ * On the terminal itself the line can be edited - Left, Right, Home, End,
+ * Backspace, Delete, Ctrl+U/K/W - and Up and Down bring back the lines
+ * entered before (userland/lib/readline.c); from a pipe or a file it is
+ * the next line as it is. */
 int  readline(char *buf, size_t cap);
+int  readline_edit(char *buf, size_t cap); /* the terminal's half of readline */
 
 uint32_t rand(void);
 void     srand(uint32_t seed);
