@@ -811,8 +811,75 @@ time or all), highlighting for C, shell and Markdown, undo and redo,
 sharing the terminal's clipboard; Viewer, for pictures; Monitor (load over
 the last minute, every task's share, the timer's health); Settings (dark or
 light, wallpaper, accent colour, the terminal's theme, size and prompt,
-the screen's size and scale - kept in `~/.config/desktop`); Feeds; Music;
-Weather; Clock; Calculator; About; and Comet.
+the screen's size and scale - kept in `~/.config/desktop`); Claude; Feeds;
+Music; Weather; Clock; Calculator; About; and Comet.
+
+**Claude** ([`app_claude.c`](kernel/gui/app_claude.c)) is a chat with
+Claude, on the client in [`kernel/net/claude.c`](kernel/net/claude.c). It
+signs in with an **API key from console.anthropic.com**: a claude.ai Pro or
+Max subscription cannot be used, because Anthropic lets only its own apps
+sign in with one, so a program of our own uses the API, which is billed by
+use. With no key the app opens on a page that says so, with a field to
+paste the key into (Ctrl+V, or the middle button), Test and save (it asks
+`GET /v1/models`, which costs nothing) and a button that opens
+console.anthropic.com in Web. `claude key sk-ant-...` in the shell does the
+same, and Settings has a Claude page: the key, Sign out, and the model and
+effort new chats start with.
+- **Chats** are listed down the side by day (Today, Yesterday, Previous 7
+  days...), with New chat (Ctrl+N) and a search over titles and words
+  (Ctrl+K). A right click renames or deletes one; a double click renames.
+  A chat is named from its first message.
+- **Writing.** The box grows with what is written; Enter sends, Shift+Enter
+  starts a line. + attaches files from a picker: a text file goes in the
+  message as text, a PNG or JPEG as an image block, base64 - halved and
+  re-encoded first if it is over the API's 5 MB. Up in an empty box edits
+  the last message.
+- **Answers** stream in as they are written, laid out from their Markdown
+  ([`markdown.c`](kernel/gui/markdown.c)): headings, bold, italic, struck,
+  lists nested by indenting, quotes, tables with their alignment, rules,
+  links (opened in Web), inline code, and fenced code coloured by language
+  with a Copy button. Esc or the square stops one; what came is kept.
+  Each answer can be copied; the last can be regenerated; under it are the
+  model that wrote it and its tokens in and out, and the bar at the top says
+  how many the chat holds.
+- **Per chat**: the model (Opus 5.5, the default, Sonnet 5.5, Haiku 4.5 or
+  Fable 5.1), the effort (default, low ... max; Haiku takes none) and
+  Instructions, the system prompt.
+- **When it goes wrong** the chat says what happened and what to do: no
+  network, a key refused (with Change key), rate limited, overloaded, a
+  refusal (`stop_reason` "refusal", with the API's explanation), or
+  stopped before anything came; Retry asks again.
+- **Kept** in `~/.config/claude/chats/`, a file a chat: one JSON object a
+  line, the first saying what the chat is, each next one a turn. Claude's
+  turns keep the content blocks the reply came with, thinking blocks and
+  their signatures among them, so the next request sends them back byte for
+  byte. The history only grows at its end: regenerating drops the last
+  answer, editing drops the last message and what follows, and nothing in
+  the middle is ever rewritten - which is what keeps those signatures
+  valid. Two messages of the person's in a row, when the first had no
+  answer, go as one turn. (The key moved from the file `~/.config/claude`
+  to `~/.config/claude/config`, read from the old place once.)
+
+The answer is fetched by a task of its own, which copies the chat's turns
+and streams the text into a buffer; the window takes what has come every
+50 ms and lays the answer out again at most ten times a second.
+[`tools/mock_claude.py`](tools/mock_claude.py) stands in for the API in
+tests: streaming, signed thinking, a refused key, a refusal, a long or slow
+answer, an answer using most of Markdown, and pictures described back.
+Every screen above was checked against it under QEMU; no request was made
+to Anthropic.
+
+**Markdown and text fields** are shared pieces: `md_layout()` turns
+Markdown into runs and boxes at a width once, and `md_draw()` and
+`md_hit()` draw them and find a link or a Copy button under the pointer, so
+another app can show Markdown in a few lines. A fence left open, as in an
+answer half written, is code to the end. Every prefix of a long sample was
+laid out on the host at four widths, as a stream would, with no hang.
+[`field.c`](kernel/gui/field.c) is a text field of one line or several,
+wrapped where it is drawn: selection with Shift and the mouse, words with
+Ctrl, the terminal's clipboard, and dots for a key. Text can be italic now
+(`TEXT_ITALIC`): no italic face ships, so the outlines are leant by 12
+degrees as they are drawn, and cached apart.
 
 **Feeds** puts the news from the sites you follow into one list, newest
 first. A feed is any address that answers with RSS 2.0, RSS 1.0 (RDF) or

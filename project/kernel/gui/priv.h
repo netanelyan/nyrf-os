@@ -106,6 +106,9 @@ void switcher_paint(canvas_t *c);
 #define ICON_MUSIC    17
 #define ICON_CLOCK    18
 #define ICON_FEEDS    19
+#define ICON_CLAUDE   21
+#define ICON_STORE    22
+#define ICON_SPOTIFY  23
 #define ICON_APP      24 /* a program's window with no icon of its own */
 #define ICON_COUNT    25
 #define ICON_PICTURES 64 /* and up: pictures, icon_register()'s */
@@ -155,6 +158,7 @@ int        music_handles(const char *name);
 void       music_open_path(const char *path);
 int        music_status(char *title, size_t tcap, char *artist, size_t acap, int *playing, uint32_t *color);
 void       music_command(int what); /* 0 play or pause, 1 next, -1 previous */
+void       claude_signin(void);      /* Claude, open at its page for the API key */
 
 /* -- alarms.c: alarms and the countdown, kept by the desktop ----------------------------- */
 

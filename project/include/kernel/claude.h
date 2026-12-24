@@ -9,8 +9,9 @@
  * the next turn of a conversation has to send those back unchanged.
  *
  * It signs in with an API key from console.anthropic.com, kept in
- * ~/.config/claude. A claude.ai subscription has no way in for a program
- * of our own: Anthropic's sign-in for those is for its own apps.
+ * ~/.config/claude/config (the chat app keeps its conversations beside it,
+ * in chats/). A claude.ai subscription has no way in for a program of our
+ * own: Anthropic's sign-in for those is for its own apps.
  *
  * Calls wait on the network: run them on a task that may block, never the
  * desktop's. */
@@ -22,7 +23,8 @@
 
 #define CLAUDE_MODEL    "claude-opus-5-5"
 #define CLAUDE_BASE     "https://api.anthropic.com"
-#define CLAUDE_CONFIG   "/home/root/.config/claude"
+#define CLAUDE_DIR      "/home/root/.config/claude"
+#define CLAUDE_CONFIG   CLAUDE_DIR "/config" /* was CLAUDE_DIR itself, a file: read and moved */
 
 typedef struct {
     char key[256];          /* x-api-key; empty until signed in */
@@ -41,9 +43,11 @@ void claude_key_hint(const claude_config_t *c, char *out, size_t cap);
 #define CLAUDE_USER      0
 #define CLAUDE_ASSISTANT 1
 
-/* One turn of a conversation. A user's is text; a model's is the content
- * its reply came back with (claude_reply_t.content), or plain text when
- * there is none - a reply cut off before it finished, say. */
+/* One turn of a conversation. A user's is text, or content blocks - a
+ * picture and the words about it - when its content is a JSON array; a
+ * model's is the content its reply came back with (claude_reply_t.content),
+ * or plain text when there is none - a reply cut off before it finished,
+ * say. Either way content, when it starts with '[', is sent as it is. */
 typedef struct {
     int         role;
     const char *text;

@@ -103,6 +103,9 @@ project/
     ├── gui/launcher.c, icons.c, widgets.c   search; icons; shared widgets
     ├── gui/switcher.c            Alt+Tab: every window as it looks, to pick from
     ├── gui/app_web.c             Web: the browser
+    ├── gui/app_claude.c          Claude: chats over the API, streamed, kept per chat
+    ├── gui/markdown.c            Markdown laid out into runs and boxes, drawn, hit-tested
+    ├── gui/field.c               text fields, one line or several, wrapped
     ├── gui/app_*.c               Terminal, Files, Text, Viewer, Monitor,
     │                             Settings, Calculator, About, Comet
     ├── lib/string.c, fmt.c       mem*/str* and a freestanding vsnprintf
