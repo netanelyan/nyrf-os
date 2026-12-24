@@ -504,8 +504,7 @@ static int point_from(const curve_t *c, point_t *pt, const uint32_t *x, const ui
     return cmp(lhs, rhs, c->len) == 0;
 }
 
-int ecdsa_verify(int which, const uint8_t *point, size_t plen, const uint8_t *digest, size_t dlen, const uint8_t *r,
-                 size_t rlen, const uint8_t *s, size_t slen)
+static const curve_t *curve_of(int which)
 {
     static curve_t curve[2];
     static int     ready[2];
@@ -514,13 +513,90 @@ int ecdsa_verify(int which, const uint8_t *point, size_t plen, const uint8_t *di
         /* Set up aside, then copied: whoever else is here first sees it whole or not at all. */
         curve_t fresh;
         if (!curve_setup(&fresh, which)) {
-            return 0;
+            return NULL;
         }
         curve[ci] = fresh;
         __asm__ volatile("" ::: "memory");
         ready[ci] = 1;
     }
-    const curve_t *c  = &curve[ci];
+    return &curve[ci];
+}
+
+/* k times p, into affine x and y (out of Montgomery form): 0 at infinity. */
+static int scalar_mul(const curve_t *c, const uint32_t *k, const point_t *p, uint32_t *x, uint32_t *y)
+{
+    const int n = c->len;
+    point_t   acc;
+    memset(&acc, 0, sizeof(acc));
+    for (int i = bits_of(k, n) - 1; i >= 0; i--) {
+        point_double(c, &acc, &acc);
+        if ((k[i / 32] >> (i % 32)) & 1) {
+            point_add(c, &acc, &acc, p);
+        }
+    }
+    if (is_zero(acc.z, n)) {
+        return 0;
+    }
+    uint32_t zi[EW], z2[EW], pm2[EW], two[EW] = { 2 };
+    sub_from(pm2, c->fp.m, two, n);
+    mont_pow(&c->fp, zi, acc.z, pm2, n);
+    fmul(c, z2, zi, zi);
+    fmul(c, x, acc.x, z2);
+    fmul(c, z2, z2, zi);
+    fmul(c, y, acc.y, z2);
+    from_mont(&c->fp, x, x);
+    from_mont(&c->fp, y, y);
+    return 1;
+}
+
+void ecdh_p256_public(uint8_t priv[32], uint8_t pub[65])
+{
+    const curve_t *c = curve_of(CURVE_P256);
+    uint32_t       k[EW] = { 0 }, gx[EW], gy[EW], x[EW], y[EW];
+    point_t        g;
+    from_bytes(k, 8, priv, 32);
+    while (cmp(k, c->fn.m, 8) >= 0 || is_zero(k, 8)) {
+        k[0] ^= 1; /* in [1, n-1]: almost never needed */
+        if (cmp(k, c->fn.m, 8) >= 0) {
+            sub_from(k, k, c->fn.m, 8);
+        }
+    }
+    to_bytes(k, 8, priv, 32);
+    from_hex(gx, 8, curves[0].gx);
+    from_hex(gy, 8, curves[0].gy);
+    point_from(c, &g, gx, gy);
+    scalar_mul(c, k, &g, x, y);
+    pub[0] = 4;
+    to_bytes(x, 8, pub + 1, 32);
+    to_bytes(y, 8, pub + 33, 32);
+}
+
+int ecdh_p256_shared(const uint8_t priv[32], const uint8_t *peer, size_t plen, uint8_t shared[32])
+{
+    const curve_t *c = curve_of(CURVE_P256);
+    uint32_t       k[EW] = { 0 }, px[EW], py[EW], x[EW], y[EW];
+    point_t        q;
+    if (c == NULL || plen != 65 || peer[0] != 4) {
+        return 0;
+    }
+    from_bytes(k, 8, priv, 32);
+    from_bytes(px, 8, peer + 1, 32);
+    from_bytes(py, 8, peer + 33, 32);
+    if (!point_from(c, &q, px, py) || !scalar_mul(c, k, &q, x, y)) {
+        return 0; /* not on the curve: a small-subgroup trick, or garbage */
+    }
+    to_bytes(x, 8, shared, 32);
+    return 1;
+}
+
+int ecdsa_verify(int which, const uint8_t *point, size_t plen, const uint8_t *digest, size_t dlen, const uint8_t *r,
+                 size_t rlen, const uint8_t *s, size_t slen)
+{
+    const int      ci = which == CURVE_P256 ? 0 : 1;
+    const curve_t *c  = curve_of(which);
+    if (c == NULL) {
+        return 0;
+    }
     const int      n  = c->len;
     const size_t   nb = (size_t)n * 4;
     while (rlen > 0 && r[0] == 0) {

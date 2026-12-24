@@ -393,19 +393,22 @@ static int same(const der_t *a, const der_t *b)
 
 int x509_check_chain(const cert_t *chain, int n, const char *host, uint64_t now);
 
-int x509_check_server(const uint8_t *list, size_t len, const char *host, const uint8_t alg[2], const uint8_t *sig,
-                      size_t siglen, const uint8_t th[32])
+int x509_check_signed(const uint8_t *list, size_t len, int tls12, const char *host, const uint8_t alg[2],
+                      const uint8_t *sig, size_t siglen, const uint8_t *content, size_t clen)
 {
     if (load_roots() <= 0) {
         return fail("no root certificates to check against (" ROOTS_FILE ")");
     }
-    /* certificate_request_context, then the list: each a certificate and its extensions. */
+    /* TLS 1.3's: certificate_request_context, then the list, each a
+     * certificate and its extensions. TLS 1.2's: the list, certificates alone. */
     der_t in = { list, len };
     if (in.n < 4) {
         return fail("an empty certificate list");
     }
-    const size_t ctx = in.p[0];
-    in.p += 1 + ctx, in.n -= 1 + ctx;
+    if (!tls12) {
+        const size_t ctx = in.p[0];
+        in.p += 1 + ctx, in.n -= 1 + ctx;
+    }
     if (in.n < 3) {
         return fail("an empty certificate list");
     }
@@ -416,15 +419,19 @@ int x509_check_server(const uint8_t *list, size_t len, const char *host, const u
     int    nc = 0;
     for (size_t at = 0; at + 3 <= total && nc < CHAIN_MAX;) {
         const size_t cl = (size_t)in.p[at] << 16 | (size_t)in.p[at + 1] << 8 | in.p[at + 2];
-        if (at + 3 + cl + 2 > total) {
+        if (at + 3 + cl + (tls12 ? 0 : 2) > total) {
             break;
         }
         if (!parse(in.p + at + 3, cl, &local[nc])) {
             return fail("a certificate that does not parse");
         }
         nc++;
-        const size_t el = (size_t)in.p[at + 3 + cl] << 8 | in.p[at + 3 + cl + 1];
-        at += 3 + cl + 2 + el;
+        if (tls12) {
+            at += 3 + cl;
+        } else {
+            const size_t el = (size_t)in.p[at + 3 + cl] << 8 | in.p[at + 3 + cl + 1];
+            at += 3 + cl + 2 + el;
+        }
     }
     if (nc == 0) {
         return fail("no certificate");
@@ -433,25 +440,26 @@ int x509_check_server(const uint8_t *list, size_t len, const char *host, const u
         return -1;
     }
 
-    /* The handshake, signed with the first certificate's key. */
-    uint8_t content[64 + 34 + 32];
-    memset(content, 0x20, 64);
-    memcpy(content + 64, "TLS 1.3, server CertificateVerify", 33);
-    content[97] = 0;
-    memcpy(content + 98, th, 32);
+    /* What the server signed - the handshake, or TLS 1.2's key exchange - with the first certificate's key. */
     const cert_t  *leaf = &local[0];
     const uint16_t a    = (uint16_t)(alg[0] << 8 | alg[1]);
     uint8_t        digest[64];
     int            ok = 0;
-    if (a == 0x0403 || a == 0x0503 || a == 0x0603) {
+    if (tls12 && (a == 0x0401 || a == 0x0501 || a == 0x0601)) {
+        /* PKCS#1 v1.5: TLS 1.2 has it for this, TLS 1.3 only in certificates. */
+        const int hash = a == 0x0401 ? HASH_SHA256 : a == 0x0501 ? HASH_SHA384 : HASH_SHA512;
+        hash_of(hash, content, clen, digest);
+        ok = leaf->key == KEY_RSA &&
+             rsa_verify_pkcs1(leaf->rsa_n.p, leaf->rsa_n.n, leaf->rsa_e.p, leaf->rsa_e.n, hash, digest, sig, siglen);
+    } else if (a == 0x0403 || a == 0x0503 || a == 0x0603) {
         const int hash = a == 0x0403 ? HASH_SHA256 : a == 0x0503 ? HASH_SHA384 : HASH_SHA512;
-        const size_t dl = hash_of(hash, content, sizeof(content), digest);
+        const size_t dl = hash_of(hash, content, clen, digest);
         der_t s = { sig, siglen }, seq, r, ss;
         ok = leaf->key == KEY_EC && next(&s, 0x30, &seq, NULL) && next(&seq, 0x02, &r, NULL) && next(&seq, 0x02, &ss, NULL) &&
              ecdsa_verify(leaf->curve, leaf->point.p, leaf->point.n, digest, dl, r.p, r.n, ss.p, ss.n);
     } else if (a == 0x0804 || a == 0x0805 || a == 0x0806) {
         const int hash = a == 0x0804 ? HASH_SHA256 : a == 0x0805 ? HASH_SHA384 : HASH_SHA512;
-        hash_of(hash, content, sizeof(content), digest);
+        hash_of(hash, content, clen, digest);
         ok = leaf->key == KEY_RSA &&
              rsa_verify_pss(leaf->rsa_n.p, leaf->rsa_n.n, leaf->rsa_e.p, leaf->rsa_e.n, hash, digest, sig, siglen);
     } else {
@@ -462,6 +470,18 @@ int x509_check_server(const uint8_t *list, size_t len, const char *host, const u
     }
     ksnprintf(why_text, sizeof(why_text), "verified");
     return 0;
+}
+
+int x509_check_server(const uint8_t *list, size_t len, const char *host, const uint8_t alg[2], const uint8_t *sig,
+                      size_t siglen, const uint8_t th[32])
+{
+    /* TLS 1.3's CertificateVerify signs 64 spaces, a context string, a zero, the transcript's hash. */
+    uint8_t content[64 + 34 + 32];
+    memset(content, 0x20, 64);
+    memcpy(content + 64, "TLS 1.3, server CertificateVerify", 33);
+    content[97] = 0;
+    memcpy(content + 98, th, 32);
+    return x509_check_signed(list, len, 0, host, alg, sig, siglen, content, sizeof(content));
 }
 
 /* The chain, from the server's certificate to one of the roots. */

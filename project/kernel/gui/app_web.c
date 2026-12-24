@@ -11,7 +11,7 @@
  * script and keeps no history, or wherever an address is typed. There is
  * no JavaScript, no cookie store, nothing written about where it has been.
  *
- * The address bar tells how a page came: a green lock when TLS 1.3 and its
+ * The address bar tells how a page came: a green lock when TLS (1.3 or 1.2) and its
  * certificate checked out, an orange one - and a line under the toolbar
  * saying why - when the certificate did not, none for plain HTTP.
  *
@@ -105,7 +105,7 @@ static const char start_page[] =
     "<a href=\"https://www.kernel.org/\">kernel.org</a>"
     "<a href=\"https://example.com/\">Example</a>"
     "</div>"
-    "<p class=foot>nyrf Web &middot; no scripts, no cookies, no history kept &middot; TLS 1.3 with certificates checked</p>"
+    "<p class=foot>nyrf Web &middot; no scripts, no cookies, no history kept &middot; TLS 1.3 and 1.2, certificates checked</p>"
     "</div></body></html>";
 
 static void escape_into(char *out, size_t cap, const char *s);

@@ -1,9 +1,13 @@
-/* TLS 1.3, the client side (RFC 8446). See include/kernel/http.h.
+/* TLS 1.3, the client side (RFC 8446), and TLS 1.2 (RFC 5246) for the
+ * servers that have nothing newer. See include/kernel/http.h.
  *
- * One key exchange, X25519, and two cipher suites, TLS_AES_128_GCM_SHA256
- * and TLS_CHACHA20_POLY1305_SHA256 - every TLS 1.3 server has the first,
- * and almost all the second. No resumption, no early data, no client
- * certificates (asked for one, it sends none, as the protocol allows).
+ * One key exchange, X25519, and two ciphers, AES-128-GCM and
+ * ChaCha20-Poly1305: TLS_AES_128_GCM_SHA256 and TLS_CHACHA20_POLY1305_SHA256
+ * in 1.3; in 1.2, ECDHE with an RSA or ECDSA certificate and the same two
+ * (RFC 5289, 7905), the extended master secret (RFC 7627) when the server
+ * has it, and the 1.3 server's downgrade sentinel refused. No resumption,
+ * no early data, no renegotiation, no client certificates (asked for one,
+ * it sends none, as the protocol allows).
  *
  * The server's certificate chain and its CertificateVerify signature are
  * checked by x509.c - RSA and ECDSA keys, chains to Mozilla's roots, the
@@ -16,6 +20,7 @@
 #include <kernel/heap.h>
 #include <kernel/http.h>
 #include <kernel/net.h>
+#include <kernel/pubkey.h>
 #include <kernel/serial.h>
 #include <kernel/string.h>
 #include <kernel/timer.h>
@@ -31,6 +36,11 @@
 
 #define SUITE_AES128 0x1301
 #define SUITE_CHACHA 0x1303
+/* TLS 1.2's: ECDHE, then the certificate's kind, then the cipher. */
+#define SUITE12_ECDSA_AES128 0xC02B
+#define SUITE12_RSA_AES128   0xC02F
+#define SUITE12_ECDSA_CHACHA 0xCCA9
+#define SUITE12_RSA_CHACHA   0xCCA8
 
 typedef struct {
     int         on;
@@ -42,6 +52,9 @@ typedef struct {
 struct tls {
     int      sock;
     int      suite;
+    int      v12;      /* TLS 1.2, not 1.3 */
+    int      aes;      /* the cipher: AES-128-GCM, else ChaCha20-Poly1305 */
+    dir_t    rd_next;  /* 1.2: the read keys, on at the server's ChangeCipherSpec */
     int      verified;
     int      eof;
     dir_t    rd, wr;
@@ -102,6 +115,46 @@ static void set_keys(tls_t *t, dir_t *d, const uint8_t secret[32])
     d->on  = 1;
 }
 
+/* TLS 1.2's PRF: P_SHA256 of the secret over label and seed. */
+static void prf12(const uint8_t *secret, size_t slen, const char *label, const uint8_t *seed, size_t seedlen,
+                  uint8_t *out, size_t olen)
+{
+    uint8_t      ls[96], a[32], buf[32 + 96], p[32];
+    const size_t ll = strlen(label), n = ll + seedlen;
+    memcpy(ls, label, ll);
+    memcpy(ls + ll, seed, seedlen);
+    hmac_sha256(secret, slen, ls, n, a); /* A(1) */
+    while (olen > 0) {
+        memcpy(buf, a, 32);
+        memcpy(buf + 32, ls, n);
+        hmac_sha256(secret, slen, buf, 32 + n, p);
+        const size_t k = olen < 32 ? olen : 32;
+        memcpy(out, p, k);
+        out += k, olen -= k;
+        hmac_sha256(secret, slen, a, 32, a);
+    }
+}
+
+static void set_keys12(tls_t *t, dir_t *d, const uint8_t *key, const uint8_t *iv)
+{
+    memset(d, 0, sizeof(*d));
+    memcpy(d->key, key, t->aes ? 16 : 32);
+    memcpy(d->iv, iv, t->aes ? 4 : 12);
+    if (t->aes) {
+        aes128gcm_init(&d->gcm, d->key);
+    }
+    d->on = 1;
+}
+
+/* 1.2's additional data: the sequence number, the type, the version, the plaintext's length. */
+static void aad12(const dir_t *d, uint8_t type, size_t len, uint8_t a[13])
+{
+    for (int i = 0; i < 8; i++) {
+        a[i] = (uint8_t)(d->seq >> (56 - 8 * i));
+    }
+    a[8] = type, a[9] = 3, a[10] = 3, a[11] = (uint8_t)(len >> 8), a[12] = (uint8_t)len;
+}
+
 static void nonce_of(const dir_t *d, uint8_t n[12])
 {
     memcpy(n, d->iv, 12);
@@ -122,10 +175,33 @@ static int send_record(tls_t *t, uint8_t type, const uint8_t *data, size_t len)
 {
     uint8_t *o = t->out;
     if (!t->wr.on) {
-        o[0] = type, o[1] = 3, o[2] = type == CT_HANDSHAKE ? 1 : 3;
+        /* The hello goes as 3.1, as everyone's does; after a 1.2 server's
+         * hello, its version: OpenSSL refuses anything else. */
+        o[0] = type, o[1] = 3, o[2] = type == CT_HANDSHAKE && !t->v12 ? 1 : 3;
         o[3] = (uint8_t)(len >> 8), o[4] = (uint8_t)len;
         memcpy(o + 5, data, len);
         return tcp_send(t->sock, o, 5 + len) < 0 ? -1 : 0;
+    }
+    if (t->v12) {
+        /* 1.2: AES-GCM's nonce is the salt and an explicit eight bytes - the
+         * sequence number - sent first; ChaCha20's is as in 1.3. */
+        uint8_t      a[13], n[12];
+        const size_t expl = t->aes ? 8 : 0, total = expl + len + 16;
+        aad12(&t->wr, type, len, a);
+        o[0] = type, o[1] = 3, o[2] = 3, o[3] = (uint8_t)(total >> 8), o[4] = (uint8_t)total;
+        uint8_t *p = o + 5 + expl;
+        memcpy(p, data, len);
+        if (t->aes) {
+            memcpy(n, t->wr.iv, 4);
+            memcpy(n + 4, a, 8);
+            memcpy(o + 5, a, 8);
+            aes128gcm_seal(&t->wr.gcm, n, a, 13, p, len, p);
+        } else {
+            nonce_of(&t->wr, n);
+            chacha20poly1305_seal(t->wr.key, n, a, 13, p, len, p);
+        }
+        t->wr.seq++;
+        return tcp_send(t->sock, o, 5 + total) < 0 ? -1 : 0;
     }
     /* Sealed: the content, then its real type; the header is the AAD. */
     const size_t inner = len + 1, total = inner + 16;
@@ -159,7 +235,30 @@ static int read_record(tls_t *t, uint64_t timeout_ms, char *err, size_t errcap)
             if (t->net_len >= 5 + len) {
                 uint8_t type = t->net[0];
                 size_t  n    = len;
-                if (t->rd.on && type == CT_APP) {
+                if (t->rd.on && t->v12 && type != CT_CCS) {
+                    const size_t expl = t->aes ? 8 : 0;
+                    if (len < expl + 16) {
+                        ksnprintf(err, errcap, "a record too short");
+                        return -1;
+                    }
+                    n = len - expl - 16;
+                    uint8_t a[13], nonce[12];
+                    aad12(&t->rd, type, n, a);
+                    int ok;
+                    if (t->aes) {
+                        memcpy(nonce, t->rd.iv, 4);
+                        memcpy(nonce + 4, t->net + 5, 8);
+                        ok = aes128gcm_open(&t->rd.gcm, nonce, a, 13, t->net + 5 + 8, len - 8, t->plain);
+                    } else {
+                        nonce_of(&t->rd, nonce);
+                        ok = chacha20poly1305_open(t->rd.key, nonce, a, 13, t->net + 5, len, t->plain);
+                    }
+                    if (!ok) {
+                        ksnprintf(err, errcap, "a record does not decrypt: damaged, or not from the server");
+                        return -1;
+                    }
+                    t->rd.seq++;
+                } else if (t->rd.on && type == CT_APP) {
                     uint8_t nonce[12];
                     nonce_of(&t->rd, nonce);
                     const int ok = t->suite == SUITE_AES128
@@ -254,7 +353,11 @@ static int next_message(tls_t *t, hs_t *h, uint8_t **msg, size_t *mlen, char *er
             return -1;
         }
         if (type == CT_CCS) {
-            continue; /* the compatibility one: nothing to do */
+            if (t->v12 && t->rd_next.on) {
+                t->rd      = t->rd_next; /* 1.2: what follows is sealed */
+                t->rd_next.on = 0;
+            }
+            continue; /* 1.3's is for compatibility: nothing to do */
         }
         if (type == CT_ALERT) {
             ksnprintf(err, errcap, "the server refused: %s", t->plain_len >= 2 ? alert_name(t->plain[1]) : "an alert");
@@ -275,16 +378,18 @@ static void consume(hs_t *h, size_t n)
     h->len -= n;
 }
 
-static size_t client_hello(uint8_t *m, const char *host, const uint8_t pub[32])
+static size_t client_hello(uint8_t *m, const char *host, const uint8_t pub[32], uint8_t client_random[32])
 {
     uint8_t random[64];
     random_bytes(random, sizeof(random));
+    memcpy(client_random, random, 32);
     size_t n = 4; /* the header, filled in last */
     m[n++] = 3, m[n++] = 3;
     memcpy(m + n, random, 32), n += 32;
     m[n++] = 32; /* a session id: middleboxes like one */
     memcpy(m + n, random + 32, 32), n += 32;
-    m[n++] = 0, m[n++] = 4, m[n++] = 0x13, m[n++] = 0x01, m[n++] = 0x13, m[n++] = 0x03;
+    static const uint8_t suites[] = { 0, 12, 0x13, 0x01, 0x13, 0x03, 0xC0, 0x2B, 0xC0, 0x2F, 0xCC, 0xA9, 0xCC, 0xA8 };
+    memcpy(m + n, suites, sizeof(suites)), n += sizeof(suites);
     m[n++] = 1, m[n++] = 0;
     const size_t ext_at = n;
     n += 2;
@@ -294,15 +399,18 @@ static size_t client_hello(uint8_t *m, const char *host, const uint8_t pub[32])
     m[n++] = (uint8_t)((hl + 3) >> 8), m[n++] = (uint8_t)(hl + 3), m[n++] = 0;
     m[n++] = (uint8_t)(hl >> 8), m[n++] = (uint8_t)hl;
     memcpy(m + n, host, hl), n += hl;
-    /* supported_groups: X25519 */
-    static const uint8_t groups[] = { 0, 10, 0, 4, 0, 2, 0, 0x1D };
+    /* supported_groups: X25519, then P-256 (which 1.2 servers may insist on) */
+    static const uint8_t groups[] = { 0, 10, 0, 6, 0, 4, 0, 0x1D, 0, 0x17 };
     memcpy(m + n, groups, sizeof(groups)), n += sizeof(groups);
     /* signature_algorithms */
     static const uint8_t sigs[] = { 0, 13, 0, 20, 0, 18, 4, 3, 8, 4, 4, 1, 5, 3, 8, 5, 5, 1, 8, 6, 6, 1, 8, 7 };
     memcpy(m + n, sigs, sizeof(sigs)), n += sizeof(sigs);
-    /* supported_versions: 1.3 */
-    static const uint8_t versions[] = { 0, 43, 0, 3, 2, 3, 4 };
+    /* supported_versions: 1.3, then 1.2 */
+    static const uint8_t versions[] = { 0, 43, 0, 5, 4, 3, 4, 3, 3 };
     memcpy(m + n, versions, sizeof(versions)), n += sizeof(versions);
+    /* For 1.2: ec_point_formats (uncompressed), extended_master_secret, renegotiation_info (none) */
+    static const uint8_t v12[] = { 0, 11, 0, 2, 1, 0, 0, 23, 0, 0, 0xFF, 0x01, 0, 1, 0 };
+    memcpy(m + n, v12, sizeof(v12)), n += sizeof(v12);
     /* psk_key_exchange_modes */
     static const uint8_t psk[] = { 0, 45, 0, 2, 1, 1 };
     memcpy(m + n, psk, sizeof(psk)), n += sizeof(psk);
@@ -325,13 +433,15 @@ static const uint8_t hrr_random[32] = { 0xCF, 0x21, 0xAD, 0x74, 0xE5, 0x9A, 0x61
                                         0x02, 0x1E, 0x65, 0xB8, 0x91, 0xC2, 0xA2, 0x11, 0x16, 0x7A, 0xBB,
                                         0x8C, 0x5E, 0x07, 0x9E, 0x09, 0xE2, 0xC8, 0xA8, 0x33, 0x9C };
 
-static int server_hello(tls_t *t, const uint8_t *m, size_t n, uint8_t server_pub[32], char *err, size_t errcap)
+static int server_hello(tls_t *t, const uint8_t *m, size_t n, uint8_t server_pub[32], uint8_t server_random[32], int *ems,
+                        char *err, size_t errcap)
 {
     if (n < 4 + 38) {
         ksnprintf(err, errcap, "a ServerHello too short");
         return 0;
     }
     const uint8_t *p = m + 4, *end = m + n;
+    memcpy(server_random, p + 2, 32);
     if (memcmp(p + 2, hrr_random, 32) == 0) {
         ksnprintf(err, errcap, "the server wants a key exchange other than X25519");
         return 0;
@@ -351,14 +461,33 @@ static int server_hello(tls_t *t, const uint8_t *m, size_t n, uint8_t server_pub
         const uint8_t *v = p + 4;
         if (type == 43 && len == 2) {
             version = get16(v);
+        } else if (type == 23) {
+            *ems = 1;
         } else if (type == 51 && len >= 4 && get16(v) == 0x1D && get16(v + 2) == 32 && len >= 36) {
             memcpy(server_pub, v + 4, 32);
             share = 1;
         }
         p += 4 + len;
     }
+    if (version == 0 && get16(m + 4) == 0x0303) {
+        /* TLS 1.2 - unless the server can do 1.3 and something in the way
+         * took it out of the hello: then its random says so (RFC 8446 4.1.3). */
+        static const uint8_t downgrade[8] = { 0x44, 0x4F, 0x57, 0x4E, 0x47, 0x52, 0x44, 0x01 };
+        if (memcmp(server_random + 24, downgrade, 8) == 0) {
+            ksnprintf(err, errcap, "the hello was tampered with on the way: the server speaks TLS 1.3");
+            return 0;
+        }
+        if (t->suite != SUITE12_ECDSA_AES128 && t->suite != SUITE12_RSA_AES128 && t->suite != SUITE12_ECDSA_CHACHA &&
+            t->suite != SUITE12_RSA_CHACHA) {
+            ksnprintf(err, errcap, "the server chose a cipher this does not have");
+            return 0;
+        }
+        t->v12 = 1;
+        t->aes = t->suite == SUITE12_ECDSA_AES128 || t->suite == SUITE12_RSA_AES128;
+        return 1;
+    }
     if (version != 0x0304) {
-        ksnprintf(err, errcap, "the server does not speak TLS 1.3");
+        ksnprintf(err, errcap, "the server speaks neither TLS 1.3 nor 1.2");
         return 0;
     }
     if (t->suite != SUITE_AES128 && t->suite != SUITE_CHACHA) {
@@ -370,6 +499,151 @@ static int server_hello(tls_t *t, const uint8_t *m, size_t n, uint8_t server_pub
         return 0;
     }
     return 1;
+}
+
+/* TLS 1.2 after the ServerHello: the server's Certificate, ServerKeyExchange
+ * (its X25519 key, signed with the certificate's), perhaps a
+ * CertificateRequest, ServerHelloDone; the client's key, ChangeCipherSpec
+ * and Finished; the server's. 1 when it is done. */
+static int handshake12(tls_t *t, hs_t *h, sha256_t *transcript, const char *host, const uint8_t priv[32],
+                       const uint8_t pub[32], const uint8_t client_random[32], const uint8_t server_random[32], int ems,
+                       char *err, size_t errcap)
+{
+    uint8_t *msg, *certs = NULL, server_pub[65];
+    size_t   mlen, certs_len = 0;
+    int      have_key = 0, cert_requested = 0, ok = 0, p256 = 0;
+    for (;;) {
+        const int type = next_message(t, h, &msg, &mlen, err, errcap);
+        if (type < 0) {
+            goto out;
+        }
+        if (type == 11) {
+            kfree(certs);
+            certs = kmalloc(mlen);
+            if (certs != NULL) {
+                memcpy(certs, msg, mlen);
+                certs_len = mlen;
+            }
+        } else if (type == 12) {
+            /* curve_type 3 (named), X25519 or P-256, its key; then the signature over both randoms and these. */
+            const uint8_t *p = msg + 4;
+            p256             = mlen >= 4 + 4 + 65 + 4 && p[0] == 3 && get16(p + 1) == 0x17 && p[3] == 65;
+            if (!p256 && (mlen < 4 + 4 + 32 + 4 || p[0] != 3 || get16(p + 1) != 0x1D || p[3] != 32)) {
+                ksnprintf(err, errcap, "the server's key is on a curve this does not have");
+                goto out;
+            }
+            memcpy(server_pub, p + 4, p[3]);
+            const size_t   params = 4 + (size_t)p[3];
+            const uint8_t *sp     = p + params;
+            const size_t   slen   = get16(sp + 2);
+            if (4 + params + 4 + slen > mlen) {
+                ksnprintf(err, errcap, "a ServerKeyExchange cut short");
+                goto out;
+            }
+            uint8_t content[64 + 69];
+            memcpy(content, client_random, 32);
+            memcpy(content + 32, server_random, 32);
+            memcpy(content + 64, p, params);
+            if (certs != NULL) {
+                t->verified = x509_check_signed(certs + 4, certs_len - 4, 1, host, sp, sp + 4, slen, content, 64 + params) == 0;
+            }
+            serial_printf("[tls]   %s: %s, signed with %u, %s\n", host, tls_cipher(t), (unsigned)get16(sp),
+                          t->verified ? "verified" : x509_why());
+            have_key = 1;
+        } else if (type == 13) {
+            cert_requested = 1;
+        } else if (type == 14) {
+            sha256_update(transcript, msg, mlen);
+            consume(h, mlen);
+            break;
+        } else if (type != 22) { /* a CertificateStatus nobody asked for is let by */
+            ksnprintf(err, errcap, "the server sent something out of place in the handshake");
+            goto out;
+        }
+        sha256_update(transcript, msg, mlen);
+        consume(h, mlen);
+    }
+    if (!have_key) {
+        ksnprintf(err, errcap, "the server sent no key to agree on");
+        goto out;
+    }
+
+    /* Ours: no certificate if one was asked for, then the key. */
+    if (cert_requested) {
+        static const uint8_t no_cert[] = { 11, 0, 0, 3, 0, 0, 0 };
+        send_record(t, CT_HANDSHAKE, no_cert, sizeof(no_cert));
+        sha256_update(transcript, no_cert, sizeof(no_cert));
+    }
+    uint8_t      cke[4 + 1 + 65], shared[32], p256_priv[32];
+    const size_t kn = p256 ? 65 : 32;
+    cke[0] = 16, cke[1] = 0, cke[2] = 0, cke[3] = (uint8_t)(kn + 1), cke[4] = (uint8_t)kn;
+    if (p256) {
+        /* A P-256 key of our own for this one, and the secret is its x. */
+        random_bytes(p256_priv, 32);
+        ecdh_p256_public(p256_priv, cke + 5);
+        if (!ecdh_p256_shared(p256_priv, server_pub, 65, shared)) {
+            ksnprintf(err, errcap, "the server's P-256 key is not on the curve");
+            goto out;
+        }
+        memset(p256_priv, 0, sizeof(p256_priv));
+    } else {
+        memcpy(cke + 5, pub, 32);
+        x25519(shared, priv, server_pub);
+    }
+    send_record(t, CT_HANDSHAKE, cke, 5 + kn);
+    sha256_update(transcript, cke, 5 + kn);
+
+    /* The master secret: over the whole handshake so far if the server
+     * has the extended one, as it should; else over the two randoms. */
+    uint8_t master[48], seed[64], th[32], block[88];
+    if (ems) {
+        hash_now(transcript, th);
+        prf12(shared, 32, "extended master secret", th, 32, master, 48);
+    } else {
+        memcpy(seed, client_random, 32);
+        memcpy(seed + 32, server_random, 32);
+        prf12(shared, 32, "master secret", seed, 64, master, 48);
+    }
+    memcpy(seed, server_random, 32);
+    memcpy(seed + 32, client_random, 32);
+    prf12(master, 48, "key expansion", seed, 64, block, sizeof(block));
+    const size_t kl = t->aes ? 16 : 32, il = t->aes ? 4 : 12;
+    static const uint8_t ccs[] = { CT_CCS, 3, 3, 0, 1, 1 };
+    tcp_send(t->sock, ccs, sizeof(ccs));
+    set_keys12(t, &t->wr, block, block + 2 * kl);
+    set_keys12(t, &t->rd_next, block + kl, block + 2 * kl + il);
+
+    uint8_t fin[4 + 12];
+    hash_now(transcript, th);
+    fin[0] = 20, fin[1] = 0, fin[2] = 0, fin[3] = 12;
+    prf12(master, 48, "client finished", th, 32, fin + 4, 12);
+    if (send_record(t, CT_HANDSHAKE, fin, sizeof(fin)) != 0) {
+        ksnprintf(err, errcap, "the Finished could not be sent");
+        goto out;
+    }
+    sha256_update(transcript, fin, sizeof(fin));
+
+    /* The server's ChangeCipherSpec (next_message turns the read keys on), then its Finished. */
+    if (next_message(t, h, &msg, &mlen, err, errcap) != 20) {
+        if (err[0] == '\0') {
+            ksnprintf(err, errcap, "no Finished from the server");
+        }
+        goto out;
+    }
+    uint8_t want[12];
+    hash_now(transcript, th);
+    prf12(master, 48, "server finished", th, 32, want, 12);
+    if (mlen != 16 || !t->rd.on || memcmp(msg + 4, want, 12) != 0) {
+        ksnprintf(err, errcap, "the server's Finished does not check out");
+        goto out;
+    }
+    consume(h, mlen);
+    t->plain_off = t->plain_len = 0;
+    ok = 1;
+out:
+    memset(master, 0, sizeof(master));
+    kfree(certs);
+    return ok;
 }
 
 tls_t *tls_connect(int sock, const char *host, char *err, size_t errcap, uint64_t timeout_ms)
@@ -396,8 +670,9 @@ tls_t *tls_connect(int sock, const char *host, char *err, size_t errcap, uint64_
     static const uint8_t empty_hash[32] = { 0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4,
                                             0xc8, 0x99, 0x6f, 0xb9, 0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b,
                                             0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52, 0xb8, 0x55 };
-    uint8_t hello[512];
-    const size_t hn = client_hello(hello, host, pub);
+    uint8_t hello[512], client_random[32], server_random[32];
+    int     ems = 0;
+    const size_t hn = client_hello(hello, host, pub, client_random);
     sha256_update(&transcript, hello, hn);
     uint8_t *msg;
     size_t   mlen;
@@ -405,7 +680,8 @@ tls_t *tls_connect(int sock, const char *host, char *err, size_t errcap, uint64_
     if (!ok) {
         ksnprintf(err, errcap, "the hello could not be sent");
     }
-    ok = ok && next_message(t, &h, &msg, &mlen, err, errcap) == 2 && server_hello(t, msg, mlen, server_pub, err, errcap);
+    ok = ok && next_message(t, &h, &msg, &mlen, err, errcap) == 2 &&
+         server_hello(t, msg, mlen, server_pub, server_random, &ems, err, errcap);
     if (!ok) {
         if (err[0] == '\0') {
             ksnprintf(err, errcap, "no ServerHello");
@@ -414,6 +690,14 @@ tls_t *tls_connect(int sock, const char *host, char *err, size_t errcap, uint64_
     }
     sha256_update(&transcript, msg, mlen);
     consume(&h, mlen);
+    if (t->v12) {
+        if (!handshake12(t, &h, &transcript, host, priv, pub, client_random, server_random, ems, err, errcap)) {
+            goto fail;
+        }
+        kfree(h.buf);
+        memset(priv, 0, sizeof(priv));
+        return t;
+    }
 
     /* The key schedule, to the handshake's keys. */
     x25519(shared, priv, server_pub);
@@ -555,8 +839,9 @@ int64_t tls_read(tls_t *t, void *buf, size_t cap, uint64_t timeout_ms)
             return 0;
         }
         if (type == CT_HANDSHAKE) {
-            /* After the handshake: tickets, which are not used; or a key update. */
-            if (t->plain_len >= 4 && t->plain[0] == 24) {
+            /* After the handshake: tickets, which are not used; or a key update.
+             * In 1.2, a HelloRequest - renegotiation, which is not done. */
+            if (!t->v12 && t->plain_len >= 4 && t->plain[0] == 24) {
                 uint8_t next[32];
                 expand_label(t->s_ap, "traffic upd", NULL, 0, next, 32);
                 memcpy(t->s_ap, next, 32);
@@ -582,7 +867,14 @@ int tls_verified(const tls_t *t)
 
 const char *tls_cipher(const tls_t *t)
 {
-    return t->suite == SUITE_AES128 ? "TLS_AES_128_GCM_SHA256" : "TLS_CHACHA20_POLY1305_SHA256";
+    switch (t->suite) {
+    case SUITE_AES128: return "TLS 1.3, AES_128_GCM_SHA256";
+    case SUITE_CHACHA: return "TLS 1.3, CHACHA20_POLY1305_SHA256";
+    case SUITE12_ECDSA_AES128: return "TLS 1.2, ECDHE_ECDSA_WITH_AES_128_GCM_SHA256";
+    case SUITE12_RSA_AES128: return "TLS 1.2, ECDHE_RSA_WITH_AES_128_GCM_SHA256";
+    case SUITE12_ECDSA_CHACHA: return "TLS 1.2, ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256";
+    default: return "TLS 1.2, ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256";
+    }
 }
 
 void tls_close(tls_t *t)

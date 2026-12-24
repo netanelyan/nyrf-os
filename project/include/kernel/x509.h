@@ -18,6 +18,11 @@
  * it checks out; otherwise negative, and x509_why() says what did not. */
 int         x509_check_server(const uint8_t *list, size_t len, const char *host, const uint8_t alg[2],
                               const uint8_t *sig, size_t siglen, const uint8_t th[32]);
+/* The same for TLS 1.2: list as its Certificate message has it (tls12, no
+ * context and no extensions), and content what the ServerKeyExchange
+ * signed - the two randoms and the key's parameters. */
+int         x509_check_signed(const uint8_t *list, size_t len, int tls12, const char *host, const uint8_t alg[2],
+                              const uint8_t *sig, size_t siglen, const uint8_t *content, size_t clen);
 const char *x509_why(void);
 
 #endif /* NYRF_X509_H */

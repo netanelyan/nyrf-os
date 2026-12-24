@@ -539,6 +539,18 @@ frame up, with no code taken from anywhere.
   It was checked against the test vectors in RFC 5869, RFC 7748 and
   RFC 8439 and in the GCM specification, and against Python's hashlib.
   Wikipedia, GitHub and DuckDuckGo all load over it.
+- **TLS 1.2**, for the servers with nothing newer (xkcd.com, for one): the
+  same file, RFC 5246. It uses ECDHE over X25519 or, for servers that insist,
+  P-256, with an RSA or ECDSA certificate and AES-128-GCM or
+  ChaCha20-Poly1305 (RFC 5289 and 7905). It uses the extended master secret
+  (RFC 7627) when the server has it. A 1.3 server that answers 1.2 has its
+  downgrade sentinel checked, so a hello cut down on the way is refused.
+  The ServerKeyExchange's signature over both randoms and the key is checked
+  like CertificateVerify, PKCS#1 v1.5 included, since 1.2 allows it. P-256
+  Diffie-Hellman is a double-and-add over the ECDSA code's point
+  arithmetic. It was checked against a local Python server held to 1.2 and
+  P-256, with an RSA and an ECDSA certificate, and live against xkcd.com
+  and badssl.com's 1.2-only hosts.
 - **Certificates** ([`x509.c`](kernel/net/x509.c), on
   [`kernel/lib/pubkey.c`](kernel/lib/pubkey.c)): the server's chain is
   checked the way browsers check it. Each certificate must be signed by the
@@ -640,7 +652,7 @@ address bar searches when what is typed is not an address. Back, forward,
 reload and home all work, as do links, forms (GET and POST, with text
 fields, checkboxes, radios and selects), Ctrl+L, Alt+arrows and F5. A file
 that is not a page downloads into `~/Downloads`. The lock is green when TLS
-1.3 and the certificate both check out. It is orange when the certificate
+(1.3, or 1.2) and the certificate both check out. It is orange when the certificate
 does not, with a line saying why, and absent for plain HTTP.
 
 Up to eight pages open as tabs, each with its own history and its own load,
@@ -959,7 +971,7 @@ a calibration error that a 10 ms window cannot.
 | `kernel/arch/x86_64/smp.c`, `ap_boot.asm` | the other CPUs: started, and given programs |
 | `userland/` | the C library and the programs in `/bin` |
 | `kernel/web/html.c`, `css.c`, `layout.c` | the web engine: tree, styles, boxes |
-| `kernel/net/*.c`, `kernel/lib/crypto.c`, `pubkey.c` | the network stack, TLS 1.3, certificates |
+| `kernel/net/*.c`, `kernel/lib/crypto.c`, `pubkey.c` | the network stack, TLS 1.3 and 1.2, certificates |
 | `kernel/gui/gui.c`, `wm.c`, `desktop.c` | the compositor; windows; wallpaper, top bar, dock, toasts |
 | `kernel/gui/launcher.c`, `icons.c`, `widgets.c` | the launcher; icons; the pieces apps share |
 | `kernel/gui/app_*.c` | the apps, one file each |
