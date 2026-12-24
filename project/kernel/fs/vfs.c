@@ -87,10 +87,12 @@ static vfs_node_t *through_mounts(vfs_node_t *n)
 }
 
 /* The parent across mounts: a mounted root's parent is the parent of the
- * directory it covers. */
+ * directory it covers. A mounted root is any node that covers one - a
+ * filesystem's root, or a directory within one mounted by itself, as the
+ * system partition's \system is on /system (sysvol.c). */
 static vfs_node_t *parent_of(vfs_node_t *n)
 {
-    while (n->parent == NULL && n->covers != NULL) {
+    while (n->covers != NULL) {
         n = n->covers;
     }
     return n->parent != NULL ? through_mounts(n->parent) : n;
@@ -207,7 +209,7 @@ int vfs_path(vfs_node_t *n, char *buf, size_t cap)
     int         depth = 0;
     vfs_lock();
     for (vfs_node_t *c = n; depth < 64;) {
-        while (c->parent == NULL && c->covers != NULL) {
+        while (c->covers != NULL) {
             c = c->covers;
         }
         if (c->parent == NULL) {

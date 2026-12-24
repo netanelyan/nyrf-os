@@ -49,6 +49,7 @@
 #include <kernel/vfs.h>
 #include <kernel/gui.h>
 #include <kernel/disk.h>
+#include <kernel/sysvol.h>
 #include <kernel/net.h>
 #include <kernel/sound.h>
 #include <kernel/proc.h>
@@ -262,7 +263,10 @@ void kernel_main(boot_info_t *bi_phys)
     /* The filesystem: "/" in RAM, filled from the bootloader's initrd. */
     vfs_init(bi->initrd_ptr, bi->initrd_size);
 
-    /* The home directory as it was left, if a disk keeps it. */
+    /* The disks and their partitions; the system partition on /system, when
+     * nyrf was installed and booted from one; then the home directory as it
+     * was left, if a disk keeps it. */
+    sysvol_init(bi);
     persist_init();
     /* The folders a home has - on a disk kept from before they were thought of, too. */
     vfs_mkdir_p(NYSH_HOME "/Music", NULL);

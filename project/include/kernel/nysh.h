@@ -212,6 +212,10 @@ extern const command_t cmds_archive[];
 extern const int       cmds_archive_count;
 extern const command_t cmds_audio[];
 extern const int       cmds_audio_count;
+extern const command_t cmds_disk[];
+extern const int       cmds_disk_count;
+extern const command_t cmds_update[];
+extern const int       cmds_update_count;
 extern const int       cmds_edit_count;
 extern const int       cmds_fs_count;
 
