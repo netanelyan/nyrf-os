@@ -1,0 +1,89 @@
+false	test_errors.lua:5: simple
+false	no position
+false	table
+false	nil
+false	nil
+false	123
+false	test_errors.lua:12: from caller
+false	test_errors.lua:13: assertion failed!
+false	test_errors.lua:14: assert message
+true	passed
+3	v	m
+false	table	7
+false	custom error
+false	test_errors.lua:24: attempt to index a nil value (local 'x')
+false	test_errors.lua:25: attempt to index a nil value (global 'nothing')
+false	test_errors.lua:26: attempt to index a nil value (field 'a')
+false	test_errors.lua:27: attempt to call a nil value (global 'missing')
+false	test_errors.lua:28: attempt to call a nil value (field 'nofunc')
+false	test_errors.lua:29: attempt to call a nil value (method 'nomethod')
+false	test_errors.lua:30: attempt to perform arithmetic on a table value
+false	test_errors.lua:31: attempt to add a 'string' with a 'number'
+false	test_errors.lua:32: attempt to concatenate a table value
+false	test_errors.lua:33: attempt to concatenate a nil value (local 's')
+false	test_errors.lua:34: attempt to compare number with string
+false	test_errors.lua:35: attempt to compare two table values
+false	test_errors.lua:36: attempt to get length of a number value
+false	test_errors.lua:37: attempt to perform arithmetic on a nil value
+false	test_errors.lua:38: attempt to divide by zero
+false	test_errors.lua:39: attempt to perform 'n%0'
+false	test_errors.lua:40: number has no integer representation
+false	test_errors.lua:41: number (field 'huge') has no integer representation
+false	test_errors.lua:42: table index is nil
+false	test_errors.lua:43: bad argument #1 to 'sub' (string expected, got no value)
+false	test_errors.lua:44: attempt to call a nil value (method 'bad')
+false	test_errors.lua:45: in __index
+false	test_errors.lua:46: 'for' step is zero
+false	test_errors.lua:47: bad 'for' initial value (number expected, got table)
+false	test_errors.lua:48: invalid value (table) at index 2 in table for 'concat'
+false	test_errors.lua:49: wrong number of arguments to 'insert'
+false	test_errors.lua:50: bad argument #1 to 'ipairs' (value expected)
+false	test_errors.lua:51: bad argument #1 to 'tostring' (value expected)
+false	test_errors.lua:52: bad argument #2 to 'setmetatable' (nil or table expected, got number)
+false	test_errors.lua:53: bad argument #1 to 'char' (value out of range)
+false	test_errors.lua:54: bad argument #1 to 'random' (interval is empty)
+false	test_errors.lua:55: bad argument #1 to 'select' (index out of range)
+false	invalid key to 'next'
+true	false	inner
+false	re:x
+false	handled(test_errors.lua:61: boom)
+true	no error	2
+true	7
+test_errors.lua:64: traced	true
+4
+true
+false	test_errors.lua:72: co error
+dead
+nil	[string "return +"]:1: unexpected symbol near '+'
+nil	[string "x ="]:1: unexpected symbol near <eof>
+nil	[string "if true then"]:1: 'end' expected near <eof>
+nil	[string "for i=1,2 do"]:1: 'end' expected near <eof>
+nil	[string "local 1 = 2"]:1: <name> expected near '1'
+nil	[string "return 'unterminated"]:1: unfinished string near <eof>
+nil	[string "return [[unterminated"]:1: unfinished long string (starting at line 1) near <eof>
+nil	[string "goto missing"]:1: no visible label 'missing' for <goto> at line 1
+nil	[string "::l:: ::l::"]:1: label 'l' already defined on line 1
+nil	[string "break"]:1: break outside loop at line 1
+nil	[string "local x <const> = 1; x = 2"]:1: attempt to assign to const variable 'x'
+nil	[string "local a <foo> = 1"]:1: unknown attribute 'foo'
+function	nil
+nil	[string "function f() return ... end"]:1: cannot use '...' outside a vararg function near '...'
+nil	[string "x = }"]:1: unexpected symbol near '}'
+nil	[string "x = 1 1"]:1: unexpected symbol near '1'
+nil	[string "return 0x"]:1: malformed number near '0x'
+nil	[string "return 1e"]:1: malformed number near '1e'
+nil	[string "return '\q'"]:1: invalid escape sequence near ''\q'
+nil	[string "return '\300'"]:1: decimal escape too large near ''\300''
+nil	[string "(f)"]:1: syntax error near <eof>
+nil	[string "f() = 1"]:1: syntax error near '='
+function	nil
+nil	file.lua:1: syntax error near 'error'
+5	nil
+function	nil
+42
+false	chunk:1: inside loaded chunk
+5
+nil	9
+false	stack overflow
+index loop caught	false
+done done
