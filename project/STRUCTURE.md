@@ -111,9 +111,13 @@ project/
     ├── lib/string.c, fmt.c       mem*/str* and a freestanding vsnprintf
     ├── lib/zlib.c                inflate (raw, zlib, gzip), deflate, CRC-32, Adler-32
     ├── lib/crypto.c              SHA-2, HMAC, HKDF, X25519, ChaCha20-Poly1305, AES-GCM
+    ├── lib/pkg.c                 packages: indexes, download, SHA-256, unpack into ~/.local, records
+    ├── shell/cmd_pkg.c           pkg: update, search, info, install, remove, upgrade, list, source
     └── link.ld                   loaded at 0x100000, linked at
                                   0xFFFFFFFF80100000; section layout
-tools/                            check.py (the make check harness), bdf2c.py, homefs.py (reads home.img)
+tools/                            check.py (the make check harness), bdf2c.py, homefs.py (reads home.img),
+                                  mkpkg.py and pkgicons.py (make packages), mock_claude.py
+packages/                         a directory a package: PKG, src/, files/, icon.png (make packages)
 rootfs/                           the initrd: /etc/nyshrc, /home/root, the fonts
 userland/                         user programs: lib/ (crt0, libc), bin/ (into /bin)
 ```

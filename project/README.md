@@ -474,6 +474,60 @@ when a command is not a builtin: `hello`, or a path like `./a.out`.
   `mandel [x y zoom]` (the Mandelbrot set in colour, two pixels to a
   character), `fputest [copies [seconds]]` and `cc`.
 
+### Packages: `pkg`
+
+Programs that are not in the initrd come as packages
+([`kernel/lib/pkg.c`](kernel/lib/pkg.c), the format in
+[`include/kernel/pkg.h`](include/kernel/pkg.h)), installed under
+`~/.local` - on the home disk, since `/` is a RAM filesystem made again
+from the initrd at every boot.
+- **A package** is `name-version.npk`: a gzipped ustar archive of `PKG`
+  (key=value lines: name, title, version, summary, description, category,
+  exec, terminal, depends) and the files it installs by their paths under
+  the prefix: `bin/<prog>`, `share/<name>/icon.png`, and
+  `share/applications/<name>.app`, the entry the launcher reads (name,
+  summary, exec, icon, category, and terminal=1 for a program that wants a
+  terminal).
+- **A repository** is an index, `packages.txt`: a stanza of key=value lines
+  a package - the same fields, and size, download, sha256, and url and icon
+  relative to the index. The sources are the lines of
+  `~/.config/pkg/sources`; with no such file, the one source is this
+  project's latest release on GitHub,
+  `https://github.com/netanelyan/nyrf-os/releases/latest/download/packages.txt`.
+- **Installing** downloads the `.npk` whole, checks its SHA-256 against the
+  index before anything is unpacked, gunzips it, and walks the archive. A
+  name that is absolute or climbs with `..` is refused, so a package can
+  only write under `~/.local`. What it depends on is installed first. Each
+  installed package has a record in `~/.local/var/pkg/installed/<name>`:
+  its fields and a `file=` line for every file it put down. Removing reads
+  the record back, so removing and upgrading are exact; an upgrade removes
+  the old files, then installs the new.
+- **`pkg`**: `update` (every source's index again), `search [words]`,
+  `info name`, `install name...` or `install ./file.npk`, `remove name...`,
+  `upgrade`, `list [--installed]`, `source [add|remove url]`, with a
+  progress bar for downloading, unpacking and removing, and Ctrl+C to stop
+  a download.
+- **The path.** A name without `/` is looked for along `/bin`, then
+  `~/.local/bin` (`$PATH`; `export PATH=...` changes it), by the shell, by
+  `spawn()`, by the highlighting and by Tab.
+
+**Making packages.** A package is declared by a directory
+[`packages/<name>/`](packages/): its `PKG`, with `bin=` naming the
+programs of `/bin` it carries, and optionally `src/<prog>.c` for programs
+of its own (built like userland's), `files/` for `share/<name>/`, and an
+`icon.png` - or `icon=` naming a drawing of
+[`tools/pkgicons.py`](tools/pkgicons.py), which draws them in the
+desktop's style. `make TOOLCHAIN=zig packages` builds them all with
+[`tools/mkpkg.py`](tools/mkpkg.py) into `dist/packages/`: an `.npk` each,
+its icon beside it, and `packages.txt`. A release uploads that directory
+whole. The archives are the same bytes for the same input. Five samples
+ship: snake, guess, calc, mandel, and fortune, whose program is in no
+`/bin` and so shows the path at work. Tested against `python -m
+http.server` over `dist/packages` from the host (`pkg source add
+http://10.0.2.2:PORT/packages.txt`): update, search, install with its
+hash checked, the program run by name, info, list, remove, upgrade to a
+version built with `--set name:version=...`.
+
 ### cc: C, compiled on nyrf
 
 [`userland/bin/cc.c`](userland/bin/cc.c) is a C compiler that runs on nyrf

@@ -214,6 +214,8 @@ extern const command_t cmds_audio[];
 extern const int       cmds_audio_count;
 extern const command_t cmds_claude[];
 extern const int       cmds_claude_count;
+extern const command_t cmds_pkg[];
+extern const int       cmds_pkg_count;
 extern const int       cmds_edit_count;
 extern const int       cmds_fs_count;
 

@@ -13,6 +13,8 @@
 #   make check-fat  same, but with QEMU's virtual FAT (no parted/mtools needed)
 #   make jitter     one boot on a simulated clock: the kernel's own jitter
 #                   without the host's, and the same numbers every time
+#   make packages   dist/packages/: an .npk for each packages/<name>/ and
+#                   packages.txt, the index the Store and pkg read
 #   make clean      remove build/
 #
 # Toolchains:
@@ -280,6 +282,36 @@ $(foreach a,$(USER_APPS),$(eval $(call USER_APP_RULE,$(a))))
 $(INITRD): $(ROOTFS_FILES) $(USER_BINS) $(USER_APP_BINS) $(CC_SRC_FILES)
 	@mkdir -p $(BUILD) $(BUILD)/userroot
 	tar --format=ustar --owner=0 --group=0 -cf $@ -C rootfs . -C $(abspath $(BUILD)/userroot) .
+
+# -- packages: what the Store and `pkg` install ----------------------------
+#
+# A package is a directory packages/<name>/ with a PKG file (include/
+# kernel/pkg.h has the format): what it is called, its version, what it
+# runs, and bin=, the programs of /bin it carries. Its own programs, not
+# in /bin at all, are src/<prog>.c, built here like userland's. An icon is
+# its icon.png, or a drawing of tools/pkgicons.py named by icon=. Adding a
+# package is adding a directory; tools/mkpkg.py does the rest, into
+# dist/packages/, which a release uploads whole: the default source is
+# that release's packages.txt, the .npk files beside it.
+PKG_DIRS   := $(patsubst %/PKG,%,$(wildcard packages/*/PKG))
+PKG_SRC    := $(wildcard packages/*/src/*.c)
+pkg_of      = $(word 2,$(subst /, ,$(1)))
+PKG_OWN    := $(foreach s,$(PKG_SRC),$(BUILD)/pkgbin/$(call pkg_of,$(s))/$(basename $(notdir $(s))))
+PKG_OUT    ?= dist/packages
+
+define PKG_PROG_RULE
+$(BUILD)/pkgobj/$(1)/$(2).o: packages/$(1)/src/$(2).c userland/include/nyrf.h
+	@mkdir -p $$(dir $$@)
+	$$(KERNEL_CC) $$(USER_CFLAGS) -c $$< -o $$@
+$(BUILD)/pkgbin/$(1)/$(2): $(BUILD)/pkgobj/$(1)/$(2).o $(USER_LIB_OBJ) userland/user.ld
+	@mkdir -p $$(dir $$@)
+	$$(USER_LINK) -o $$@ $(USER_LIB_OBJ) $$<
+endef
+$(foreach s,$(PKG_SRC),$(eval $(call PKG_PROG_RULE,$(call pkg_of,$(s)),$(basename $(notdir $(s))))))
+
+.PHONY: packages
+packages: $(USER_BINS) $(USER_APP_BINS) $(PKG_OWN)
+	$(PYTHON) tools/mkpkg.py --bin $(BUILD)/userroot/bin --own $(BUILD)/pkgbin --out $(PKG_OUT) $(PKG_DIRS)
 
 esp: $(EFI_APP) $(KERNEL) $(INITRD)
 	@mkdir -p $(ESP)/EFI/BOOT
