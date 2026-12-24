@@ -427,6 +427,178 @@ void gfx_copy(canvas_t *c, int x, int y, const surface_t *src, rect_t from)
     }
 }
 
+/* -- Facet's shapes (DESIGN.md) ---------------------------------------------------------------
+ *
+ * A chamfer is a rectangle with corners cut at 45 degrees. Along such a cut
+ * every pixel is either inside, outside, or crossed exactly through two of
+ * its corners - so its coverage is exactly a half, and the edge comes out
+ * smooth with no sampling at all: for a cut of k pixels, in the j-th row
+ * from that corner, the first k-1-j pixels are out, the next is half, the
+ * rest are in. A diamond is four such edges. */
+
+/* How far a row is cut in from one side: full pixels out, then whether one
+ * half pixel follows. j counts from the cut corner's own edge. */
+static inline int cut_in(int j, int k)
+{
+    return j < k ? k - 1 - j : 0;
+}
+
+static inline uint32_t half(uint32_t color)
+{
+    return (color >> 1) & 0x7F7F7F7Fu;
+}
+
+void gfx_chamfer(canvas_t *c, int x, int y, int w, int h, int cut, int corners, uint32_t color)
+{
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    cut = cut * 2 > w ? w / 2 : cut;
+    cut = cut * 2 > h ? h / 2 : cut;
+    const rect_t v  = visible(c, x, y, w, h);
+    const int    fx = x + c->ox, fy = y + c->oy;
+    for (int sy = v.y; sy < v.y + v.h; sy++) {
+        const int j  = sy - fy;
+        int       l  = 0, r = 0;
+        if (j < cut) {
+            l = (corners & CORNER_TL) ? cut_in(j, cut) : 0;
+            r = (corners & CORNER_TR) ? cut_in(j, cut) : 0;
+        } else if (j >= h - cut) {
+            l = (corners & CORNER_BL) ? cut_in(h - 1 - j, cut) : 0;
+            r = (corners & CORNER_BR) ? cut_in(h - 1 - j, cut) : 0;
+        }
+        /* Full pixels from fx+l+half to fx+w-r-half, and a half one each
+         * side where a cut is. */
+        const int hl = l > 0 || ((j < cut && (corners & CORNER_TL)) || (j >= h - cut && (corners & CORNER_BL)));
+        const int hr = r > 0 || ((j < cut && (corners & CORNER_TR)) || (j >= h - cut && (corners & CORNER_BR)));
+        int a = fx + l + hl, b = fx + w - r - hr; /* [a, b) full */
+        if (hl) {
+            const int px = fx + l;
+            if (px >= v.x && px < v.x + v.w) {
+                span(pixel(c, px, sy), 1, half(color));
+            }
+        }
+        if (hr) {
+            const int px = fx + w - 1 - r;
+            if (px >= v.x && px < v.x + v.w && px >= a) {
+                span(pixel(c, px, sy), 1, half(color));
+            }
+        }
+        if (a < v.x) {
+            a = v.x;
+        }
+        if (b > v.x + v.w) {
+            b = v.x + v.w;
+        }
+        if (b > a) {
+            span(pixel(c, a, sy), b - a, color);
+        }
+    }
+}
+
+static void dot(canvas_t *c, int x, int y, uint32_t color)
+{
+    const int sx = x + c->ox, sy = y + c->oy;
+    if (sx >= c->clip.x && sx < c->clip.x + c->clip.w && sy >= c->clip.y && sy < c->clip.y + c->clip.h) {
+        span(pixel(c, sx, sy), 1, color);
+    }
+}
+
+void gfx_chamfer_stroke(canvas_t *c, int x, int y, int w, int h, int cut, int corners, uint32_t color)
+{
+    if (w <= 1 || h <= 1) {
+        return;
+    }
+    cut = cut * 2 > w ? w / 2 : cut;
+    cut = cut * 2 > h ? h / 2 : cut;
+    const int tl = (corners & CORNER_TL) ? cut : 0, tr = (corners & CORNER_TR) ? cut : 0;
+    const int bl = (corners & CORNER_BL) ? cut : 0, br = (corners & CORNER_BR) ? cut : 0;
+    gfx_fill(c, x + tl, y, w - tl - tr, 1, color);              /* top */
+    gfx_fill(c, x + bl, y + h - 1, w - bl - br, 1, color);      /* bottom */
+    gfx_fill(c, x, y + tl, 1, h - tl - bl, color);              /* left */
+    gfx_fill(c, x + w - 1, y + tr, 1, h - tr - br, color);      /* right */
+    /* The cuts: one pixel a row, on the half-covered diagonal. */
+    for (int i = 0; i < cut; i++) {
+        if (tl) {
+            dot(c, x + tl - 1 - i, y + i, color);
+        }
+        if (tr) {
+            dot(c, x + w - tr + i, y + i, color);
+        }
+        if (bl) {
+            dot(c, x + bl - 1 - i, y + h - 1 - i, color);
+        }
+        if (br) {
+            dot(c, x + w - br + i, y + h - 1 - i, color);
+        }
+    }
+}
+
+void gfx_blit_chamfered(canvas_t *c, int x, int y, const surface_t *src, int w, int h, int cut, int corners,
+                        uint32_t alpha)
+{
+    w = w < src->w ? w : src->w;
+    h = h < src->h ? h : src->h;
+    cut = cut * 2 > w ? w / 2 : cut;
+    cut = cut * 2 > h ? h / 2 : cut;
+    const rect_t v  = visible(c, x, y, w, h);
+    const int    fx = x + c->ox, fy = y + c->oy;
+    for (int sy = v.y; sy < v.y + v.h; sy++) {
+        const int       j = sy - fy;
+        const uint32_t *s = src->px + (size_t)j * (size_t)src->stride - fx;
+        uint32_t       *d = pixel(c, 0, sy);
+        int             l = -1, r = -1; /* the half pixel's index from each side, -1 for no cut */
+        if (j < cut) {
+            l = (corners & CORNER_TL) ? cut_in(j, cut) : -1;
+            r = (corners & CORNER_TR) ? cut_in(j, cut) : -1;
+        } else if (j >= h - cut) {
+            l = (corners & CORNER_BL) ? cut_in(h - 1 - j, cut) : -1;
+            r = (corners & CORNER_BR) ? cut_in(h - 1 - j, cut) : -1;
+        }
+        for (int sx = v.x; sx < v.x + v.w; sx++) {
+            const int i = sx - fx;
+            uint32_t  a = alpha;
+            if (l >= 0 && i <= l) {
+                a = i < l ? 0 : a / 2;
+            } else if (r >= 0 && w - 1 - i <= r) {
+                a = w - 1 - i < r ? 0 : a / 2;
+            }
+            if (a == 0) {
+                continue;
+            }
+            const uint32_t p = s[sx] | 0xFF000000u;
+            d[sx]            = a == 255 ? p : gfx_over(d[sx], gfx_mul(p, a));
+        }
+    }
+}
+
+void gfx_diamond(canvas_t *c, int cx, int cy, int r, uint32_t color)
+{
+    /* Rows cy-r .. cy+r; the row d away from the middle is 2(r-d)+1 wide,
+     * with a half pixel at each end except at the tips. */
+    for (int d = -r; d <= r; d++) {
+        const int hw = r - (d < 0 ? -d : d);
+        gfx_fill(c, cx - hw + 1, cy + d, 2 * hw - 1 > 0 ? 2 * hw - 1 : 0, 1, color);
+        if (hw > 0) {
+            dot(c, cx - hw, cy + d, half(color));
+            dot(c, cx + hw, cy + d, half(color));
+        } else {
+            dot(c, cx, cy + d, half(color));
+        }
+    }
+}
+
+void gfx_diamond_stroke(canvas_t *c, int cx, int cy, int r, uint32_t color)
+{
+    for (int d = -r; d <= r; d++) {
+        const int hw = r - (d < 0 ? -d : d);
+        dot(c, cx - hw, cy + d, color);
+        if (hw > 0) {
+            dot(c, cx + hw, cy + d, color);
+        }
+    }
+}
+
 void gfx_blit_rounded(canvas_t *c, int x, int y, const surface_t *src, int w, int h, int r, int corners,
                       uint32_t alpha)
 {

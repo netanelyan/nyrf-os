@@ -1,0 +1,196 @@
+# Facet: nyrf's design language
+
+nyrf's look is its own. It borrows from no other system's visual identity:
+no macOS traffic lights or floating dock, no Windows caption buttons, no
+VS Code workbench, no copies of other companies' app layouts, colours or
+logos. Where a convention is universal (a close button exists, text fields
+look editable), we keep the *function* and give it our own *form*.
+
+The source of the form is the nyrf mark - the nested diamond in the top
+corner of everything. Its two ideas run through the whole system:
+
+- **The facet.** A corner cut at 45 degrees instead of rounded. Surfaces are
+  chamfered rectangles: windows, panels, cards, buttons, fields, tiles. The
+  cut is small and exact, never decorative noise.
+- **The diamond.** A square turned 45 degrees marks what is *active* or
+  *actionable*: window controls, the running-app indicator, list bullets,
+  the selection marker, the launcher, progress pips.
+
+## 1. Principles
+
+1. **Quiet surfaces, one bright edge.** Large areas are calm ink; colour lives
+   on edges and marks - a 2 px accent line, a diamond, a selected row's left
+   bar - not on big fills.
+2. **Ink, not glass.** No frosted-glass blur on things that move or redraw
+   often. Depth comes from a one-step-lighter surface and a single hard
+   1 px edge, plus at most one soft shadow under a window. (Blur is expensive
+   on a CPU-drawn 1920x1080 screen; it may stay only on the wallpaper-level
+   rail, drawn once and cached.)
+3. **Left to right, top to bottom.** Titles are left-aligned, controls sit at
+   the right end of their row, navigation lives on the left. No centred
+   titles.
+4. **Every pixel on purpose.** Integer coordinates, whole-pixel lines, text on
+   the baseline grid. A screen should be crisp at 100% and 200%.
+5. **Fast first.** A frame of the desktop at 1080p must be composable in a
+   few milliseconds on one core: draw only what changed, cache what is
+   static (icons, wallpaper, chamfer masks), never blur per frame.
+
+## 2. Tokens
+
+All colours are tokens; code uses the token, not the hex. Dark is the
+default; light mirrors it. Existing `ui_palette[UIC_*]` entries map onto
+these (Settings' light switch swaps the whole set).
+
+| token | dark | light | use |
+|---|---|---|---|
+| `ink-0` | `#0d1015` | `#f4f5f7` | the desktop behind everything, deepest panels |
+| `ink-1` | `#12161d` | `#ffffff` | window content, editor background |
+| `ink-2` | `#181d26` | `#eef0f3` | sidebars, title bars, toolbars |
+| `ink-3` | `#202734` | `#e2e6ec` | raised: cards, hovered rows, fields |
+| `ink-4` | `#2a3342` | `#d3d9e1` | pressed, selected-inactive |
+| `edge` | `#2c3544` | `#cfd5de` | 1 px separators and outlines |
+| `text-1` | `#e7ebf2` | `#141922` | primary text |
+| `text-2` | `#a2acbd` | `#4a5466` | secondary text |
+| `text-3` | `#687387` | `#7d8798` | hints, disabled |
+| `facet` (accent) | `#3ad1c4` | `#0e9c90` | the system accent: focus, selection, primary actions |
+| `facet-2` | `#9b86ff` | `#6c54e0` | the second accent: Claude, "AI", highlights of the second kind |
+| `ember` | `#ff7a59` | `#d8502e` | destructive, close-on-hover, errors |
+| `amber` | `#f4c152` | `#b8860b` | warnings, unsaved |
+| `leaf` | `#5fd38d` | `#1f9d55` | success, running |
+
+The accent the person picks in Settings replaces `facet`; `facet-2` stays.
+The wallpaper defaults to a new Facet wallpaper: ink with a few large,
+very low-contrast chamfered planes in `facet`/`facet-2` at 6-10% opacity.
+
+## 3. Shape
+
+- **Chamfer sizes:** windows 10 px, cards/panels 8 px, buttons/fields/tiles
+  6 px, chips/pills 4 px, tiny marks 2 px. At 200% scale, double them.
+- **Which corners:** windows cut the **top-left and bottom-right** corners
+  only (the other two square) - the signature silhouette. Cards, buttons and
+  fields cut all four corners. Tiles (app icons) cut all four.
+- **Lines:** 1 px `edge` outlines on surfaces that sit on the same ink; the
+  focused window gets a 1 px `facet` outline on its cut corners' sides and a
+  2 px `facet` line along the top of its title bar.
+- **Shadow:** only windows, menus and the launcher: one soft shadow,
+  offset 0/6 px, 24 px blur, 35% black - precomputed per size, not per frame.
+
+## 4. Type
+
+- **UI:** Inter (already in the initrd). Sizes: 12 (caption), 13 (body),
+  15 (emphasis), 20 (heading), 28 (display). Weights: Regular for body,
+  SemiBold for titles and buttons, Light only for display numbers.
+- **Code and terminal:** JetBrains Mono (in the initrd for Code).
+- Letters never centred in a title bar; never all-caps except tiny labels
+  (11 px, +6% tracking) for section headers.
+
+## 5. Components
+
+**Window.** Title bar 34 px, `ink-2`, the window's icon (16 px) at left, the
+title in SemiBold 13 next to it, and the controls at the **right**: three
+**diamonds** 12 px across, 10 px apart - minimise (an outlined diamond with
+a short horizontal bar), maximise (an outlined diamond), close (a filled
+diamond). At rest they are `text-3` outlines; hovered, the row shows their
+glyphs and the close diamond fills `ember`. Double-click the title bar
+maximises. The silhouette is the two-corner chamfer above.
+
+**The Rail** (replaces the dock and the top bar). A vertical strip along the
+**left edge** of the screen, 64 px wide, full height, `ink-0` at 92% over the
+wallpaper. Top to bottom: the nyrf diamond (opens the launcher), pinned
+apps as tiles, a thin separator, other running apps, flexible space, then
+the status cluster - network, sound, battery/CPU - as small glyphs, and the
+clock as two stacked lines (`14` over `05`, Light 20) with the date below in
+caption size. A running app has a small `facet` diamond to the left of its
+tile; the focused one's diamond is filled. Hover shows the name in a flag
+that sticks out to the right of the rail (a chamfered label). Notifications
+slide in from the right edge, not the top.
+
+**Launcher.** Opens from the rail as a full-height panel sliding out to the
+right of it (440 px wide, `ink-1`), with a search field at the top, then
+"Pinned", "Recent files" and "All apps" sections as a grid of tiles with
+labels below; typing filters everything into one ranked list. Esc closes.
+
+**App icons (tiles).** A chamfered square tile (all four corners), filled with
+a **flat** two-tone design: a dark base (`ink-3`-ish, tinted by the app's
+hue) and one bold geometric glyph in the app's colour, with one secondary
+shape in a lighter tint. No gradients, no gloss, no skeuomorphism, no
+imitation of any product's logo. Each app has one hue; the set must look
+like a family. Third-party services get generic glyphs (Spotify's app: a
+speaker cone with a remote's three dots; Claude's: a facet spark - an
+eight-pointed asterisk made of thin diamonds in `facet-2` - not Anthropic's
+mark).
+
+**Desktop items.** The home screen shows the folders and files that are in
+`~/Desktop`, plus fixed items - Home, Documents, Downloads, Music,
+Pictures, Projects, and Trash - in a column-first grid from the top-left
+corner to the right of the rail: 88x88 cells, a 48 px folder/file icon, the
+name below in 12 px (two lines max, ellipsis). Click selects (a chamfered
+`facet` 20% fill), double-click opens (folders in Files), drag moves an item
+and its position is remembered, rubber-band selection, Delete moves to
+Trash, F2 renames, right-click gives New folder / New file / Open in
+Terminal / Show in Files / Change wallpaper.
+
+**Folder icon.** A chamfered tab-and-body shape (the tab is a small facet on
+the top-left), `facet`-tinted for the fixed folders with a small glyph on the
+body (house, document, arrow-down, note, picture, brackets, bin); plain
+folders in a neutral steel tint.
+
+**Buttons.** Chamfered 6 px, 30 px tall. Primary: `facet` fill, `ink-0`
+text. Secondary: `ink-3` fill, `text-1` text, 1 px `edge`. Quiet: text only,
+`facet` colour, a 2 px underline on hover. Destructive: `ember` outline.
+
+**Fields.** Chamfered 6 px, `ink-0` fill, 1 px `edge`; focused: 1 px `facet`
+edge and a 2 px `facet` bar on the left inside edge.
+
+**Lists and selection.** Rows 28 px. Hover: `ink-3`. Selected: `ink-4` with a
+3 px `facet` bar at the row's left edge and a tiny diamond before the label
+in tree views.
+
+**Tabs (where an app needs them).** Not browser/VS Code-style trapezoids:
+**chips** in a row - chamfered 4 px, `ink-3`; the active chip has `facet`
+text and a 2 px `facet` underline; a dot (diamond) marks unsaved.
+
+**Scrollbars.** 6 px, `text-3` at 40%, a rectangle with 2 px chamfers,
+widening to 10 px on hover. No arrows.
+
+**Menus.** `ink-2`, chamfered 8 px, 1 px `edge`, 28 px rows, a diamond
+before the checked item, shortcuts right-aligned in `text-3`.
+
+**Progress.** A row of small diamonds filling with `facet`, or a 3 px bar
+with a chamfered end.
+
+**Motion.** 120-180 ms, ease-out; windows open by growing from 96% with a
+fade; panels slide. Nothing bounces.
+
+## 6. Per-app identity
+
+Each app keeps its function but must not resemble another vendor's product
+of the same kind. Concretely:
+
+- **Code**: not a VS Code layout. No activity bar of icons on the left, no
+  coloured status bar, no minimap-on-the-right-by-default, no
+  "Explorer/Search/Run" sidebar trio. See Code's own section in its
+  README section once redesigned: a "spine" toolbar, a file drawer, chips
+  for open files, a slide-up console, a margin rail for problems.
+- **Store**: not an app-store "Today/Discover" carousel layout: a
+  catalogue - a category column, a grid of tiles, a detail sheet that slides
+  over from the right.
+- **Claude**: not claude.ai's look: conversation column with Claude's turns
+  unboxed under a small `facet-2` spark, the person's turns in `ink-3`
+  chamfered cards, the composer as a field docked at the bottom with a
+  diamond send button, conversations listed in a left drawer.
+- **Spotify (remote)**: not Spotify's black-and-green UI: Facet ink, the
+  cover art large in a chamfered frame, controls as diamonds, the device
+  picker as a sheet. Name it "Spotify Remote" in the launcher.
+- **Web, Files, Music, Settings, Monitor, Clock, Weather, Calculator, Text,
+  Terminal**: their chrome and icons follow Facet; layouts that mirror
+  another OS's app closely (e.g. a calculator laid out exactly like iOS's)
+  are reworked.
+
+## 7. Checking
+
+For every screen: screenshot it at 1280x800 and 1920x1080, light and dark;
+check alignment to the 4 px grid, contrast (text-1 on ink-1 at least 12:1,
+text-2 at least 4.5:1), that nothing is centred that should be left, that
+no element could be mistaken for another system's, and that the frame
+time does not regress.

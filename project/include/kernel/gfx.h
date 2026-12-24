@@ -139,6 +139,18 @@ uint32_t gfx_sample(const surface_t *src, int32_t x, int32_t y);
 #define CORNERS_ALL 15
 void gfx_blit_rounded(canvas_t *c, int x, int y, const surface_t *src, int w, int h, int r, int corners,
                       uint32_t alpha);
+/* Facet (DESIGN.md): a rectangle with the corners in `corners` cut at 45
+ * degrees, `cut` pixels along each edge - filled, as a one pixel outline
+ * just inside its edge, and as a window's content blitted through it. The
+ * cuts are exact half-coverage edges, so they are smooth and cost nothing. */
+void gfx_chamfer(canvas_t *c, int x, int y, int w, int h, int cut, int corners, uint32_t color);
+void gfx_chamfer_stroke(canvas_t *c, int x, int y, int w, int h, int cut, int corners, uint32_t color);
+void gfx_blit_chamfered(canvas_t *c, int x, int y, const surface_t *src, int w, int h, int cut, int corners,
+                        uint32_t alpha);
+/* A diamond - a square turned 45 degrees - centred on pixel (cx, cy), r
+ * pixels from the centre to each tip: filled, or as its outline. */
+void gfx_diamond(canvas_t *c, int cx, int cy, int r, uint32_t color);
+void gfx_diamond_stroke(canvas_t *c, int cx, int cy, int r, uint32_t color);
 /* src's rectangle `from` stretched to `to`, bilinear. */
 void gfx_blit_scaled(canvas_t *c, rect_t to, const surface_t *src, rect_t from, uint32_t alpha);
 /* A new surface half the size each way, each pixel the mean of four: a
