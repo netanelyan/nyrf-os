@@ -150,10 +150,10 @@ int gui_scale(void);
 #define FACET_CARD   8
 #define FACET_BUTTON 6
 #define FACET_CHIP   4
-/* Older names, kept while apps move to the ones above. */
-#define UI_RED      UI_EMBER
-#define UI_YELLOW   UI_AMBER
-#define UI_GREEN    UI_LEAF
+/* The window buttons' three lights. */
+#define UI_RED      0xff5f57
+#define UI_YELLOW   0xfebc2e
+#define UI_GREEN    0x28c840
 
 extern uint32_t ui_accent; /* the highlight colour; Settings chooses it */
 
