@@ -27,7 +27,8 @@ static int need_network(const char *who)
     net_info_t n;
     net_info(&n);
     if (!n.card) {
-        term_printf(C_RED "%s: no network card" C_RESET C_GREY " (QEMU: -nic user,model=e1000)" C_RESET "\n", who);
+        term_printf(C_RED "%s: no network card" C_RESET C_GREY " (an Ethernet cable, or a phone tethering over USB)" C_RESET
+                    "\n", who);
         return 0;
     }
     if (!n.up) {
@@ -59,7 +60,8 @@ static int cmd_ip(int argc, char **argv)
     net_info_t n;
     net_info(&n);
     if (!n.card) {
-        term_puts(C_GREY "no network card: QEMU gives one with " C_RESET "-nic user,model=e1000\n");
+        term_puts(C_GREY "no network card: plug in Ethernet, or tether a phone over USB; in QEMU, " C_RESET
+                         "-nic user,model=e1000\n");
         return 1;
     }
     char ip[16], mask[16], gw[16], dns[16], rx[16], tx[16];
@@ -73,8 +75,9 @@ static int cmd_ip(int argc, char **argv)
     for (ip4_t m = n.mask; m & 0x80000000u; m <<= 1) {
         prefix++;
     }
-    term_printf(C_BOLD "eth0" C_RESET "  " C_GREY "%s" C_RESET "  %s%s" C_RESET "\n", n.model,
-                n.link ? C_GREEN : C_RED, n.link ? "link up" : "no link");
+    term_printf(C_BOLD "eth0" C_RESET "  " C_GREY "%s, %s" C_RESET "  %s%s" C_RESET "%s\n", n.driver, n.model,
+                n.link ? C_GREEN : C_RED, n.link ? "link up" : "no link",
+                n.cards > 1 ? C_GREY "  (netinfo: every card)" C_RESET : "");
     term_printf("  " C_GREY "mac      " C_RESET "%02x:%02x:%02x:%02x:%02x:%02x\n", n.mac[0], n.mac[1], n.mac[2],
                 n.mac[3], n.mac[4], n.mac[5]);
     if (n.up) {

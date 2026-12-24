@@ -17,12 +17,24 @@
  * go, while the system runs. Polled, like the disk and the network card -
  * a task looks at the event ring every 2 ms. One command ring, one event
  * ring, one interrupter; hubs are not followed, so a keyboard behind one is
- * not seen. */
+ * not seen.
+ *
+ * A device that is none of those is offered to the class drivers (usb.h):
+ * each of its configurations is read, every driver says how well it serves
+ * each, and the best gets the device. That is how a phone's RNDIS or NCM
+ * function, or an Ethernet dongle's CDC configuration - often its second,
+ * after a vendor's own - is found. A class driver's endpoints are bulk or
+ * interrupt ones, each with a ring of its own, and the tag each transfer
+ * was queued with comes back with its completion. When a transfer fails
+ * and its endpoint halts, the task resets the endpoint and moves its ring
+ * past that transfer, so the rest still go. */
 
+#include <kernel/bootlog.h>
 #include <kernel/cpu.h>
 #include <kernel/disk.h>
 #include <kernel/fmt.h>
 #include <kernel/input.h>
+#include <kernel/pci.h>
 #include <kernel/pmm.h>
 #include <kernel/sched.h>
 #include <kernel/serial.h>
@@ -66,9 +78,21 @@ typedef struct {
     int             enq, cycle;
 } ring_t;
 
-enum { HID_NONE, HID_KEYBOARD, HID_MOUSE, HID_TABLET };
+enum { HID_NONE, HID_KEYBOARD, HID_MOUSE, HID_TABLET, CLASS_DEVICE };
 
+#define EPS_MAX 3
+
+/* A class driver's endpoint: its ring, and what each TRB on it was for. */
 typedef struct {
+    ring_t            ring;
+    int               dci, mps, in;
+    volatile int      pending; /* TRBs queued and not yet done */
+    volatile int      halted;  /* a transfer failed and the endpoint stopped: halt_next is where to go on */
+    int               halt_next;
+    uint32_t          tag[RING_TRBS];
+} usb_ep_t;
+
+struct usb_dev {
     int      slot; /* 0: this entry is free */
     int      port, speed, kind, dci, mps;
     uint16_t vendor, product;
@@ -77,7 +101,16 @@ typedef struct {
     uint64_t in_phys, out_phys, buf_phys; /* kept when the device goes, for the next */
     uint8_t *buf;                         /* control data below 2048; reports above */
     uint8_t  last[8];
-} usb_dev_t;
+    /* A device a class driver has. */
+    const usb_class_t *cls;
+    usb_ep_t           eps[EPS_MAX];
+    int                neps;
+    char               what[32];
+    int                fails; /* transfers that failed: logged at first, then rarely */
+};
+
+/* The class drivers, in the order they are asked. */
+static const usb_class_t *const classes[] = { &usbnet_class };
 
 static volatile uint8_t  *cap, *op, *rt, *db;
 static int                csz; /* context size: 32 or 64 bytes */
@@ -181,14 +214,54 @@ static int next_event(trb_t *out)
 
 static void handle_report(usb_dev_t *d, const trb_t *e);
 
+static volatile uint32_t *ctx(uint64_t phys, int index);
+
+/* A class driver's transfer, finished: its tag and length back to the
+ * driver. The TRB the event names gives both - the tag kept beside the
+ * ring, and the length asked for still in the TRB, from which the event's
+ * residue is taken. A failure that halted the endpoint is noted for the
+ * USB task to recover from, outside this. */
+static void class_event(usb_dev_t *d, usb_ep_t *ep, int index, const trb_t *e)
+{
+    const int      cc  = (int)(e->status >> 24);
+    const uint64_t at  = e->param;
+    const uint32_t len = ep->ring.trb[(at - ep->ring.phys) / sizeof(trb_t)].status & 0x1FFFF;
+    const uint32_t res = e->status & 0xFFFFFF;
+    const int      ok  = cc == CC_SUCCESS || cc == CC_SHORT;
+    if (ep->pending > 0) {
+        ep->pending--;
+    }
+    if (!ok && (ctx(d->out_phys, ep->dci)[0] & 7) == 2) { /* the endpoint is halted */
+        ep->halt_next = (int)((at - ep->ring.phys) / sizeof(trb_t)) + 1;
+        ep->halted    = 1;
+    }
+    if (!ok && (d->fails++ < 8 || d->fails % 256 == 0)) { /* the first few, then now and then */
+        klog("[usb]   port %u: endpoint %u: transfer failed, completion code %u%s\n", (unsigned)d->port,
+             (unsigned)ep->dci, (unsigned)cc, ep->halted ? ", endpoint halted" : "");
+    }
+    d->cls->done(d, index, ep->tag[(at - ep->ring.phys) / sizeof(trb_t)], ok, ok ? (res <= len ? len - res : 0) : 0);
+}
+
 /* An event nobody is waiting for: a report, or a port that changed. */
 static void dispatch(const trb_t *e)
 {
     if (trb_type(e) == TRB_TRANSFER_EVENT) {
         const int slot = (int)(e->control >> 24), dci = (int)((e->control >> 16) & 0x1F);
         for (int i = 0; i < DEVS_MAX; i++) {
-            if (devs[i].slot == slot && devs[i].kind != HID_NONE && devs[i].dci == dci) {
-                handle_report(&devs[i], e);
+            usb_dev_t *d = &devs[i];
+            if (d->slot != slot) {
+                continue;
+            }
+            if (d->kind == CLASS_DEVICE && d->cls != NULL) {
+                for (int k = 0; k < d->neps; k++) {
+                    usb_ep_t *ep = &d->eps[k];
+                    if (ep->dci == dci && e->param >= ep->ring.phys &&
+                        e->param < ep->ring.phys + (RING_TRBS - 1) * sizeof(trb_t)) {
+                        class_event(d, ep, k, e);
+                    }
+                }
+            } else if (d->kind != HID_NONE && d->dci == dci) {
+                handle_report(d, e);
             }
         }
     } else if (trb_type(e) == TRB_PORT_CHANGE) {
@@ -412,9 +485,9 @@ static void handle_report(usb_dev_t *d, const trb_t *e)
 
 /* -- devices -------------------------------------------------------------------------------- */
 
-static const char *kind_name(int kind)
+static const char *kind_name(const usb_dev_t *d)
 {
-    return kind == HID_KEYBOARD ? "keyboard" : kind == HID_MOUSE ? "mouse" : "tablet";
+    return d->kind == CLASS_DEVICE ? d->what : d->kind == HID_KEYBOARD ? "keyboard" : d->kind == HID_MOUSE ? "mouse" : "tablet";
 }
 
 static void string_descriptor(usb_dev_t *d, uint8_t index, char *out, size_t cap_len)
@@ -434,10 +507,227 @@ static void string_descriptor(usb_dev_t *d, uint8_t index, char *out, size_t cap
 
 static void release_slot(usb_dev_t *d)
 {
-    command(0, ((uint32_t)TRB_DISABLE_SLOT << 10) | ((uint32_t)d->slot << 24), NULL);
-    dcbaa[d->slot] = 0;
-    d->slot        = 0;
-    d->kind        = HID_NONE;
+    if (d->cls != NULL) {
+        d->cls->detach(d); /* the driver stops using it first */
+        d->cls = NULL;
+    }
+    const uint64_t flags = irq_save(); /* usb_queue() sees the slot gone, or not yet */
+    const int      slot  = d->slot;
+    d->slot              = 0;
+    d->neps              = 0;
+    irq_restore(flags);
+    command(0, ((uint32_t)TRB_DISABLE_SLOT << 10) | ((uint32_t)slot << 24), NULL);
+    dcbaa[slot] = 0;
+    d->kind     = HID_NONE;
+}
+
+/* -- for the class drivers (usb.h) ---------------------------------------------------------- */
+
+int usb_control(usb_dev_t *d, uint8_t type, uint8_t req, uint16_t value, uint16_t index, uint16_t len, void *buf)
+{
+    return len <= 2048 && control(d, type, req, value, index, len, buf);
+}
+
+void usb_string(usb_dev_t *d, uint8_t index, char *out, size_t cap_len)
+{
+    string_descriptor(d, index, out, cap_len);
+}
+
+int usb_speed(const usb_dev_t *d)
+{
+    return d->speed;
+}
+
+const char *usb_product_name(const usb_dev_t *d)
+{
+    return d->name;
+}
+
+void usb_describe(usb_dev_t *d, const char *what)
+{
+    ksnprintf(d->what, sizeof(d->what), "%s", what);
+}
+
+/* The polling interval as the endpoint context wants it, 2^n x 125 us:
+ * full and low speed give milliseconds, high and super speed the
+ * exponent plus one. */
+static int interval_exponent(int speed, int interval)
+{
+    int exp = 3;
+    if (speed <= 2) {
+        while (exp < 10 && (1 << (exp + 1)) <= interval * 8) {
+            exp++;
+        }
+    } else {
+        exp = interval > 0 ? interval - 1 : 0;
+    }
+    return exp > 15 ? 15 : exp;
+}
+
+int usb_open(usb_dev_t *d, const usb_endpoint_t *eps, int n)
+{
+    if (n < 1 || n > EPS_MAX) {
+        return 0;
+    }
+    memset(phys_to_virt(d->in_phys), 0, 4096);
+    uint32_t add     = 1; /* the slot context, for its context entries */
+    int      max_dci = 1;
+    for (int i = 0; i < n; i++) {
+        usb_ep_t     *ep = &d->eps[i];
+        const int     in = (eps[i].address & 0x80) != 0;
+        const int     type = eps[i].type == 2 ? (in ? 6 : 2) : eps[i].type == 3 ? (in ? 7 : 3) : 0;
+        if (type == 0 || !ring_init(&ep->ring)) {
+            return 0;
+        }
+        ep->dci       = (eps[i].address & 0x0F) * 2 + in;
+        ep->mps       = eps[i].mps & 0x7FF;
+        ep->in        = in;
+        ep->pending   = 0;
+        ep->halted    = 0;
+        ep->halt_next = 0;
+        add |= 1u << ep->dci;
+        max_dci = ep->dci > max_dci ? ep->dci : max_dci;
+        const int          periodic = eps[i].type == 3;
+        const uint32_t     esit     = (uint32_t)ep->mps * (uint32_t)(eps[i].burst + 1);
+        volatile uint32_t *c        = ctx(d->in_phys, ep->dci + 1);
+        c[0] = periodic ? (uint32_t)interval_exponent(d->speed, eps[i].interval) << 16 : 0;
+        c[1] = (3u << 1) | ((uint32_t)type << 3) | ((uint32_t)eps[i].burst << 8) | ((uint32_t)ep->mps << 16);
+        c[2] = (uint32_t)ep->ring.phys | 1;
+        c[3] = (uint32_t)(ep->ring.phys >> 32);
+        c[4] = periodic ? (esit << 16) | (uint32_t)ep->mps : 1024; /* an average TRB: bandwidth's guess */
+    }
+    ctx(d->in_phys, 0)[1]      = add;
+    volatile uint32_t *slot_cx = ctx(d->in_phys, 1);
+    slot_cx[0]                 = ((uint32_t)max_dci << 27) | ((uint32_t)d->speed << 20);
+    slot_cx[1]                 = (uint32_t)d->port << 16;
+    if (command(d->in_phys, ((uint32_t)TRB_CONFIGURE << 10) | ((uint32_t)d->slot << 24), NULL) != CC_SUCCESS) {
+        return 0;
+    }
+    d->neps = n;
+    return 1;
+}
+
+int usb_queue(usb_dev_t *d, int i, uint64_t phys, uint32_t len, uint32_t tag)
+{
+    const uint64_t flags = irq_save(); /* the ring is shared between the USB task and senders */
+    if (d->slot == 0 || i < 0 || i >= d->neps || len > 0x10000 || d->eps[i].pending >= RING_TRBS - 8) {
+        irq_restore(flags);
+        return 0;
+    }
+    usb_ep_t *ep          = &d->eps[i];
+    ep->tag[ep->ring.enq] = tag;
+    /* Interrupt on completion; on a short packet too, for IN - a frame is
+     * usually shorter than the buffer. */
+    ring_push(&ep->ring, phys, len, ((uint32_t)TRB_NORMAL << 10) | (1u << 5) | (ep->in ? 1u << 2 : 0));
+    ep->pending++;
+    if (!ep->halted) {
+        doorbell(d->slot, ep->dci); /* a halted one is rung once it is recovered */
+    }
+    irq_restore(flags);
+    return 1;
+}
+
+/* An endpoint that halted on a failed transfer, made to go again: reset,
+ * and its dequeue pointer set to the TRB after the one that failed, with
+ * the cycle bit that TRB was (or will be) written with. */
+static void recover(usb_dev_t *d, usb_ep_t *ep)
+{
+    const uint32_t at = ((uint32_t)ep->dci << 16) | ((uint32_t)d->slot << 24);
+    const int      rc = command(0, ((uint32_t)TRB_RESET_EP << 10) | at, NULL);
+    uint64_t       flags = irq_save();
+    const int      p     = ep->halt_next;
+    const int      dcs   = p == ep->ring.enq ? ep->ring.cycle : (int)(ep->ring.trb[p].control & 1u);
+    const uint64_t ptr   = ep->ring.phys + (uint64_t)p * sizeof(trb_t);
+    irq_restore(flags);
+    const int sc = command(ptr | (uint64_t)dcs, ((uint32_t)TRB_SET_DEQUEUE << 10) | at, NULL);
+    flags        = irq_save();
+    ep->halted   = 0;
+    if (ep->pending > 0) {
+        doorbell(d->slot, ep->dci);
+    }
+    irq_restore(flags);
+    klog("[usb]   port %u: endpoint %u recovered (reset %u, dequeue %u)\n", (unsigned)d->port,
+                  (unsigned)ep->dci, (unsigned)(rc < 0 ? 0 : rc), (unsigned)(sc < 0 ? 0 : sc));
+}
+
+static uint8_t cfg[1024]; /* a configuration descriptor, in the USB task only */
+
+/* Configuration descriptor i, whole, into cfg: its length, or 0. */
+static int read_config(usb_dev_t *d, int i)
+{
+    if (!control(d, 0x80, 6, (uint16_t)(0x0200 | i), 0, 9, cfg) || cfg[1] != 2) {
+        return 0;
+    }
+    uint16_t total = (uint16_t)(cfg[2] | cfg[3] << 8);
+    total          = total > sizeof(cfg) ? (uint16_t)sizeof(cfg) : total;
+    if (total < 9 || !control(d, 0x80, 6, (uint16_t)(0x0200 | i), 0, total, cfg)) {
+        return 0;
+    }
+    return total;
+}
+
+/* The interfaces of the configuration in cfg, as class/subclass/protocol,
+ * appended to out: what a log needs to say why nothing took a device. */
+static void list_interfaces(int total, char *out, size_t cap)
+{
+    size_t n = strlen(out);
+    for (int at = 0; at + 9 <= total && cfg[at] >= 2 && n + 12 < cap; at += cfg[at]) {
+        if (cfg[at + 1] == 4) {
+            n += (size_t)ksnprintf(out + n, cap - n, " %02x/%02x/%02x", cfg[at + 5], cfg[at + 6], cfg[at + 7]);
+        }
+    }
+}
+
+/* Not a keyboard or a pointer: every configuration offered to the class
+ * drivers, and the device given to the best. 1 if one took it. */
+static int setup_class(usb_dev_t *d, int nconf, int total0)
+{
+    const usb_class_t *best       = NULL;
+    int                best_score = 0, best_conf = 0;
+    char               ifaces[96] = "";
+    for (int c = 0; c < nconf; c++) {
+        const int total = c == 0 ? total0 : read_config(d, c);
+        if (total == 0) {
+            continue;
+        }
+        if (c > 0) {
+            ksnprintf(ifaces + strlen(ifaces), sizeof(ifaces) - strlen(ifaces), " |");
+        }
+        list_interfaces(total, ifaces, sizeof(ifaces));
+        for (unsigned k = 0; k < sizeof(classes) / sizeof(classes[0]); k++) {
+            const int s = classes[k]->match(cfg, total);
+            if (s > best_score) {
+                best = classes[k], best_score = s, best_conf = c;
+            }
+        }
+    }
+    char id[16];
+    ksnprintf(id, sizeof(id), "%04x:%04x", d->vendor, d->product);
+    if (best == NULL) {
+        klog("[usb]   port %u: %s (%s), interfaces%s: nothing here drives it\n", (unsigned)d->port,
+                      d->name[0] ? d->name : "a device", id, ifaces);
+        release_slot(d);
+        return 0;
+    }
+    const int total = read_config(d, best_conf);
+    if (total == 0 || !control(d, 0x00, 9, cfg[5], 0, 0, NULL)) { /* SET_CONFIGURATION */
+        klog("[usb]   port %u: %s (%s): configuration %u would not take\n", (unsigned)d->port,
+                      d->name[0] ? d->name : "a device", id, (unsigned)cfg[5]);
+        release_slot(d);
+        return 0;
+    }
+    klog("[usb]   port %u: %s (%s), configuration %u of %u, to the %s driver\n", (unsigned)d->port,
+                  d->name[0] ? d->name : "a device", id, (unsigned)cfg[5], (unsigned)nconf, best->name);
+    ksnprintf(d->what, sizeof(d->what), "%s", best->name);
+    d->kind = CLASS_DEVICE;
+    d->cls  = best;
+    if (!best->attach(d, cfg, total)) {
+        d->cls = NULL; /* it let go of everything itself */
+        klog("[usb]   port %u: the %s driver could not start it\n", (unsigned)d->port, best->name);
+        release_slot(d);
+        return 0;
+    }
+    return 1;
 }
 
 /* A device that has just appeared on a port, set up: 1 if it is one of ours. */
@@ -478,6 +768,7 @@ static int setup_device(int port)
     d->port  = port;
     d->speed = speed;
     d->kind  = HID_NONE;
+    d->fails = 0;
     d->buf   = phys_to_virt(d->buf_phys);
     memset(d->last, 0, sizeof(d->last));
     dcbaa[slot] = d->out_phys;
@@ -508,14 +799,12 @@ static int setup_device(int port)
         ep0[1]                = (3u << 1) | (4u << 3) | ((uint32_t)mps0 << 16);
         command(d->in_phys, ((uint32_t)TRB_EVALUATE << 10) | ((uint32_t)slot << 24), NULL);
     }
-    uint8_t cfg[256];
-    if (!control(d, 0x80, 6, 0x0100, 0, 18, dev) || !control(d, 0x80, 6, 0x0200, 0, 9, cfg)) {
+    if (!control(d, 0x80, 6, 0x0100, 0, 18, dev)) {
         release_slot(d);
         return 0;
     }
-    uint16_t total = (uint16_t)(cfg[2] | cfg[3] << 8);
-    total          = total > sizeof(cfg) ? (uint16_t)sizeof(cfg) : total;
-    if (!control(d, 0x80, 6, 0x0200, 0, total, cfg)) {
+    const int total = read_config(d, 0);
+    if (total == 0) {
         release_slot(d);
         return 0;
     }
@@ -550,12 +839,9 @@ static int setup_device(int port)
         }
     }
     if (kind == HID_NONE || ep_addr == 0) {
-        char id[16];
-        ksnprintf(id, sizeof(id), "%04x:%04x", d->vendor, d->product);
-        serial_printf("[usb]   port %u: %s (%s), not a keyboard or a mouse\n", (unsigned)port,
-                      d->name[0] ? d->name : "a device", id);
-        release_slot(d);
-        return 0;
+        /* Up to four configurations: a dongle's CDC one often comes after
+         * its maker's own. */
+        return setup_class(d, dev[17] < 1 ? 1 : dev[17] > 4 ? 4 : dev[17], total);
     }
     control(d, 0x00, 9, cfg[5], 0, 0, NULL); /* SET_CONFIGURATION */
     if (kind != HID_TABLET) {
@@ -599,7 +885,7 @@ static int setup_device(int port)
     queue_report(d);
     char id[16];
     ksnprintf(id, sizeof(id), "%04x:%04x", d->vendor, d->product);
-    serial_printf("[usb]   port %u: %s, %s (%s)\n", (unsigned)port, kind_name(kind), d->name[0] ? d->name : "no name",
+    klog("[usb]   port %u: %s, %s (%s)\n", (unsigned)port, kind_name(d), d->name[0] ? d->name : "no name",
                   id);
     return 1;
 }
@@ -631,7 +917,7 @@ static void port_change(int port)
                 const uint8_t none[8] = { 0 };
                 keyboard(d, none); /* whatever was held, let go */
             }
-            serial_printf("[usb]   port %u: %s gone\n", (unsigned)port, kind_name(d->kind));
+            klog("[usb]   port %u: %s gone\n", (unsigned)port, kind_name(d));
             release_slot(d);
         }
     }
@@ -662,6 +948,19 @@ static void usb_main(void *arg)
                 port_change(p);
             }
         }
+        /* The class drivers' devices: an endpoint that halted, made to go
+         * again; then whatever the driver does on its own time. */
+        for (int i = 0; i < DEVS_MAX; i++) {
+            usb_dev_t *d = &devs[i];
+            for (int k = 0; d->slot != 0 && d->cls != NULL && k < d->neps; k++) {
+                if (d->eps[k].halted) {
+                    recover(d, &d->eps[k]);
+                }
+            }
+            if (d->slot != 0 && d->cls != NULL && d->cls->poll != NULL) {
+                d->cls->poll(d);
+            }
+        }
         /* A key held down repeats: after half a second, thirty times a second. */
         if (repeat_sc != 0 && timer_now_ns() >= repeat_at) {
             scancode(repeat_sc, 1);
@@ -673,32 +972,40 @@ static void usb_main(void *arg)
 
 int usb_init(void)
 {
-    uint64_t base = 0;
-    int      at_bus = 0, at_dev = 0, at_fn = 0;
-    for (int bus = 0; bus < 8 && base == 0; bus++) { /* as the other drivers: where chipsets put them */
-        for (int dev = 0; dev < 32 && base == 0; dev++) {
-            for (int fn = 0; fn < 8 && base == 0; fn++) {
-                const uint32_t id = pci_read(bus, dev, fn, 0);
-                if ((id & 0xFFFF) == 0xFFFF || (pci_read(bus, dev, fn, 8) >> 8) != 0x0C0330) {
-                    continue;
-                }
-                const uint32_t bar = pci_read(bus, dev, fn, 0x10);
-                base               = bar & ~0xFull;
-                if (((bar >> 1) & 3) == 2) {
-                    base |= (uint64_t)pci_read(bus, dev, fn, 0x14) << 32;
-                }
-                pci_write(bus, dev, fn, 4, pci_read(bus, dev, fn, 4) | 0x6); /* memory, bus master */
-                if ((id & 0xFFFF) == 0x8086) {
-                    /* Intel chipsets that also have EHCI start with the ports
-                     * routed there: every port that can be, routed here. */
-                    pci_write(bus, dev, fn, 0xD8, pci_read(bus, dev, fn, 0xDC));
-                    pci_write(bus, dev, fn, 0xD0, pci_read(bus, dev, fn, 0xD4));
-                }
-                at_bus = bus, at_dev = dev, at_fn = fn;
-            }
+    /* One controller is driven. A recent Intel laptop may have two: the
+     * chipset's, always at 00:14.0, with the USB-A ports, and the
+     * processor's Type-C subsystem's, at 00:0D.0, with the Thunderbolt
+     * ones. The chipset's is taken when there is one. */
+    const pci_dev_t *hc = NULL;
+    for (int i = 0; i < pci_count(); i++) {
+        const pci_dev_t *p = pci_get(i);
+        if (p->class_code != 0x0C0330) {
+            continue;
+        }
+        klog("[usb]   xHCI controller at %02x:%02x.%u (%04x:%04x)\n", (unsigned)p->bus, (unsigned)p->dev,
+                      (unsigned)p->fn, (unsigned)p->vendor, (unsigned)p->device);
+        if (hc == NULL || (p->vendor == 0x8086 && p->bus == 0 && p->dev == 0x14)) {
+            hc = p;
         }
     }
-    if (base == 0 || (cap = vmm_map_phys(base, 0x10000, VMM_WRITE | VMM_NOCACHE)) == NULL) {
+    const uint64_t base = hc != NULL ? pci_bar_address(hc, 0) : 0;
+    if (base == 0) {
+        return 0;
+    }
+    const int at_bus = hc->bus, at_dev = hc->dev, at_fn = hc->fn;
+    pci_write(at_bus, at_dev, at_fn, 4, pci_read(at_bus, at_dev, at_fn, 4) | 0x6); /* memory, bus master */
+    /* Intel's 7, 8 and 9 series chipsets also have EHCI, and start with
+     * the ports routed there: every port that can be, routed here. Later
+     * chipsets have no EHCI, and those offsets are other registers. */
+    static const uint16_t routed[] = { 0x1E31, 0x8C31, 0x9C31, 0x8CB1, 0x9CB1, 0x8D31 };
+    for (unsigned i = 0; i < sizeof(routed) / sizeof(routed[0]); i++) {
+        if (hc->vendor == 0x8086 && hc->device == routed[i]) {
+            pci_write(at_bus, at_dev, at_fn, 0xD8, pci_read(at_bus, at_dev, at_fn, 0xDC));
+            pci_write(at_bus, at_dev, at_fn, 0xD0, pci_read(at_bus, at_dev, at_fn, 0xD4));
+        }
+    }
+    pci_claim(at_bus, at_dev, at_fn, "xhci");
+    if ((cap = vmm_map_phys(base, 0x10000, VMM_WRITE | VMM_NOCACHE)) == NULL) {
         return 0;
     }
     const uint32_t hcs1 = rd32(cap, 0x04), hcs2 = rd32(cap, 0x08), hcc1 = rd32(cap, 0x10);
@@ -777,7 +1084,7 @@ int usb_init(void)
         spin_ms(1);
     }
     present = 1;
-    serial_printf("[usb]   xHCI at %u:%u.%u: %u ports, %u slots\n", (unsigned)at_bus, (unsigned)at_dev,
+    klog("[usb]   xHCI at %u:%u.%u: %u ports, %u slots\n", (unsigned)at_bus, (unsigned)at_dev,
                   (unsigned)at_fn, (unsigned)max_ports, (unsigned)slots);
     sched_create("usb", usb_main, NULL, SCHED_PRIO_SHELL + 1);
     return 1;
@@ -801,7 +1108,7 @@ int usb_list(usb_info_t *out, int max)
         }
         out[n].port    = d->port;
         out[n].speed   = d->speed;
-        out[n].kind    = kind_name(d->kind);
+        out[n].kind    = kind_name(d);
         out[n].vendor  = d->vendor;
         out[n].product = d->product;
         memcpy(out[n].name, d->name, sizeof(out[n].name));

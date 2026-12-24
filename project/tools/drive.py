@@ -21,6 +21,8 @@ Each STEP is one action, in order:
     sleep:MS        wait
     shot:NAME       a screenshot, NAME.png in --out
     wait:TEXT       wait until TEXT appears on the serial line (30 s)
+    hmp:COMMAND     a QEMU monitor command, its answer printed: device_del
+                    and device_add unplug and plug a USB device
 
 The serial log is written to --out/serial.log and its last lines are
 printed at the end. Only the Python standard library is used.
@@ -250,6 +252,11 @@ class Session:
             self.shot(arg)
         elif kind == "wait":
             self.serial.wait_raw(arg, 30, 0)
+        elif kind == "hmp":
+            print("(qemu) " + arg)
+            answer = self.hmp.cmd(arg).strip()
+            if answer:
+                print(answer)
         else:
             raise ValueError("unknown step: " + s)
 
