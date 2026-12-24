@@ -5,6 +5,7 @@
 
 #include "priv.h"
 
+#include <kernel/fmt.h>
 #include <kernel/heap.h>
 #include <kernel/string.h>
 
@@ -348,6 +349,62 @@ static void render(canvas_t *c, int id, int x, int y, int size)
     case ICON_CODE:
         page(c, x, y, size, 1);
         break;
+    case ICON_CLAUDE:
+        /* A sunburst on warm paper: ten rays of two lengths, terracotta. */
+        base(c, x, y, size, 0xf6efe4, 0xe8dccb);
+        for (int k = 0; k < 10; k++) {
+            const int32_t cx = U(32) + FX(x), cy = U(32) + FX(y);
+            const int32_t r0 = U(5), r1 = (k % 2) ? U(15) : U(21);
+            const int     a  = k * 1024 / 10 + 26;
+            path_stroke(&p, cx + (int32_t)((int64_t)r0 * gfx_cos(a) / 16384), cy + (int32_t)((int64_t)r0 * gfx_sin(a) / 16384),
+                        cx + (int32_t)((int64_t)r1 * gfx_cos(a) / 16384), cy + (int32_t)((int64_t)r1 * gfx_sin(a) / 16384),
+                        U(5));
+        }
+        path_fill(c, &p, GFX_RGB(0xd97757));
+        break;
+    case ICON_STORE: {
+        /* A shopping bag: its body, its handle, and the nyrf diamond on it. */
+        base(c, x, y, size, 0x5cc8ff, 0x3b5bf0);
+        path_rrect(&p, U(14) + FX(x), U(22) + FX(y), U(36), U(30), U(5));
+        path_fill(c, &p, gfx_rgba(0xFFFFFF, 248));
+        path_init(&p, segs, 4096);
+        for (int a = 512; a <= 1024; a += 32) {
+            const int32_t cx = U(32) + FX(x), cy = U(23) + FX(y), r = U(9);
+            path_stroke(&p, cx + (int32_t)((int64_t)r * gfx_cos(a) / 16384), cy + (int32_t)((int64_t)r * gfx_sin(a) / 16384),
+                        cx + (int32_t)((int64_t)r * gfx_cos(a + 32) / 16384),
+                        cy + (int32_t)((int64_t)r * gfx_sin(a + 32) / 16384), U(3));
+        }
+        path_fill(c, &p, gfx_rgba(0xFFFFFF, 248));
+        path_init(&p, segs, 4096);
+        diamond(&p, size, x, y, 32, 37, 8, 0);
+        path_fill(c, &p, GFX_RGB(0x3b6af0));
+        break;
+    }
+    case ICON_SPOTIFY: {
+        /* A green disc with sound in it: three bars, as a meter shows it. */
+        base(c, x, y, size, 0x2b2f36, 0x121418);
+        gfx_circle(c, U(32) + FX(x), U(32) + FX(y), U(22), GFX_RGB(0x1ed760));
+        static const int8_t h[3] = { 16, 26, 18 };
+        for (int k = 0; k < 3; k++) {
+            path_rrect(&p, U(21 + k * 9) + FX(x), U(32 - h[k] / 2) + FX(y), U(5), U(h[k]), U(2) + 128);
+        }
+        path_fill(c, &p, GFX_RGB(0x121418));
+        break;
+    }
+    case ICON_APP:
+        /* A program's window with no icon of its own: a window, its title
+         * bar and a pane of content, on slate. */
+        base(c, x, y, size, 0x5b6478, 0x2c3140);
+        path_rrect(&p, U(12) + FX(x), U(15) + FX(y), U(40), U(34), U(5));
+        path_fill(c, &p, GFX_RGB(0xe8ebf2));
+        path_init(&p, segs, 4096);
+        path_rrect(&p, U(12) + FX(x), U(15) + FX(y), U(40), U(9), U(5));
+        path_rrect(&p, U(12) + FX(x), U(19) + FX(y), U(40), U(5), U(0));
+        path_fill(c, &p, GFX_RGB(0x8f9bb3));
+        path_init(&p, segs, 4096);
+        path_rrect(&p, U(17) + FX(x), U(29) + FX(y), U(18), U(14), U(2));
+        path_fill(c, &p, GFX_RGB(0x5aa9ff));
+        break;
     case ICON_TEXT:
     case ICON_DOCUMENT:
     default:
@@ -367,6 +424,46 @@ static struct {
 } cache[CACHE];
 static uint32_t use_clock;
 
+/* Pictures as icons: a program's PNG, given an id of its own from
+ * ICON_PICTURES up, and scaled into the cache like any drawn icon. */
+#define PICTURES 32
+
+static struct {
+    char       path[128];
+    surface_t *s;
+} pictures[PICTURES];
+
+int icon_register(const char *path, surface_t *s)
+{
+    int slot = -1;
+    for (int i = 0; i < PICTURES; i++) {
+        if (pictures[i].s != NULL && strcmp(pictures[i].path, path) == 0) {
+            surface_free(s); /* the one there is the same picture */
+            return ICON_PICTURES + i;
+        }
+        if (pictures[i].s == NULL && slot < 0) {
+            slot = i;
+        }
+    }
+    if (slot < 0) {
+        surface_free(s);
+        return 0;
+    }
+    ksnprintf(pictures[slot].path, sizeof(pictures[slot].path), "%s", path);
+    pictures[slot].s = s;
+    return ICON_PICTURES + slot;
+}
+
+int icon_find(const char *path)
+{
+    for (int i = 0; i < PICTURES; i++) {
+        if (pictures[i].s != NULL && strcmp(pictures[i].path, path) == 0) {
+            return ICON_PICTURES + i;
+        }
+    }
+    return 0;
+}
+
 const surface_t *icon_get(int id, int size)
 {
     int victim = 0;
@@ -384,7 +481,12 @@ const surface_t *icon_get(int id, int size)
         return NULL;
     }
     canvas_t c = canvas_of(s);
-    render(&c, id, 0, 0, size);
+    if (id >= ICON_PICTURES && id < ICON_PICTURES + PICTURES && pictures[id - ICON_PICTURES].s != NULL) {
+        const surface_t *pic = pictures[id - ICON_PICTURES].s;
+        gfx_blit_scaled(&c, rect_make(0, 0, size, size), pic, rect_make(0, 0, pic->w, pic->h), 255);
+    } else {
+        render(&c, id, 0, 0, size);
+    }
     surface_free(cache[victim].s);
     cache[victim].id   = id;
     cache[victim].size = size;

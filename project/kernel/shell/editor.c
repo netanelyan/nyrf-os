@@ -18,6 +18,8 @@
 
 #include <kernel/nysh.h>
 #include <kernel/fmt.h>
+#include <kernel/proc.h>
+#include <kernel/vfs.h>
 #include <kernel/input.h>
 #include <kernel/serial.h>
 #include <kernel/string.h>
@@ -677,6 +679,27 @@ static void gather_candidates(int word_start, const char *prefix, int plen)
     if (nwords == 0) {
         for (int i = 0; i < nysh_command_count(); i++) {
             completion_add(&all, nysh_command_at(i)->name, nysh_command_at(i)->help);
+        }
+        /* The programs along $PATH that start so: kept to those, since
+         * the commands alone come near what a list holds. */
+        for (const char *d = proc_path(); *d != '\0';) {
+            const char *end = strchr(d, ':');
+            char        dir[VFS_PATH_MAX];
+            ksnprintf(dir, sizeof(dir), "%.*s", end != NULL ? (int)(end - d) : (int)strlen(d), d);
+            vfs_node_t  *node;
+            vfs_dirent_t e;
+            if (vfs_lookup(dir, NULL, &node) == VFS_OK && node->type == VFS_DIR) {
+                for (uint64_t k = 0; vfs_readdir(node, k, &e) > 0; k++) {
+                    if (e.type == VFS_FILE && strncmp(e.name, prefix, (size_t)plen) == 0 &&
+                        nysh_command_find(e.name) == NULL) {
+                        completion_add(&all, e.name, "a program");
+                    }
+                }
+            }
+            if (end == NULL) {
+                break;
+            }
+            d = end + 1;
         }
         for (int i = 0; i < alias_count(); i++) {
             const char *n, *v;

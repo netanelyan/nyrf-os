@@ -553,6 +553,21 @@ uint64_t vmm_space_translate(uint64_t space, uint64_t virt, int write)
     return (*pte & PTE_ADDR_MASK) | (virt & (PAGE_SIZE - 1));
 }
 
+uint64_t vmm_space_unmap(uint64_t space, uint64_t virt)
+{
+    if (virt >= 0x0000800000000000ULL) {
+        return 0;
+    }
+    uint64_t *pte = space_walk(space, virt, 0);
+    if (pte == NULL || !(*pte & PTE_PRESENT)) {
+        return 0;
+    }
+    const uint64_t phys = *pte & PTE_ADDR_MASK;
+    *pte                = 0;
+    __asm__ __volatile__("invlpg (%0)" : : "r"(virt) : "memory"); /* harmless if space is not this CPU's */
+    return phys;
+}
+
 void vmm_space_free(uint64_t space)
 {
     uint64_t *l4 = table_at(space);

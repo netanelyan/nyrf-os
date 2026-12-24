@@ -17,6 +17,7 @@
 #include <kernel/png.h>
 #include <kernel/rtc.h>
 #include <kernel/sound.h>
+#include <kernel/userwin.h>
 
 surface_t *gui_screen;
 int        scr_w, scr_h;
@@ -539,12 +540,15 @@ static void run_requests(void)
         const request_t *r = &list[i];
         switch (r->kind) {
         case GUI_REQ_OPEN: {
-            const app_t *app = gui_app_by_name(r->text[0]);
-            vfs_node_t  *node;
+            const app_t       *app = gui_app_by_name(r->text[0]);
+            const gui_entry_t *entry;
+            vfs_node_t        *node;
             if (strncmp(r->text[0], "http://", 7) == 0 || strncmp(r->text[0], "https://", 8) == 0) {
                 web_open_url(r->text[0]);
             } else if (app != NULL) {
                 gui_open(app);
+            } else if (r->text[0][0] != '/' && (entry = gui_entry_by_name(r->text[0])) != NULL) {
+                gui_entry_start(entry);
             } else if (vfs_lookup(r->text[0], NULL, &node) == VFS_OK) {
                 if (node->type == VFS_DIR) {
                     files_open_path(r->text[0]);
@@ -569,6 +573,9 @@ static void run_requests(void)
             break;
         case GUI_REQ_SCREENSHOT:
             gui_screenshot(r->text[0]);
+            break;
+        case GUI_REQ_USERWIN:
+            uwin_request(r->ptr);
             break;
         default:
             break;

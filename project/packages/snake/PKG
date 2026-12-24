@@ -1,0 +1,10 @@
+name=snake
+title=Snake
+version=1.0
+summary=The classic: eat, grow, and do not bite your tail
+description=The arrow keys steer, every apple makes the snake longer, and the walls and your own tail end the game. Drawn with the terminal's own escapes, in colour, as fast as it can be played.
+category=Games
+exec=snake
+terminal=1
+bin=snake
+icon=snake

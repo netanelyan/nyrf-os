@@ -13,6 +13,7 @@
 #include <kernel/disk.h>
 #include <kernel/fmt.h>
 #include <kernel/net.h>
+#include <kernel/pci.h>
 #include <kernel/pmm.h>
 #include <kernel/serial.h>
 #include <kernel/string.h>
@@ -75,8 +76,13 @@ static volatile rx_desc_t *rx;
 static volatile tx_desc_t *tx;
 static uint8_t           *rx_buf[RING], *tx_buf[RING];
 static uint32_t           rx_next, tx_next;
-static uint8_t            mac[6];
-static const char        *model = "none";
+
+static int    e1000_link(nic_t *n);
+static int    e1000_speed(nic_t *n);
+static int    e1000_send(nic_t *n, const void *frame, size_t len);
+static size_t e1000_poll(nic_t *n, void *buf, size_t cap);
+
+static nic_t card = { .driver = "e1000", .link = e1000_link, .speed = e1000_speed, .send = e1000_send, .poll = e1000_poll };
 
 static uint32_t rd(uint32_t r)
 {
@@ -104,14 +110,15 @@ static int buffers(uint8_t **bufs, volatile void *ring, size_t stride) /* the ad
     return 1;
 }
 
-int nic_init(void)
+int e1000_probe(void)
 {
     static const struct {
         uint16_t    device;
         const char *name;
     } known[] = { { 0x100E, "Intel 82540EM (e1000)" }, { 0x100F, "Intel 82545EM (e1000)" },
                   { 0x10D3, "Intel 82574L (e1000e)" }, { 0x153A, "Intel I217-LM" }, { 0x10EA, "Intel 82577LM" } };
-    uint64_t base = 0;
+    uint64_t    base  = 0;
+    const char *model = NULL;
     for (int bus = 0; bus < 8 && base == 0; bus++) {
         for (int dev = 0; dev < 32 && base == 0; dev++) {
             const uint32_t id = pci_read(bus, dev, 0, 0);
@@ -130,6 +137,7 @@ int nic_init(void)
                     }
                     /* Memory decoding and bus mastering: the card reads and writes the rings. */
                     pci_write(bus, dev, 0, 4, pci_read(bus, dev, 0, 4) | 0x6);
+                    pci_claim(bus, dev, 0, "e1000");
                     model = known[k].name;
                     break;
                 }
@@ -156,10 +164,10 @@ int nic_init(void)
     /* The address the card was given: in RAL/RAH since its EEPROM was read at reset. */
     const uint32_t lo = rd(REG_RAL), hi = rd(REG_RAH);
     for (int i = 0; i < 4; i++) {
-        mac[i] = (uint8_t)(lo >> (8 * i));
+        card.mac[i] = (uint8_t)(lo >> (8 * i));
     }
-    mac[4] = (uint8_t)hi;
-    mac[5] = (uint8_t)(hi >> 8);
+    card.mac[4] = (uint8_t)hi;
+    card.mac[5] = (uint8_t)(hi >> 8);
     wr(REG_RAH, hi | (1u << 31)); /* address valid */
     for (int i = 0; i < 128; i++) {
         wr(REG_MTA + 4 * (uint32_t)i, 0);
@@ -196,29 +204,28 @@ int nic_init(void)
     wr(REG_TCTL, TCTL_EN | TCTL_PSP | (0x10 << 4) | (0x40 << 12));
     rx_next = 0;
     tx_next = 0;
-    char m[24];
-    ksnprintf(m, sizeof(m), "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-    serial_printf("[net]   %s, MAC %s, link %s\n", model, m, nic_link_up() ? "up" : "down");
+    ksnprintf(card.model, sizeof(card.model), "%s", model);
+    net_attach(&card);
     return 1;
 }
 
-int nic_link_up(void)
+static int e1000_link(nic_t *n)
 {
+    (void)n;
     return regs != NULL && (rd(REG_STATUS) & 2) != 0;
 }
 
-void nic_mac(uint8_t out[6])
+/* STATUS bits 7:6: 10, 100 or 1000 Mb/s. */
+static int e1000_speed(nic_t *n)
 {
-    memcpy(out, mac, 6);
+    (void)n;
+    static const int mbps[4] = { 10, 100, 1000, 1000 };
+    return regs != NULL ? mbps[(rd(REG_STATUS) >> 6) & 3] : 0;
 }
 
-const char *nic_model(void)
+static int e1000_send(nic_t *n, const void *frame, size_t len)
 {
-    return model;
-}
-
-int nic_send(const void *frame, size_t len)
-{
+    (void)n;
     if (regs == NULL || len > BUF_SZ) {
         return 0;
     }
@@ -240,8 +247,9 @@ int nic_send(const void *frame, size_t len)
     return 1;
 }
 
-size_t nic_poll(void *buf, size_t cap)
+static size_t e1000_poll(nic_t *self, void *buf, size_t cap)
 {
+    (void)self;
     if (regs == NULL) {
         return 0;
     }

@@ -42,9 +42,16 @@ project/
 │                                 lapic.h, acpi.h, pmm.h, vmm.h, heap.h,
 │                                 memmap.h, cpu.h, string.h, hpet.h,
 │                                 timer.h, histogram.h, sched.h, vfs.h,
-│                                 disk.h, gfx.h, ttf.h, gui.h
+│                                 disk.h, sysvol.h, version.h, gfx.h, ttf.h, gui.h,
+│                                 net.h, pci.h, usb.h, i2c.h, hid.h, bootlog.h,
+│                                 iommu.h
 ├── boot/                         the UEFI application — runs first
 │   ├── main.c                    efi_main, boot stages 0-5, the jump
+│   ├── system.c                  the installed system: \system\boot.cfg, slots,
+│   │                             their manifests checked, the tries counted
+│   ├── menu.c                    the boot menu; other systems' loaders started
+│   ├── sha256.c                  the hash the slots are checked with
+│   ├── loader.h                  what those three share with main.c
 │   ├── elf.c                     ELF64 parse + PT_LOAD placement
 │   └── elf.h                     one function: elf_load_kernel()
 └── kernel/                       the ELF kernel — runs after the jump
@@ -71,19 +78,38 @@ project/
     ├── mm/heap.c                 kmalloc/kfree: size classes + mapped pages
     ├── input/input.c             the queue the keyboards and the mouse feed
     ├── dev/ps2kbd.c, ps2mouse.c  the 8042's two ports
-    ├── dev/xhci.c                USB: xHCI, HID keyboards, mice and tablets (polled)
+    ├── dev/xhci.c                USB: xHCI, HID keyboards, mice and tablets (polled);
+    │                             class drivers' bulk and interrupt endpoints
+    ├── dev/usbnet.c              USB network devices: CDC-ECM, CDC-NCM, RNDIS
+    ├── dev/pci.c                 PCI: every function, found through the bridges; claims, names
+    ├── dev/bootlog.c             the boot log: COM1 kept, written to ~/.log/boot-N.log
+    ├── dev/iommu.c               VT-d turned off if the firmware left it on
+    ├── dev/i2c_dw.c              Intel LPSS DesignWare I2C masters (polled)
+    ├── dev/i2c_hid.c             HID over I2C: the touchpad, found through ACPI's bytes
+    ├── dev/hid.c, touchpad.c     HID report descriptors; a precision touchpad's gestures
     ├── dev/serial.c              16550 UART driver (compiled into BOTH halves)
     ├── dev/serial_tx.c, serial_input.c   COM1 output ring; COM1 as a keyboard
     ├── term/                     the terminal emulator, glyphs, themes, fonts
     ├── shell/                    nysh: editor, prompts, plugins, commands
     ├── fs/vfs.c, ramfs.c, tar.c  the VFS, the RAM filesystem at /, the initrd
-    ├── fs/fat32.c                FAT32 with long names, on a whole disk
-    ├── fs/persist.c              the home directory: a FAT32 disk on /home/root
-    ├── dev/ahci.c                PCI configuration space; SATA disks (polled)
+    ├── fs/fat32.c                FAT32 with long names, on partitions or whole
+    │                             disks, any number of volumes
+    ├── fs/persist.c              the home directory: nyrf-home, or (in
+    │                             development) a FAT32 disk, on /home/root
+    ├── fs/sysvol.c               nyrf-system on /system; boot.cfg; manifests;
+    │                             an update's try confirmed
+    ├── dev/ahci.c                PCI configuration space; SATA disks (polled);
+    │                             disk_write(), where the write rule is checked
+    ├── dev/nvme.c                NVMe drives, as disks
+    ├── dev/part.c                GPT (and MBR) read and checked; partitions as
+    │                             block devices; which sectors may be written
+    ├── version.c                 the version, from make VERSION=
     ├── proc/proc.c               processes: ELF, address spaces, ring 3, system calls
     ├── arch/x86_64/smp.c         the other CPUs started (ap_boot.asm: their trampoline)
-    ├── net/e1000.c               the network card: Intel e1000 / e1000e, polled
-    ├── net/net.c                 Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, SNTP
+    ├── net/e1000.c               a network card: Intel e1000 / e1000e, polled
+    ├── net/rtl8168.c             a network card: Realtek RTL8111/8168, polled
+    ├── net/net.c                 Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, SNTP;
+    │                             which card is used
     ├── net/tcp.c                 TCP: connections out and in, retransmission, windows
     ├── net/httpd.c               serve: a folder shared over HTTP, uploads too
     ├── net/ssh.c                 ssh: SSH 2, curve25519, aes128-ctr, known_hosts, a pty
@@ -103,21 +129,46 @@ project/
     ├── gui/launcher.c, icons.c, widgets.c   search; icons; shared widgets
     ├── gui/switcher.c            Alt+Tab: every window as it looks, to pick from
     ├── gui/app_web.c             Web: the browser
+    ├── gui/app_claude.c          Claude: chats over the API, streamed, kept per chat
+    ├── gui/app_store.c           the Store: packages and built-in apps, install, update, remove
+    ├── gui/app_spotify.c         Spotify: a Spotify Connect remote over the Web API
+    ├── gui/markdown.c            Markdown laid out into runs and boxes, drawn, hit-tested
+    ├── gui/field.c               text fields, one line or several, wrapped
     ├── gui/app_*.c               Terminal, Files, Text, Viewer, Monitor,
     │                             Settings, Calculator, About, Comet
+    ├── gui/apps.c                every app, in one list: the launcher's and open's
+    ├── gui/userwin.c             programs' windows: their pixels, events, text, sound
+    ├── gui/entries.c             .app entries: programs the desktop can start
+    ├── net/claude.c              Claude over the Messages API, streamed
     ├── lib/string.c, fmt.c       mem*/str* and a freestanding vsnprintf
     ├── lib/zlib.c                inflate (raw, zlib, gzip), deflate, CRC-32, Adler-32
     ├── lib/crypto.c              SHA-2, HMAC, HKDF, X25519, ChaCha20-Poly1305, AES-GCM
+    ├── lib/pkg.c                 packages: indexes, download, SHA-256, unpack into ~/.local, records
+    ├── shell/cmd_pkg.c           pkg: update, search, info, install, remove, upgrade, list, source
     └── link.ld                   loaded at 0x100000, linked at
                                   0xFFFFFFFF80100000; section layout
-tools/                            check.py (the make check harness), bdf2c.py, homefs.py (reads home.img)
+tools/                            check.py (the make check harness), drive.py (a
+                                  scripted session: commands, keys, pointer,
+                                  screenshots), mock_claude.py, mock_spotify.py,
+                                  spotify-login.py (signs nyrf in to Spotify, once),
+                                  mkpkg.py and pkgicons.py (make packages), bdf2c.py,
+                                  homefs.py (reads home.img), nyrfimg.py (GPT and
+                                  FAT32 images, the USB image, manifests),
+                                  installtest.py and fakeboot.c (make check-install),
+                                  the installers: install-windows.ps1,
+                                  uninstall-windows.ps1, install-linux.sh; test/:
+                                  host tests of the RTL8168 driver (a simulated
+                                  chip), the HID parser and gestures, and the ACPI
+                                  search for I2C devices
 tools/host/                       nyrf.h for building cc and its tools on Linux; nyrfemu.c, which
                                   runs nyrf's programs there (int 0x80 trapped by seccomp)
+packages/                         a directory a package: PKG, src/, files/, icon.png (make packages)
 rootfs/                           the initrd: /etc/nyshrc, /home/root, the fonts
 rootfs/usr/include/, usr/lib/nyrf/ the headers and C library cc builds programs with
 rootfs/usr/src/                   sources cc builds on nyrf: tests/ (cc's suite and its runner),
                                   make-demo/, hello.asm; /bin's own are copied in at build time
-userland/                         user programs: lib/ (crt0, libc), bin/ (into /bin)
+userland/                         user programs: lib/ (crt0, libc, math, gui), bin/ (into /bin),
+                                  apps/<name>/ (a program of several files), include/gui.h (windows)
 userland/bin/cc.c, cc/            cc: lex, pp, type, parse, init, gen, object, link, util
 userland/bin/c.c, make.c, as.c    the C shell (cc's passes linked in), make, the assembler
 ```
@@ -146,6 +197,12 @@ A packed struct, 72 bytes, carrying:
   the HPET
 - **`magic`** = `"NYRFOS01"`. The kernel refuses to draw if it does not match,
   so a wrong pointer becomes a clean stop instead of garbage on screen.
+- **where it came from**: `boot_slot`, `boot_flags`, `system_guid`,
+  `loader_version` - which slot of an installed system, whether as an
+  update's one try, from which partition - behind a `boot_magic` of their
+  own. An update replaces the kernel and not the loader, so the two can be a
+  version apart: a kernel started by a loader from before these fields finds
+  no `boot_magic` and takes itself for the development layout.
 
 Two details worth internalising, because they are the reason this file is the
 important one:
@@ -163,18 +220,32 @@ padding, `width` does not. Row arithmetic always uses `stride`.
 ## `boot/main.c` — the UEFI application
 
 `efi_main` is the firmware's entry point; everything above it is support. The
-sequence, with line refs:
+sequence:
 
-| stage | what | lines |
+| stage | what | where |
 | --- | --- | --- |
-| 0 | disarm the 5-minute watchdog, `serial_init` | 263-267 |
-| 2 | `locate_gop` + normalise the pixel format | 277-291 |
-| 3 | `get_memory_map`, report totals | 294-299 |
-| 4 | `find_rsdp` from the configuration table | 301 |
-| 5 | open `\kernel.elf` on the ESP, load it | 305-313 |
-| — | allocate + fill `boot_info_t` in its own page | 317-331 |
-| 6 | refresh map → `ExitBootServices` (retry ×3) | 337-359 |
-| 7 | jump to the kernel, never return | 366 |
+| 0 | disarm the 5-minute watchdog, `serial_init` | `efi_main` |
+| 1 | the installed system and its slot, or the menu; or `\kernel.elf` beside the loader | `system_find`, `pick_slot`, `menu_run` |
+| 2 | `locate_gop` + normalise the pixel format | `choose_display` |
+| 3 | `get_memory_map`, report totals | `report_memory_map` |
+| 4 | `find_rsdp` from the configuration table | `find_rsdp` |
+| 5 | load the kernel's segments | `elf_load_kernel` |
+| — | allocate + fill `boot_info_t` in its own page | `efi_main` |
+| 6 | refresh map → `ExitBootServices` (retry ×3) | `efi_main` |
+| 7 | jump to the kernel, never return | `efi_main` |
+
+Stage 1 is the only one that differs between the two layouts. In
+development no volume has `\system\boot.cfg`, and the kernel and the initrd
+are `\kernel.elf` and `\initrd.tar` beside the loader, with no menu and no
+wait. Installed, `boot/system.c` finds the system partition and checks the
+slot `boot.cfg` names against its manifest - SHA-256 of both files, before
+anything of the kernel is placed - and `boot/menu.c` gives a few seconds in
+which a key opens the menu. `pick_slot` in `main.c` is the A/B policy: an
+exhausted try is marked failed and the default boots; a try with tries left
+is counted down in `boot.cfg` before it boots, or not tried if that write
+fails; a slot that fails its check is skipped for the other, with
+`NYRF_BOOT_FALLBACK` set for the kernel. A verified kernel that still will
+not load, on a try, resets the machine, whose next boot then goes back.
 
 Non-obvious points, all of them deliberate:
 
@@ -245,6 +316,14 @@ the terminal on the framebuffer, the keyboard, mouse and serial input - set up
 with interrupts closed, see the comment there - the serial writer, and the
 shell task; `kernel_main`, the task "main" since `sched_init()`, then ends.
 The README's "Flow" section has the sequence with what each step does.
+
+Drivers for hardware QEMU does not have (the RTL8168, the LPSS I2C
+touchpad, Smart Sound) are brought up by tasks after boot, never by
+waiting in this function, and log every step; `bootlog_init()` keeps
+everything sent to COM1 from the first line, and `bootlog_start()`, once
+the home is mounted, writes it to `~/.log/boot-N.log`.
+`NYRF_TEST_IOMMU` turns VT-d on with an empty table before `iommu_init()`
+turns it off, to test that path under QEMU's intel-iommu.
 
 `NYRF_TEST_FAULT=1..6` (via `KERNEL_CFLAGS_EXTRA`) provokes, in turn: #DE,
 #PF on an unmapped address, #PF writing into `.text`, #PF executing from
@@ -436,7 +515,20 @@ the log.
 ## `Makefile`
 
 Targets: `all`, `run`, `run-fat`, `debug`, `check`, `check-hw`, `check-boot`,
-`check-fat`, `jitter`, `clean`.
+`check-fat`, `jitter`, `dist`, `dist-files`, `check-install`, `clean`.
+
+- **`VERSION`** (`make VERSION=v0.1.0`, by default `git describe`) is passed
+  to two objects only, `kernel/version.k.o` and `boot/system.efi.o`, and
+  `build/version.txt` changes only when it does, so a new version rebuilds
+  two files.
+- **`make dist`** fills `dist/` for a release: `kernel.elf`, `initrd.tar`,
+  `nyrfboot.efi`, `manifest.txt` (sizes and SHA-256s, and `RELEASE_BASE` as
+  its `base` line), `nyrf-usb.img` and the installers. `dist-files` is the
+  same without the image. `tools/nyrfimg.py` makes the image and the
+  manifest with Python alone.
+- **`make check-install`** builds three versions in `build/itest/` - the
+  third with `NYRF_TEST_FAULT=1` - and runs `tools/installtest.py` on them:
+  the installed layout end to end, in QEMU.
 
 Two toolchain paths per half, selected by `TOOLCHAIN=gcc|clang|zig`:
 
@@ -473,6 +565,33 @@ Two toolchain paths per half, selected by `TOOLCHAIN=gcc|clang|zig`:
   output is identical on every run, which makes it the thing to compare before
   and after a change. It has no caches or bus delays, so it is not a
   prediction for real hardware.
+
+## Installed: `kernel/dev/part.c`, `kernel/fs/sysvol.c`, `update`
+
+README's [Installing](README.md#installing) has the design; these are the
+places to look.
+
+- **`part_init()`** (`part.c`) runs once, from `sysvol_init()` or
+  `persist_init()` whichever is first: `ahci_init()` (which also finds the
+  NVMe drives), then each disk's table. Until a disk has been scanned it is
+  `DISK_TABLE_UNKNOWN`, so nothing can be written to it before.
+- **`part_write_allowed()`** is called by `disk_write()` in `ahci.c` for every
+  write. It is the whole guarantee: a disk with a table is written only
+  inside a partition `part_open_write()` was called for, and that is called
+  in two places, `installed_home()` in `persist.c` and `sysvol_init()`.
+- **`blkdev_t`** is what `fat32.c` reads and writes through: a disk, a base,
+  a length. `fat32_mount()` takes one and keeps it in a volume of its own;
+  every operation starts by making its node's volume the current one.
+- **`sysvol_init(bi)`** (`sysvol.c`), called from `kernel_main` before
+  `persist_init()`: finds the partition by the GUID the loader passed, mounts
+  its `\system` on `/system` read-only, and if this boot is an update's try
+  starts the `boot-ok` task, which confirms it in `boot.cfg` once the desktop
+  has been up for five seconds. `vfs.c` treats any node that covers a
+  directory as a mount root, which is what lets a directory, not only a
+  filesystem's root, be mounted.
+- **`cmd_update.c`**: `install()` is the update, in the order its comment
+  gives; `cmd_rollback()`, `cmd_status()`, `cmd_check()` the rest.
+  `cmd_disk.c` is `disks`.
 
 ---
 

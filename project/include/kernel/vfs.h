@@ -133,11 +133,17 @@ vfs_node_t *ramfs_new_root(void);
 void        ramfs_usage(uint64_t *bytes, uint64_t *nodes);
 int         tar_unpack(const void *data, uint64_t len, vfs_node_t *dest);
 
-/* FAT32 across a whole disk (fat32.c): one volume mounted at a time. */
-int         fat32_probe(int disk);
-int         fat32_format(int disk, const char *label);
-vfs_node_t *fat32_mount(int disk);
+/* FAT32 (fat32.c) on a partition or a whole disk (a blkdev_t, disk.h),
+ * as many volumes as are mounted. fat32_label: 1 if dev holds FAT32, its
+ * label (as Windows shows it) into out. A read-only volume refuses every
+ * change with VFS_EROFS. */
+struct blkdev;
+int         fat32_probe(const struct blkdev *dev);
+int         fat32_label(const struct blkdev *dev, char out[12]);
+int         fat32_format(const struct blkdev *dev, const char *label);
+vfs_node_t *fat32_mount(const struct blkdev *dev);
 int         fat32_set_mtime(vfs_node_t *n, uint64_t t);
-void        fat32_usage(uint64_t *total, uint64_t *free);
+void        fat32_usage(vfs_node_t *root, uint64_t *total, uint64_t *free);
+int         fat32_set_readonly(vfs_node_t *root, int on);
 
 #endif /* NYRF_VFS_H */
