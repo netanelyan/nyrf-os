@@ -50,6 +50,7 @@
 #include "cc/parse.c"
 #include "cc/init.c"
 #include "cc/gen.c"
+#include "cc/object.c"
 #include "cc/link.c"
 
 /* -- the driver --------------------------------------------------------------------------------- */

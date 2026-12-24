@@ -246,7 +246,7 @@ USER_PROGS   := $(basename $(notdir $(wildcard userland/bin/*.c)))
 USER_BINS    := $(USER_PROGS:%=$(BUILD)/userroot/bin/%)
 # The programs cc can compile on nyrf itself, their source in /usr/src -
 # cc's own among them, with its parts in /usr/src/cc.
-CC_SOURCES   := hello primes guess words dirtree snake sysinfo sysbench fault fstest cc c make
+CC_SOURCES   := hello primes guess words dirtree snake sysinfo sysbench fault fstest cc c make as
 CC_SRC_FILES := $(CC_SOURCES:%=$(BUILD)/userroot/usr/src/%.c) \
                 $(patsubst userland/bin/cc/%,$(BUILD)/userroot/usr/src/cc/%,$(wildcard userland/bin/cc/*))
 

@@ -162,7 +162,6 @@ static int compile_entry(const char *entry, const char *extra_top, int *entry_of
 {
     cc_reset();
     repl_mode          = 1;
-    repl_no_show_calls = plain_mode;
     entry_symbol       = "__repl_main";
     persist            = &layout;
     warnings           = W_DEFAULT | W_PARENTHESES;

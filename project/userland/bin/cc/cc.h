@@ -14,7 +14,9 @@
  *             with the warnings that need the tree
  *   init.c    initialisers: braces, designators, strings
  *   gen.c     the tree into x86-64 machine code
- *   link.c    objects (cc -c), the layout, and the ELF file
+ *   object.c  objects (cc -c, and as's), their files, and the linker
+ *             that lays them out into an ELF program
+ *   link.c    what of a compile is kept, into its object
  *
  * The calling convention is cc's own, the same for every function a
  * program has, since cc compiles all of them: every argument is pushed,
@@ -295,7 +297,6 @@ typedef struct ReplItem {
 } ReplItem;
 enum { REPL_DECL, REPL_TEXT, REPL_RANGE };
 static ReplItem *repl_items;
-static int       repl_no_show_calls; /* c -e: a call's value is not shown (it printed what it meant to) */
 static Token    *repl_decl_start;    /* the declaration statement being read, in the REPL's entry */
 static const char *entry_symbol = "main"; /* what _start calls: the REPL's is its own */
 
@@ -315,7 +316,7 @@ typedef struct Sym {
 } Sym;
 
 typedef struct ObjReloc {
-    int   section; /* where the address is written: SEC_TEXT (rel32) or SEC_DATA (abs64) */
+    int   section; /* the section the address is written in */
     long  offset;
     char *label;
     long  addend;
@@ -323,7 +324,7 @@ typedef struct ObjReloc {
 } ObjReloc;
 
 enum { SEC_UNDEF, SEC_TEXT, SEC_RODATA, SEC_DATA, SEC_BSS };
-enum { R_REL32, R_ABS64 };
+enum { R_REL32, R_ABS64, R_ABS32 };
 
 typedef struct Object {
     char     *name;

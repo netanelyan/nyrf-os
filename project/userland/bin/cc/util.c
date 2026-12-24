@@ -64,6 +64,11 @@ static void arena_free(void)
     }
 }
 
+static int align_to(int n, int a)
+{
+    return (n + a - 1) / a * a;
+}
+
 static char *xstrndup(const char *s, int n)
 {
     char *p = xalloc((size_t)n + 1);

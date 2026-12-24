@@ -121,11 +121,6 @@ static Type *struct_type(void)
     return new_type(TY_STRUCT, 0, 1);
 }
 
-static int align_to(int n, int a)
-{
-    return (n + a - 1) / a * a;
-}
-
 /* Whether two types are the same type, as C counts it: for warnings. */
 static int is_compatible(Type *a, Type *b)
 {
