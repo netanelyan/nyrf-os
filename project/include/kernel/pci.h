@@ -16,7 +16,7 @@
 
 #include <stdint.h>
 
-#define PCI_MAX 64
+#define PCI_MAX 128
 
 typedef struct {
     uint8_t     bus, dev, fn;
@@ -39,6 +39,10 @@ void             pci_claim(int bus, int dev, int fn, const char *driver);
 /* BAR i as a memory address - a 64-bit BAR joined with the next - or 0 if
  * it is an I/O port BAR or empty. */
 uint64_t pci_bar_address(const pci_dev_t *d, int i);
+/* BAR i read again from the device, and if the firmware left it empty
+ * (a 64-bit BAR on bus 0), sized and given an address of nyrf's choosing
+ * (see pci.c): the address, or 0 if it has none. */
+uint64_t pci_place_bar(const pci_dev_t *d, int i);
 /* The first memory BAR's address, and its index; 0 if there is none. */
 uint64_t pci_first_memory_bar(const pci_dev_t *d, int *index);
 /* Memory decoding and bus mastering on; legacy interrupts off, since

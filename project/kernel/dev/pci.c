@@ -10,7 +10,10 @@
  * means writing all ones to a BAR, which turns its decoding off for a
  * moment under a driver that may be using it. */
 
+#include <kernel/bootlog.h>
+#include <kernel/cpu.h>
 #include <kernel/disk.h>
+#include <kernel/fmt.h>
 #include <kernel/pci.h>
 #include <kernel/timer.h>
 
@@ -69,6 +72,30 @@ static void scan_bus(int bus, int depth)
     }
 }
 
+/* Every function, once, into the boot log: on a machine nobody here can
+ * see, the log is how a driver that found nothing is told from a device
+ * that is not there. */
+static void log_all(void)
+{
+    for (int i = 0; i < count; i++) {
+        const pci_dev_t *d = &devs[i];
+        char             bars[96];
+        size_t           at = 0;
+        bars[0]             = 0;
+        for (int b = 0; b < (d->header == 0 ? 6 : d->header == 1 ? 2 : 0) && at + 24 < sizeof(bars); b++) {
+            const uint64_t a = pci_bar_address(d, b);
+            if (a != 0) {
+                at += (size_t)ksnprintf(bars + at, sizeof(bars) - at, " %d:%lx", b, (unsigned long)a);
+            }
+            if (!(d->bar[b] & 1) && ((d->bar[b] >> 1) & 3) == 2) {
+                b++;
+            }
+        }
+        klog("[pci]   %02x:%02x.%u %04x:%04x %06x%s%s\n", d->bus, d->dev, d->fn, d->vendor, d->device,
+             (unsigned)d->class_code, d->header == 1 ? " bridge" : "", bars);
+    }
+}
+
 static void scan(void)
 {
     if (count >= 0) {
@@ -76,6 +103,7 @@ static void scan(void)
     }
     count = 0;
     scan_bus(0, 0);
+    log_all();
 }
 
 int pci_count(void)
@@ -136,6 +164,171 @@ uint64_t pci_first_memory_bar(const pci_dev_t *d, int *index)
         }
     }
     return 0;
+}
+
+/* -- a BAR the firmware left empty ---------------------------------------------------- *
+ *
+ * Some firmware leaves functions it does not use itself without an address
+ * - on laptops, the I2C controllers the touchpad hangs from - and leaves
+ * placing them to the operating system, which reads the root bridge's
+ * windows from ACPI. nyrf does not evaluate those, so it places such a BAR
+ * the way the firmware's own top-down allocation would have: in the window
+ * above 4 GiB that the other functions' BARs show, as high as it can go,
+ * clear of everything a function or a bridge on the machine decodes.
+ *
+ * The window is taken to start at the power of two at or below the lowest
+ * 64-bit address in use, and to end at twice that or at the top of the
+ * CPU's physical addresses, whichever is lower: on Intel's client platforms
+ * that is the firmware's [256 GiB, 512 GiB). A BAR's size is not read for
+ * functions that are running - that means writing to the BAR - but a BAR
+ * is aligned to its size, so its address bounds it: the lowest set bit,
+ * capped at 16 GiB for a display and 1 GiB for anything else on bus 0. A
+ * bridge's windows are exact. */
+
+typedef struct {
+    uint64_t start, end; /* [start, end) */
+} span_t;
+
+#define SPANS_MAX (PCI_MAX * 3)
+
+static int add_span(span_t *s, int n, uint64_t start, uint64_t end)
+{
+    if (n < SPANS_MAX && end > start) {
+        s[n].start = start;
+        s[n].end   = end;
+        n++;
+    }
+    return n;
+}
+
+static int spans_in_use(span_t *s)
+{
+    int n = 0;
+    for (int i = 0; i < count; i++) {
+        const pci_dev_t *d   = &devs[i];
+        const uint64_t   cap = (d->class_code >> 16) == 0x03 ? (16ull << 30) : (1ull << 30);
+        for (int b = 0; b < (d->header == 0 ? 6 : d->header == 1 ? 2 : 0); b++) {
+            const uint64_t a = pci_bar_address(d, b);
+            if (a != 0) {
+                uint64_t len = a & (~a + 1); /* the lowest set bit */
+                len          = len > cap ? cap : len < 4096 ? 4096 : len;
+                n            = add_span(s, n, a, a + len);
+            }
+            if (!(d->bar[b] & 1) && ((d->bar[b] >> 1) & 3) == 2) {
+                b++;
+            }
+        }
+        if (d->header == 1) {
+            const uint32_t mem = pci_read(d->bus, d->dev, d->fn, 0x20);
+            n = add_span(s, n, (uint64_t)(mem & 0xFFF0) << 16, (uint64_t)((mem & 0xFFF00000) | 0xFFFFF) + 1);
+            const uint32_t pf = pci_read(d->bus, d->dev, d->fn, 0x24);
+            uint64_t       lo = (uint64_t)(pf & 0xFFF0) << 16, hi = (uint64_t)((pf & 0xFFF00000) | 0xFFFFF);
+            if ((pf & 0xF) == 1) { /* a 64-bit window */
+                lo |= (uint64_t)pci_read(d->bus, d->dev, d->fn, 0x28) << 32;
+                hi |= (uint64_t)pci_read(d->bus, d->dev, d->fn, 0x2C) << 32;
+            }
+            n = add_span(s, n, lo, hi + 1);
+        }
+    }
+    return n;
+}
+
+uint64_t pci_place_bar(const pci_dev_t *d, int i)
+{
+    scan();
+    if (d < devs || d >= devs + count || i < 0 || i >= 6) {
+        return 0;
+    }
+    pci_dev_t     *r   = &devs[d - devs];
+    const int      off = 0x10 + 4 * i;
+    const uint32_t lo  = pci_read(r->bus, r->dev, r->fn, off);
+    if (lo & 1) {
+        return 0; /* I/O ports */
+    }
+    const int      is64 = ((lo >> 1) & 3) == 2 && i < 5;
+    const uint32_t hi   = is64 ? pci_read(r->bus, r->dev, r->fn, off + 4) : 0;
+    r->bar[i]           = lo;
+    if (is64) {
+        r->bar[i + 1] = hi;
+    }
+    const uint64_t now = pci_bar_address(r, i);
+    if (now != 0) {
+        return now;
+    }
+    if (!is64 || r->bus != 0) {
+        klog("[pci]   %02x:%02x.%u: BAR%d is empty, and only a 64-bit BAR on bus 0 is placed here\n", r->bus, r->dev,
+             r->fn, i);
+        return 0;
+    }
+
+    /* Its size: all ones written, what sticks read back, with decoding off
+     * meanwhile - nothing uses a BAR that has no address. */
+    const uint32_t cmd = pci_read(r->bus, r->dev, r->fn, 0x04) & 0xFFFF;
+    pci_write(r->bus, r->dev, r->fn, 0x04, cmd & ~0x2u);
+    pci_write(r->bus, r->dev, r->fn, off, 0xFFFFFFFFu);
+    pci_write(r->bus, r->dev, r->fn, off + 4, 0xFFFFFFFFu);
+    const uint64_t mask = ((uint64_t)pci_read(r->bus, r->dev, r->fn, off + 4) << 32) |
+                          (pci_read(r->bus, r->dev, r->fn, off) & ~0xFull);
+    pci_write(r->bus, r->dev, r->fn, off, lo);
+    pci_write(r->bus, r->dev, r->fn, off + 4, hi);
+    const uint64_t size = ~mask + 1;
+    if (mask == 0 || (size & (size - 1)) != 0 || size > (1ull << 30)) {
+        pci_write(r->bus, r->dev, r->fn, 0x04, cmd);
+        klog("[pci]   %02x:%02x.%u: BAR%d is empty and does not size (mask %lx)\n", r->bus, r->dev, r->fn, i,
+             (unsigned long)mask);
+        return 0;
+    }
+    const uint64_t len = size < 4096 ? 4096 : size;
+
+    static span_t s[SPANS_MAX];
+    const int     n    = spans_in_use(s);
+    uint64_t      low4 = 0;
+    for (int k = 0; k < n; k++) {
+        if (s[k].start >= (1ull << 32) && (low4 == 0 || s[k].start < low4)) {
+            low4 = s[k].start;
+        }
+    }
+    uint32_t a, b, c, e;
+    cpuid(0x80000000u, &a, &b, &c, &e);
+    int bits = 36;
+    if (a >= 0x80000008u) {
+        cpuid(0x80000008u, &a, &b, &c, &e);
+        bits = (int)(a & 0xFF);
+    }
+    uint64_t base = 0;
+    if (low4 != 0) {
+        base = 1ull << 32;
+        while (base * 2 <= low4) {
+            base *= 2;
+        }
+    }
+    const uint64_t top  = base * 2 < (1ull << bits) ? base * 2 : (1ull << bits);
+    uint64_t       cand = base != 0 && top > len ? (top - len) & ~(len - 1) : 0;
+    for (int guard = 0; cand >= base && cand != 0 && guard < 4 * SPANS_MAX; guard++) {
+        int clash = -1;
+        for (int k = 0; k < n && clash < 0; k++) {
+            clash = s[k].start < cand + len && cand < s[k].end ? k : -1;
+        }
+        if (clash < 0) {
+            break;
+        }
+        cand = s[clash].start > len ? (s[clash].start - len) & ~(len - 1) : 0;
+    }
+    if (base == 0 || cand < base) {
+        pci_write(r->bus, r->dev, r->fn, 0x04, cmd);
+        klog("[pci]   %02x:%02x.%u: BAR%d is empty, and no window above 4 GiB to place it in\n", r->bus, r->dev,
+             r->fn, i);
+        return 0;
+    }
+    pci_write(r->bus, r->dev, r->fn, off, (uint32_t)cand | (lo & 0xF));
+    pci_write(r->bus, r->dev, r->fn, off + 4, (uint32_t)(cand >> 32));
+    r->bar[i]     = pci_read(r->bus, r->dev, r->fn, off);
+    r->bar[i + 1] = pci_read(r->bus, r->dev, r->fn, off + 4);
+    pci_write(r->bus, r->dev, r->fn, 0x04, cmd);
+    klog("[pci]   %02x:%02x.%u: BAR%d was empty: its %lu KiB placed at %lx (window %lx-%lx)\n", r->bus, r->dev, r->fn,
+         i, (unsigned long)(size >> 10), (unsigned long)pci_bar_address(r, i), (unsigned long)base,
+         (unsigned long)(top - 1));
+    return pci_bar_address(r, i);
 }
 
 void pci_enable(const pci_dev_t *d)

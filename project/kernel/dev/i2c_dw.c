@@ -139,26 +139,35 @@ int i2c_dw_find(i2c_bus_t *out, int max)
         for (unsigned k = 0; k < sizeof(known) / sizeof(known[0]) && index == -2; k++) {
             index = known[k].device == p->device ? known[k].index : -2;
         }
-        const uint64_t bar = pci_bar_address(p, 0);
+        if (index == -2 && p->dev == 0x1F) {
+            continue; /* device 31 is the LPC/eSPI bridge, audio, SMBus and the SPI flash: never LPSS */
+        }
+        /* Woken first: coming out of D3hot a function may reset, and with
+         * it its BARs. Then the BAR read again, and placed if the firmware
+         * left it empty, as some do with the controllers they do not use. */
+        if (!pci_power_on(p)) {
+            klog("[i2c]   %02x:%02x.%u (%04x): would not leave its power-saving state\n", p->bus, p->dev, p->fn, p->device);
+            continue;
+        }
+        const uint64_t bar = index == -2 ? pci_bar_address(p, 0) : pci_place_bar(p, 0);
         if (bar == 0) {
+            klog("[i2c]   %02x:%02x.%u (%04x): no address for its registers\n", p->bus, p->dev, p->fn, p->device);
             continue;
         }
         volatile uint8_t *regs = vmm_map_phys(bar, 4096, VMM_WRITE | VMM_NOCACHE);
         if (regs == NULL) {
+            klog("[i2c]   %02x:%02x.%u (%04x): its registers at %lx would not map\n", p->bus, p->dev, p->fn, p->device,
+                 (unsigned long)bar);
             continue;
         }
         if (index == -2) {
             /* Not one this driver knows by number: only read, and taken
-             * only if its LPSS capabilities say I2C (type 0). Off, or not
-             * LPSS at all, it reads as all ones. */
+             * only if its LPSS capabilities say I2C (type 0) and are there
+             * at all. Off, or not LPSS, they read as all ones or nothing. */
             const uint32_t caps = *(volatile uint32_t *)(regs + LPSS_CAPS);
-            if (caps == 0xFFFFFFFFu || ((caps >> 4) & 0xF) != 0) {
+            if (caps == 0 || caps == 0xFFFFFFFFu || ((caps >> 4) & 0xF) != 0) {
                 continue;
             }
-        }
-        if (!pci_power_on(p)) {
-            klog("[i2c]   %02x:%02x.%u (%04x): would not leave its power-saving state\n", p->bus, p->dev, p->fn, p->device);
-            continue;
         }
         pci_enable(p);
         const uint32_t caps = *(volatile uint32_t *)(regs + LPSS_CAPS);
