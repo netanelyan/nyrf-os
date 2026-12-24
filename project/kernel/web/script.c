@@ -118,6 +118,14 @@ int script_drop(script_t *s)
     return depth;
 }
 
+void script_drop_mine(script_t *s)
+{
+    /* Not if the fault came while it was let go: the desktop may hold it. */
+    if (s->lock.depth > 0 && s->lock.owner == sched_current_id()) {
+        script_drop(s);
+    }
+}
+
 void script_retake(script_t *s, int depth)
 {
     plock_t       *l     = &s->lock;

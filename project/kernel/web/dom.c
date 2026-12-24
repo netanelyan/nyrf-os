@@ -29,6 +29,7 @@
  * hands to the desktop whenever it waits for it; the same hook ends a
  * script that runs too long, or one whose page has gone. */
 
+#include <kernel/catch.h>
 #include <kernel/fmt.h>
 #include <kernel/cookie.h>
 #include <kernel/gui.h>
@@ -3613,6 +3614,28 @@ void dom_main(script_t *s)
         s->dom = NULL;
         return;
     }
+    /* A CPU fault in the engine or a native ends this page's scripts, not
+     * the machine (catch.h). The realm is left as it is - its memory may
+     * be what went wrong, and freeing it could fault again - and the page
+     * stays as the scripts last left it, without them. */
+    fault_catch_t fc;
+    if (fault_catch(&fc) != 0) {
+        const char *what = fc.vector == 14  ? "a page fault"
+                           : fc.vector == 13 ? "a protection fault"
+                           : fc.vector == 0  ? "a division by zero"
+                           : fc.vector == 6  ? "an invalid instruction"
+                                             : "a CPU exception";
+        char      msg[200];
+        const int n = ksnprintf(msg, sizeof(msg),
+                                "This page's scripts were stopped: the script engine hit %s (at %llx, address %llx). "
+                                "The page stays as it is.",
+                                what, (unsigned long long)fc.fault_rip, (unsigned long long)fc.addr);
+        script_console(s, JS_ERROR, msg, n > 0 ? (size_t)n : 0);
+        script_drop_mine(s);
+        s->dom = NULL;
+        return;
+    }
+    fault_catch_arm(&fc);
     /* At load: every script, then DOMContentLoaded; then the page goes to be laid out. */
     d->loading = 1;
     run_page_scripts(d);
@@ -3692,4 +3715,5 @@ void dom_main(script_t *s)
     kfree(d->saved_storage);
     kfree(d);
     s->dom = NULL;
+    fault_catch_arm(NULL);
 }

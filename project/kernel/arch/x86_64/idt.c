@@ -3,6 +3,7 @@
  * of its own, and isr.asm for why the entry stubs cannot be written in C. */
 
 #include <kernel/smp.h>
+#include <kernel/catch.h>
 #include <kernel/idt.h>
 #include <kernel/gdt.h>
 #include <kernel/tss.h>
@@ -287,6 +288,43 @@ static void unhandled(interrupt_frame_t *frame)
     }
 }
 
+/* A kernel task's exception, sent back to where the task asked to go
+ * (catch.h) when that is safe: 1 if the frame now returns there. Never a
+ * double fault, an NMI or a machine check - the machine's, not the task's. */
+static int caught(interrupt_frame_t *frame)
+{
+    const uint64_t v = frame->vector;
+    if (v >= 32 || v == 2 || v == IDT_VECTOR_DOUBLE_FAULT || v == 18) {
+        return 0;
+    }
+    fault_catch_t *c = fault_catch_take(frame);
+    if (c == NULL) {
+        return 0;
+    }
+    uint64_t cr2 = 0;
+    if (v == IDT_VECTOR_PAGE_FAULT) {
+        __asm__ __volatile__("mov %%cr2, %0" : "=r"(cr2));
+    }
+    c->vector    = v;
+    c->fault_rip = frame->rip;
+    c->addr      = cr2;
+    serial_printf("[idt]   vector=%u %s in task %s, RIP=%x CR2=%x error=%x: back to where it asked\n",
+                  v, exception_name[v], sched_current_name(), frame->rip, cr2, frame->error_code);
+
+    /* As if fault_catch() had returned again, with 1. */
+    frame->rbx = c->rbx;
+    frame->rbp = c->rbp;
+    frame->r12 = c->r12;
+    frame->r13 = c->r13;
+    frame->r14 = c->r14;
+    frame->r15 = c->r15;
+    frame->rsp = c->rsp;
+    frame->rip = c->rip;
+    frame->rax = 1;
+    frame->rflags &= ~(1ULL << 10); /* DF clear, as any call expects it */
+    return 1;
+}
+
 /* Every vector lands here. The scheduler gets the last word: any handler may
  * have made a task ready, and this is the one place where switching to it is
  * safe, with the old task's state complete in its frame. */
@@ -359,6 +397,9 @@ interrupt_frame_t *interrupt_dispatch(interrupt_frame_t *frame)
             idt_user_return(frame); /* a process told to end, ends here */
         }
         return sched_switch(frame);
+    }
+    if (caught(frame)) {
+        return frame;
     }
     unhandled(frame);
     return frame; /* not reached */

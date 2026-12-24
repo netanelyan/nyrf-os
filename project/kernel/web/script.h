@@ -89,6 +89,7 @@ int  script_wanted(script_t *s);              /* someone waits for the lock */
 void script_yield(script_t *s);               /* let whoever waits have it, then take it back */
 int  script_drop(script_t *s);                /* let go however deep it is held: the depth */
 void script_retake(script_t *s, int depth);
+void script_drop_mine(script_t *s);           /* after a fault: every hold this task has, let go */
 int  script_next_event(script_t *s, web_event_t *e);
 void script_request(script_t *s, const web_req_t *r);
 void script_console(script_t *s, int level, const char *text, size_t n);

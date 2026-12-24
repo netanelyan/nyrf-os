@@ -44,7 +44,7 @@ project/
 │                                 timer.h, histogram.h, sched.h, vfs.h,
 │                                 disk.h, sysvol.h, version.h, gfx.h, ttf.h, gui.h,
 │                                 net.h, pci.h, usb.h, i2c.h, hid.h, bootlog.h,
-│                                 iommu.h
+│                                 iommu.h, catch.h
 ├── boot/                         the UEFI application — runs first
 │   ├── main.c                    efi_main, boot stages 0-5, the jump
 │   ├── system.c                  the installed system: \system\boot.cfg, slots,
@@ -60,6 +60,8 @@ project/
     ├── arch/x86_64/gdt.c, tss.c  our own GDT and TSS (IST1 for #DF)
     ├── arch/x86_64/idt.c, isr.asm  256 stubs; faults dumped, interrupts dispatched
     │                             and timed; the IRQ path is also the context switch
+    ├── arch/x86_64/catch.asm     fault_catch(): where a kernel task goes back to
+    │                             after a CPU fault, instead of the machine halting
     ├── arch/x86_64/pic.c         8259s remapped to 32-47 and masked
     ├── arch/x86_64/lapic.c       Local APIC enable, EOI, self-IPI test
     ├── arch/x86_64/ioapic.c      IO APIC: ISA lines to vectors, MADT overrides
@@ -528,7 +530,13 @@ in the header catches double frees and foreign pointers.
 8, 10-14, 17, 21, 29, 30) and exports `isr_stub_table`. Every stub reaches
 `interrupt_dispatch()`, which calls the handler registered for that vector
 with `idt_register_handler()` and then returns through `iretq`; an unclaimed
-vector dumps registers and halts as before.
+vector dumps registers and halts as before - unless the task that faulted
+armed a catch point (`catch.h`, `catch.asm`, `fault_catch_arm()`): then, if
+the fault came with interrupts on and preemption on (no section of the
+kernel's left halfway), the frame is turned back to that point, as
+longjmp would, and the fault is a line in the log. A web page's script
+task (`dom.c`) arms one, so a bug the engine hits on some page stops
+that page's scripts instead of the machine.
 
 `interrupt_dispatch()` returns the frame to resume, and `isr_common` loads it
 into RSP before popping. Normally it is the frame that came in. When the

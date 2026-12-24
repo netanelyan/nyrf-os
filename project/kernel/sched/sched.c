@@ -14,6 +14,7 @@
  * JavaScript engine.
  */
 
+#include <kernel/catch.h>
 #include <kernel/idt.h>
 #include <kernel/lapic.h>
 #include <kernel/smp.h>
@@ -81,6 +82,10 @@ typedef struct task {
     /* Task-local slots (sched.h): which terminal, shell and input queue
      * this task's code means when it says "the terminal". */
     void *tls[SCHED_TLS_SLOTS];
+
+    /* Where a CPU fault sends it back to (catch.h), or NULL. Not a slot:
+     * the tasks it starts must not inherit it. */
+    fault_catch_t *catch_point;
 
     /* For ps, top and kill. */
     struct task *all_next;         /* every task, in creation order          */
@@ -875,6 +880,30 @@ uint64_t sched_longest_section(void)
 const char *sched_current_name(void)
 {
     return (current != NULL) ? current->name : "none";
+}
+
+/* -- coming back from a fault (catch.h) ------------------------------------------- */
+
+void fault_catch_arm(fault_catch_t *c)
+{
+    if (current != NULL) {
+        current->catch_point = c;
+    }
+}
+
+fault_catch_t *fault_catch_take(const interrupt_frame_t *frame)
+{
+    /* Interrupts on and preemption on: no section of the kernel's - a
+     * list the heap was relinking, a lock taken with cli - is left
+     * halfway. preempt_off is global, but only the task that raised it
+     * can be running while it is up. */
+    if (current == NULL || current->catch_point == NULL || (frame->cs & 3) != 0 ||
+        !(frame->rflags & RFLAGS_IF) || preempt_off != 0) {
+        return NULL;
+    }
+    fault_catch_t *c     = current->catch_point;
+    current->catch_point = NULL; /* once: a fault on the way back is the machine's */
+    return c;
 }
 
 /* -- the other CPUs (smp.h) ------------------------------------------------------- */
