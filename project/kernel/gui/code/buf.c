@@ -25,6 +25,7 @@
 #include "code.h"
 
 #include <kernel/nysh.h>
+#include <kernel/sched.h>
 
 doc_t *docs[DOCS_MAX];
 int    ndocs;
@@ -101,7 +102,10 @@ static int lines_reserve(buf_t *b, int n)
 
 int buf_init(buf_t *b, const char *text, uint32_t len)
 {
+    static uint32_t versions; /* far apart for each buffer: a cache keyed by one is not fooled by the next */
     memset(b, 0, sizeof(*b));
+    versions += 1u << 20;
+    b->version = versions;
     b->cap = len + GAP_MIN;
     b->a   = kmalloc(b->cap);
     if (b->a == NULL) {
@@ -599,6 +603,18 @@ void doc_set_lang(doc_t *d, int lang)
     }
 }
 
+/* A save that failed: whatever is on the disk now - nothing, or part of the
+ * file - is not the text, so the document is dirty, and what is there is not
+ * news to reload over it. */
+static void save_failed(doc_t *d)
+{
+    d->saved_id = 0xFFFFFFFFu;
+    vfs_node_t *node;
+    if (vfs_lookup(d->path, NULL, &node) == VFS_OK) {
+        d->mtime = node->mtime;
+    }
+}
+
 /* -- saving ------------------------------------------------------------------------------------- */
 
 int doc_save(doc_t *d, char *why, size_t cap)
@@ -673,6 +689,7 @@ int doc_save(doc_t *d, char *why, size_t cap)
     kfree(text);
     if (e != VFS_OK) {
         ksnprintf(why, cap, "%s was not saved: %s", d->name, vfs_strerror(e));
+        save_failed(d);
         return 0;
     }
     d->saved_id       = content_id(d);
@@ -683,6 +700,136 @@ int doc_save(doc_t *d, char *why, size_t cap)
         d->mtime = node->mtime;
     }
     return 1;
+}
+
+/* -- saving a large file, on a task ------------------------------------------------------------------
+ *
+ * Writing megabytes to a disk driven by polling takes seconds: a file over
+ * 256 KiB is written by a task of its own from a copy of its text, and is
+ * clean when that is done - unless it was typed in meanwhile. */
+
+typedef struct {
+    code_job_t job;
+    doc_t     *doc;
+    char       path[VFS_PATH_MAX];
+    char      *text;
+    uint32_t   len;
+    uint32_t   id;     /* the history's top the copy was taken at */
+    int        result;
+} save_job_t;
+
+static save_job_t *saves[8];
+static int         nsaves;
+
+static void save_run(code_job_t *j)
+{
+    save_job_t *s = (save_job_t *)j;
+    char        dir[VFS_PATH_MAX];
+    path_dir(s->path, dir, sizeof(dir));
+    vfs_mkdir_p(dir, NULL);
+    s->result = vfs_write_file(s->path, NULL, s->text, s->len, 0);
+}
+
+static void save_free(code_job_t *j)
+{
+    kfree(((save_job_t *)j)->text);
+}
+
+int doc_saving(const doc_t *d)
+{
+    for (int i = 0; i < nsaves; i++) {
+        if (saves[i]->doc == d) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int doc_save_async(doc_t *d, char *why, size_t cap)
+{
+    if (d->path[0] == '\0' || nsaves == 8 || doc_saving(d)) {
+        ksnprintf(why, cap, d->path[0] == '\0' ? "no file yet: Save As" : "%s is still being saved", d->name);
+        return 0;
+    }
+    save_job_t *s = kzalloc(sizeof(save_job_t));
+    if (s == NULL) {
+        ksnprintf(why, cap, "out of memory: not saved");
+        return 0;
+    }
+    uint32_t len;
+    char    *text = doc_text(d, &len);
+    if (text != NULL && d->crlf) {
+        uint32_t lines = 0;
+        for (uint32_t i = 0; i < len; i++) {
+            lines += text[i] == '\n';
+        }
+        char *out = kmalloc(len + lines + 1);
+        if (out != NULL) {
+            uint32_t n = 0;
+            for (uint32_t i = 0; i < len; i++) {
+                if (text[i] == '\n') {
+                    out[n++] = '\r';
+                }
+                out[n++] = text[i];
+            }
+            kfree(text);
+            text = out;
+            len  = n;
+        }
+    }
+    if (text == NULL) {
+        kfree(s);
+        ksnprintf(why, cap, "out of memory: not saved");
+        return 0;
+    }
+    s->doc  = d;
+    s->text = text;
+    s->len  = len;
+    s->id   = content_id(d);
+    ksnprintf(s->path, sizeof(s->path), "%s", d->path);
+    s->job.run  = save_run;
+    s->job.free = save_free;
+    if (!job_start(&s->job, "code-save", SCHED_PRIO_SHELL - 1)) {
+        save_free(&s->job);
+        kfree(s);
+        ksnprintf(why, cap, "no task to save with");
+        return 0;
+    }
+    saves[nsaves++] = s;
+    return 1;
+}
+
+/* From the desktop's tick: saves that finished. */
+void doc_save_tick(void)
+{
+    for (int i = 0; i < nsaves; i++) {
+        save_job_t *s = saves[i];
+        if (!s->job.done) {
+            continue;
+        }
+        int alive = 0;
+        for (int k = 0; k < ndocs; k++) {
+            alive |= docs[k] == s->doc;
+        }
+        if (s->result != VFS_OK) {
+            code_toast(SEV_ERROR, "%s was not saved: %s", base_name(s->path), vfs_strerror(s->result));
+            if (alive) {
+                save_failed(s->doc);
+            }
+        } else if (alive) {
+            s->doc->saved_id       = s->id;
+            s->doc->untitled_dirty = 0;
+            s->doc->deleted        = 0;
+            vfs_node_t *node;
+            if (vfs_lookup(s->path, NULL, &node) == VFS_OK) {
+                s->doc->mtime = node->mtime;
+            }
+            code_toast(SEV_INFO, "Saved %s (%u KB)", base_name(s->path), s->len >> 10);
+        }
+        job_release(&s->job);
+        saves[i--] = saves[--nsaves];
+        code_redraw();
+    }
 }
 
 /* -- history ------------------------------------------------------------------------------------- */

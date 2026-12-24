@@ -209,6 +209,96 @@ static int tabsz(view_t *v)
     return D->tab_size > 0 ? D->tab_size : 4;
 }
 
+/* Columns along one long line, at every KiB of it: a column far along a
+ * minified file's line is not counted from the line's start each time it is
+ * asked for - by each match, each selection, the cursor. Any change to the
+ * text makes it start again. */
+#define CP_SHIFT 10
+static struct {
+    const buf_t *b;
+    uint32_t     version;
+    int          line, ts;
+    int          n, cap; /* checkpoints known, and room */
+    int         *col;    /* col[i]: the column at byte i << CP_SHIFT */
+} cp;
+
+static int col_scan(const char *s, int from, int to, int col, int ts)
+{
+    for (int i = from; i < to; i++) {
+        if (s[i] == '\t') {
+            col = (col / ts + 1) * ts;
+        } else if (((unsigned char)s[i] & 0xC0) != 0x80) {
+            col++;
+        }
+    }
+    return col;
+}
+
+/* The checkpoint at or before byte k of a long line: its byte, and column. */
+static int checkpoint(view_t *v, int line, const char *s, int k, int ts, int *col)
+{
+    if (cp.b != B || cp.version != B->version || cp.line != line || cp.ts != ts) {
+        cp.b       = B;
+        cp.version = B->version;
+        cp.line    = line;
+        cp.ts      = ts;
+        cp.n       = 0;
+    }
+    const int want = k >> CP_SHIFT;
+    if (want >= cp.cap) {
+        const int cap = want + 1 + (want >> 1);
+        int      *col2 = kmalloc((size_t)cap * sizeof(int));
+        if (col2 == NULL) {
+            *col = 0;
+            return 0;
+        }
+        if (cp.n > 0) {
+            memcpy(col2, cp.col, (size_t)cp.n * sizeof(int));
+        }
+        kfree(cp.col);
+        cp.col = col2;
+        cp.cap = cap;
+    }
+    if (cp.n == 0) {
+        cp.col[cp.n++] = 0;
+    }
+    while (cp.n <= want) {
+        cp.col[cp.n] = col_scan(s, (cp.n - 1) << CP_SHIFT, cp.n << CP_SHIFT, cp.col[cp.n - 1], ts);
+        cp.n++;
+    }
+    *col = cp.col[want];
+    return want << CP_SHIFT;
+}
+
+/* The first byte of a long line at or after column `col`, from the
+ * checkpoints, and the column it is at. */
+static int long_off_of_col(view_t *v, int line, const char *s, int n, int col, int *at)
+{
+    const int ts = tabsz(v);
+    int       c;
+    checkpoint(v, line, s, n, ts, &c); /* all of them */
+    int lo = 0, hi = cp.n - 1;
+    while (lo < hi) { /* the last checkpoint at or before col */
+        const int mid = (lo + hi + 1) / 2;
+        if (cp.col[mid] <= col) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    int i = lo << CP_SHIFT;
+    c     = cp.col[lo];
+    while (i < n && c < col) {
+        c = col_scan(s, i, i + 1, c, ts);
+        i++;
+        while (i < n && ((unsigned char)s[i] & 0xC0) == 0x80) {
+            i++;
+        }
+    }
+    *at = c;
+    return i;
+}
+
 int view_col_of(view_t *v, int line, uint32_t off)
 {
     int            n;
@@ -218,7 +308,11 @@ int view_col_of(view_t *v, int line, uint32_t off)
     k                 = k > n ? n : k;
     const int ts      = tabsz(v);
     int       col     = 0;
-    for (int i = 0; i < k; i++) {
+    int       i0      = 0;
+    if (k > (4 << CP_SHIFT)) {
+        i0 = checkpoint(v, line, s, k, ts, &col);
+    }
+    for (int i = i0; i < k; i++) {
         if (s[i] == '\t') {
             col = (col / ts + 1) * ts;
         } else if (((unsigned char)s[i] & 0xC0) != 0x80) {
@@ -2957,9 +3051,40 @@ void view_draw(view_t *v, canvas_t *c, rect_t r, int focused)
             }
         }
 
-        /* The text. */
-        const int nt   = line_tokens(v, line, s, n, toks, colors);
+        /* The text. A line too long to colour (tokens count in 16 bits) is
+         * drawn plain, only the columns that show. */
+        const int nt   = n > 20000 ? 0 : line_tokens(v, line, s, n, toks, colors);
         const int base = y + M.ascent;
+        if (n > 20000) {
+            const int lv0 = (int)(((int64_t)v->scroll_x << 6) / M.cell26) - 1;
+            const int lv1 = lv0 + (int)(((int64_t)v->r.w << 6) / M.cell26) + 3;
+            int       col = c0, run = -1, run_col = 0;
+            int       from = sa;
+            if (!v->map_wrap && lv0 > 0) {
+                from = long_off_of_col(v, line, s, n, lv0, &col);
+            }
+            for (int i = from;; i = utf8_next(s, n, i)) {
+                const int stop = i >= sb || col > lv1 || s[i] == '\t';
+                if ((stop || col < lv0) && run >= 0) {
+                    text_draw_cells(&text_c, code_face, M.size,
+                                    ((int32_t)(v->r.x - v->scroll_x) << 6) + (int32_t)(run_col - c0 + sh) * M.cell26, base,
+                                    GFX_RGB(T->tok[TK_TEXT]), s + run, i - run, M.cell26);
+                    run = -1;
+                }
+                if (i >= sb || col > lv1) {
+                    break;
+                }
+                if (s[i] == '\t') {
+                    col = (col / ts + 1) * ts;
+                    continue;
+                }
+                if (col >= lv0 && run < 0) {
+                    run     = i;
+                    run_col = col;
+                }
+                col++;
+            }
+        }
         int       col  = c0;
         const int vis0 = (int)(((int64_t)v->scroll_x << 6) / M.cell26) - 1;
         const int vis1 = vis0 + (int)(((int64_t)v->r.w << 6) / M.cell26) + 3;

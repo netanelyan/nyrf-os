@@ -49,6 +49,7 @@ settings_t S;
 
 static rect_t r_act, r_side, r_main, r_panel, r_chat, r_status;
 static int    hover_fired; /* the hover for where the pointer rests was asked for */
+static int    inline_after_chord; /* Ctrl+K without a key: the sign-in, if no chord follows */
 static uint64_t last_disk_check, last_state_save, last_autosave_check;
 static int      drawn_once;
 
@@ -113,6 +114,7 @@ static void toast_va(int sev, const char *action, void (*act)(void), const char 
     }
     toast_t *t = &C->toasts[C->ntoasts++];
     kvsnprintf(t->text, sizeof(t->text), fmt, ap);
+    serial_printf("[code]  %s\n", t->text); /* what a test on the serial line can wait for */
     t->sev    = sev;
     t->until  = code_now() + (sev == SEV_ERROR ? 9000 : action != NULL ? 12000 : 4500);
     t->action = action;
@@ -522,11 +524,15 @@ static void saved_as(int a, int b, const char *text)
         code_toast(SEV_ERROR, "%s: not a path", text);
         return;
     }
+    if (doc_saving(d)) {
+        code_toast(SEV_WARNING, "%s is still being saved: try again when it is done", d->name);
+        return;
+    }
     ksnprintf(d->path, sizeof(d->path), "%s", abs);
     ksnprintf(d->name, sizeof(d->name), "%s", base_name(abs));
     d->untitled = 0;
     char why[160];
-    if (!doc_save(d, why, sizeof(why))) {
+    if (!(d->b.len > SAVE_ASYNC ? doc_save_async(d, why, sizeof(why)) : doc_save(d, why, sizeof(why)))) {
         code_toast(SEV_ERROR, "%s", why);
         return;
     }
@@ -555,6 +561,12 @@ static void save_current(int as)
         return;
     }
     char why[160];
+    if (d->b.len > SAVE_ASYNC) {
+        if (!doc_save_async(d, why, sizeof(why))) {
+            code_toast(SEV_ERROR, "%s", why);
+        }
+        return;
+    }
     if (!doc_save(d, why, sizeof(why))) {
         code_toast(SEV_ERROR, "%s", why);
         return;
@@ -1016,6 +1028,13 @@ static void draw_status(canvas_t *c)
         x = px;
     }
     x = status_item(c, x, 0, IC_PLAY, "Run", ST_RUN, 0, fg);
+    for (int i = 0; i < ndocs; i++) {
+        if (doc_saving(docs[i])) {
+            char what[96];
+            ksnprintf(what, sizeof(what), "Saving %s", docs[i]->name);
+            x = status_item(c, x, 0, IC_SYNC, what, ST_RUN, 0, fg);
+        }
+    }
     int rx = r.w - 4;
     rx     = status_item(c, rx, 1, IC_BELL, NULL, ST_BELL, 0, fg);
     char ai[48];
@@ -2057,7 +2076,11 @@ static void editor_key(const gui_event_t *e)
     }
     if (is_ctrl(e, 0x0B) && !shift) { /* Ctrl+K: inline edit, or a chord */
         C->chord_until = C->now + 1500;
-        ai_inline_open(v);
+        if (ai_signed_in()) {
+            ai_inline_open(v); /* at once: a chord's second key closes it again */
+        } else {
+            inline_after_chord = 1;
+        }
         return;
     }
     if (snippet_key(v, e) || intel_key(v, e) || ai_ghost_key(v, e)) {
@@ -2130,7 +2153,8 @@ static void dispatch_key(const gui_event_t *e)
         }
     }
     if (C->chord_until > C->now) {
-        C->chord_until = 0;
+        C->chord_until     = 0;
+        inline_after_chord = 0;
         if (chord(e)) {
             extern void ai_inline_cancel(void);
             ai_inline_cancel();
@@ -2248,6 +2272,8 @@ void code_bench(void)
     while (v->doc->nundo > before) {
         doc_undo(v->doc, v);
     }
+    view_reveal(v, 0);
+    set_title();
     const int keys = n * 2;
     serial_printf("[code]  typing: %u keys in a %u-line file, %u us a key on average (%u us drawing), %u us at worst\n",
                   (uint64_t)keys, (uint64_t)lines, sum / keys / 1000, draw_sum / keys / 1000, worst / 1000);
@@ -2264,7 +2290,7 @@ static void check_disk(void)
 {
     for (int i = 0; i < ndocs; i++) {
         doc_t *d = docs[i];
-        if (d->path[0] == '\0' || d->binary) {
+        if (d->path[0] == '\0' || d->binary || doc_saving(d)) {
             continue;
         }
         vfs_node_t *node;
@@ -2372,6 +2398,13 @@ static void c_tick(window_t *w)
         last_state_save = C->now;
         state_save();
     }
+    if (inline_after_chord && C->now > C->chord_until) {
+        inline_after_chord = 0;
+        if (code_view() != NULL) {
+            ai_inline_open(code_view());
+        }
+    }
+    doc_save_tick();
     extern void quick_tick(void);
     quick_tick();
     side_tick();

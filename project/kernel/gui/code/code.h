@@ -351,6 +351,10 @@ doc_t *doc_new_untitled(void);
 doc_t *doc_find(const char *path);                         /* one already open */
 void   doc_release(doc_t *d);                              /* a tab let it go */
 int    doc_save(doc_t *d, char *why, size_t cap);          /* 1 on success */
+int    doc_save_async(doc_t *d, char *why, size_t cap);    /* a large file, by a task: 1 if started */
+int    doc_saving(const doc_t *d);
+void   doc_save_tick(void);
+#define SAVE_ASYNC (256u << 10) /* larger than this, a file is saved by a task */
 int    doc_dirty(const doc_t *d);
 int    doc_reload(doc_t *d);                               /* from disk, as an edit that can be undone */
 void   doc_set_lang(doc_t *d, int lang);

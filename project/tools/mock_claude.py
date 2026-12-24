@@ -20,6 +20,8 @@ see what arrived. Special keys and words:
     the word "refuse"        stop_reason "refusal"
     the word "long"          a reply of 200 pieces
     the word "code"          a fenced C code block in the reply
+    the word "drop"          the connection cut a dozen pieces into the reply,
+                             as when the network goes away mid-stream
     --no-beta                400 for the server-side-fallback beta header
 
 For the code editor (Code), the requests it makes are answered in kind:
@@ -252,7 +254,13 @@ class Handler(BaseHTTPRequestHandler):
             if "code" in text:
                 reply += "\n\n```c\nint main(void)\n{\n    printf(\"hi \\\"there\\\"\\n\");\n    return 0;\n}\n```\n"
             pieces = [reply[i:i + 7] for i in range(0, len(reply), 7)]
-        for p in pieces:
+        for k, p in enumerate(pieces):
+            if "drop" in text and k == 12:
+                # the network going away mid-reply: the connection cut, the stream unfinished
+                self.wfile.flush()
+                self.connection.shutdown(2)
+                self.connection.close()
+                return
             self.event("content_block_delta", {"type": "content_block_delta", "index": 1,
                                                "delta": {"type": "text_delta", "text": p}})
             time.sleep(self.server.delay)

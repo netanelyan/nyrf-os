@@ -1665,6 +1665,8 @@ void chat_tick(void)
                 ksnprintf(err, sizeof(err), "No answer: %s. Check the network, and try again.", j->error);
             } else if (j->status == 429) {
                 ksnprintf(err, sizeof(err), "Rate limited: %s. Wait a moment and try again.", j->error);
+            } else if (j->status >= 200 && j->status < 300) {
+                ksnprintf(err, sizeof(err), "The reply stopped short: %s. Ask again for the rest.", j->error);
             } else {
                 ksnprintf(err, sizeof(err), "%s (HTTP %d)", j->error, j->status);
             }
