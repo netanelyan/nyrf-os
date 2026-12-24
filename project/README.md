@@ -2623,11 +2623,8 @@ holds their glyphs as bitmaps, made by `python3 tools/pixfont2c.py
 Tiny5.ttf Jersey15.ttf`, with the licence beside it in
 [`OFL.txt`](userland/apps/lastember/OFL.txt).
 Code's editor font is JetBrains Mono by JetBrains, under the SIL Open Font
-License 1.1, and its icons are Microsoft's Codicons, under CC BY 4.0
-(https://github.com/microsoft/vscode-codicons); both are in
-[`rootfs/usr/share/fonts/`](rootfs/usr/share/fonts/) with their licences.
-Code's Dark Modern and Light Modern colours follow VS Code's themes of those
-names (MIT).
+License 1.1, in [`rootfs/usr/share/fonts/`](rootfs/usr/share/fonts/) with
+its licence. Code's glyphs and colours are its own (Facet's, DESIGN.md).
 
 The colour themes other than `nyrf` follow the published palettes of
 Catppuccin (MIT), Tokyo Night (Apache-2.0), Gruvbox (MIT), Nord (MIT),

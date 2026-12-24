@@ -1,4 +1,10 @@
-/* Code's sidebar: the Explorer, Search and Run.
+/* Code's drawer: Files, Find and Run, out from the spine at the right.
+ *
+ * It is drawn in Facet (DESIGN.md): its head lines up with the chips row
+ * beside it, its rows are 26 pixels, a folder has a diamond before it -
+ * outlined while shut, filled while open - and a file a small page in its
+ * language's hue; the selected row is ink-4 with a bar of the accent at its
+ * left edge.
  *
  * The Explorer is the folder as a tree, read a directory at a time as it
  * is opened, folders first; it is read again when anything in the
@@ -21,9 +27,9 @@
 
 #include <kernel/sched.h>
 
-#define ROW_H      22
-#define HEAD_H     35
-#define SECTION_H  22
+#define ROW_H      26
+#define HEAD_H     36
+#define SECTION_H  28
 #define WALK_MAX   20000
 #define RESULTS_MAX 5000
 
@@ -924,34 +930,56 @@ static void outline_emit(const char *name, const char *detail, int kind, int lin
 
 /* -- drawing ------------------------------------------------------------------------------------------ */
 
-static void header(canvas_t *c, rect_t r, const char *title)
+/* The drawer's head: its name, and what it is about in the quiet tone. */
+static void header(canvas_t *c, rect_t r, const char *title, const char *about)
 {
     gfx_fill(c, r.x, r.y, r.w, HEAD_H, GFX_RGB(T->bar));
-    text_draw(c, face_regular, 11, r.x + 20, r.y + 22, GFX_RGB(T->fg), title);
+    gfx_fill(c, r.x, r.y + HEAD_H - 1, r.w, 1, GFX_RGB(T->border));
+    const int tw = text_draw(c, face_bold, UI_SIZE, r.x + 16, ui_baseline(r.y, HEAD_H) - 1, GFX_RGB(T->fg), title);
+    if (about != NULL && about[0] != '\0') {
+        text_draw_ex(c, face_regular, 12, r.x + 24 + tw, ui_baseline(r.y, HEAD_H) - 1, GFX_RGB(T->fg3), about, 0,
+                     r.w - tw - 40 - 4 * 24);
+    }
 }
 
 static int action(canvas_t *c, int x, int y, uint32_t ic, int id, const char *tip)
 {
     (void)tip;
-    const rect_t b = rect_make(x, y, 22, 22);
-    if (hit_hover(H_SIDE_ACTION, id, 0)) {
-        gfx_rrect(c, b.x, b.y, b.w, b.h, 4, gfx_rgba(T->fg, 30));
+    const rect_t b = rect_make(x, y, 24, 24);
+    const int    hv = hit_hover(H_SIDE_ACTION, id, 0);
+    if (hv) {
+        gfx_chamfer(c, b.x, b.y, b.w, b.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(T->hover));
     }
-    icon(c, ic, b.x + 11, b.y + 11, 16, GFX_RGB(T->fg));
+    icon(c, ic, b.x + 12, b.y + 12, 16, GFX_RGB(hv ? T->fg : T->fg3));
     hit_add(b, H_SIDE_ACTION, id, 0, CURSOR_ARROW);
-    return x - 24;
+    return x - 26;
 }
 
+/* A section: a tiny label in capitals, its diamond open or shut. */
 static void section(canvas_t *c, rect_t r, int y, const char *title, int open, int id)
 {
-    const rect_t s = rect_make(r.x, y, r.w - 1, SECTION_H);
-    gfx_fill(c, s.x, s.y, s.w, s.h, GFX_RGB(T->bar));
+    const rect_t s = rect_make(r.x, y, r.w, SECTION_H);
     if (id != 0) {
         gfx_fill(c, s.x, s.y, s.w, 1, GFX_RGB(T->border));
     }
-    icon(c, open ? IC_CHEVRON_D : IC_CHEVRON_R, s.x + 10, s.y + 11, 16, GFX_RGB(T->fg));
-    text_draw(c, face_bold, 11, s.x + 22, s.y + 15, GFX_RGB(T->fg), title);
+    if (open) {
+        gfx_diamond(c, s.x + 18, s.y + 15, 3, GFX_RGB(T->fg3));
+    } else {
+        gfx_diamond_stroke(c, s.x + 18, s.y + 15, 3, GFX_RGB(T->fg3));
+    }
+    code_caps(c, s.x + 28, s.y + 19, GFX_RGB(hit_hover(H_SIDE_SECTION, id, 0) ? T->fg : T->fg3), title);
     hit_add(s, H_SIDE_SECTION, id, 0, CURSOR_ARROW);
+}
+
+/* A row: hovered ink-3, selected ink-4 with the accent's bar. */
+static void row_ground(canvas_t *c, rect_t rr, int selected, int focused, int hover)
+{
+    if (selected) {
+        gfx_fill(c, rr.x, rr.y, rr.w, rr.h, GFX_RGB(focused ? T->select : T->select_inactive));
+        gfx_fill(c, rr.x, rr.y, 3, rr.h, GFX_RGB(focused ? T->accent : T->fg3));
+    } else if (hover) {
+        gfx_fill(c, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->hover));
+    }
 }
 
 static int tree_y0, tree_h; /* where the tree's rows are, for clicks */
@@ -968,29 +996,23 @@ static void draw_explorer(canvas_t *c, rect_t r)
             explorer_reveal(front);
         }
     }
-    header(c, r, "EXPLORER");
-    if (side_hover || C->focus == F_SIDEBAR) {
-        int x = r.x + r.w - 30;
-        x     = action(c, x, r.y + 7, IC_COLLAPSE, 4, "Collapse Folders");
-        x     = action(c, x, r.y + 7, IC_REFRESH, 3, "Refresh");
-        x     = action(c, x, r.y + 7, IC_NEW_FOLDER, 2, "New Folder");
-        action(c, x, r.y + 7, IC_NEW_FILE, 1, "New File");
+    header(c, r, "Files", root_path[0] != '\0' ? root.name : NULL);
+    {
+        int x = r.x + r.w - 32;
+        x     = action(c, x, r.y + 6, IC_COLLAPSE, 4, "Collapse Folders");
+        x     = action(c, x, r.y + 6, IC_REFRESH, 3, "Refresh");
+        x     = action(c, x, r.y + 6, IC_NEW_FOLDER, 2, "New Folder");
+        action(c, x, r.y + 6, IC_NEW_FILE, 1, "New File");
     }
     int y = r.y + HEAD_H;
     if (root_path[0] == '\0') {
-        ui_text(c, r.x + 20, y + 30, GFX_RGB(T->fg2), "You have not yet opened a folder.", r.w - 40);
-        const rect_t b = rect_make(r.x + 20, y + 46, r.w - 40, 28);
-        gfx_rrect(c, b.x, b.y, b.w, b.h, 2, GFX_RGB(T->button));
-        text_draw_centered(c, face_regular, UI_SIZE, b.x + b.w / 2, ui_baseline(b.y, b.h), GFX_RGB(T->button_fg), "Open Folder");
+        ui_text(c, r.x + 16, y + 30, GFX_RGB(T->fg2), "No folder is open.", r.w - 32);
+        const rect_t b = rect_make(r.x + 16, y + 46, 132, 30);
+        code_button(c, b, "Open a folder", 1, hit_hover(H_SIDE_BUTTON, 1, 0));
         hit_add(b, H_SIDE_BUTTON, 1, 0, CURSOR_ARROW);
         return;
     }
-    char title[80];
-    int  k = 0;
-    for (const char *p = root.name; *p != '\0' && k < 70; p++) {
-        title[k++] = (char)(*p >= 'a' && *p <= 'z' ? *p - 32 : *p);
-    }
-    title[k] = '\0';
+    const char *title = "Tree";
     const int outline_h = outline_open ? (r.h - HEAD_H) * 2 / 5 : SECTION_H;
     const int tree_area = r.h - HEAD_H - outline_h;
     section(c, r, y, title, tree_open, 0);
@@ -1012,33 +1034,26 @@ static void draw_explorer(canvas_t *c, rect_t r)
             char         path[VFS_PATH_MAX];
             node_path(rw->n, path, sizeof(path));
             const int is_active = strcmp(path, active) == 0;
-            if (i == sel_row && C->focus == F_SIDEBAR) {
-                gfx_fill(&tc, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->select));
-                gfx_rrect_stroke(&tc, rr.x, rr.y, rr.w, rr.h, 0, GFX_RGB(T->accent));
-            } else if (i == sel_row || (sel_row < 0 && is_active)) {
-                gfx_fill(&tc, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->select_inactive));
-            } else if (hit_hover(H_SIDE_ROW, i, 0)) {
-                gfx_fill(&tc, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->hover));
-            }
-            const int x = r.x + 12 + rw->depth * 8;
-            /* guides for the levels above */
-            for (int d = 0; d < rw->depth; d++) {
-                gfx_fill(&tc, r.x + 19 + d * 8, ry, 1, ROW_H, gfx_rgba(T->fg3, (side_hover ? 70 : 0)));
+            row_ground(&tc, rr, i == sel_row || (sel_row < 0 && is_active), C->focus == F_SIDEBAR, hit_hover(H_SIDE_ROW, i, 0));
+            const int x = r.x + 8 + rw->depth * 14;
+            /* guides for the levels above, under the pointer */
+            for (int d = 0; d < rw->depth && side_hover; d++) {
+                gfx_fill(&tc, r.x + 20 + d * 14, ry, 1, ROW_H, GFX_RGB(T->border));
             }
             if (edit.active && edit.kind == 3 && strcmp(edit.node, path) == 0) {
-                field_draw(&edit.f, &tc, rect_make(x + 36, ry + 1, r.w - x - 44, ROW_H - 2), 1);
+                field_draw(&edit.f, &tc, rect_make(x + 22, ry + 1, r.w - x - 30, ROW_H - 2), 1);
                 continue;
             }
             uint32_t col = T->fg2;
-            uint32_t ic;
             if (rw->n->dir) {
-                icon(&tc, rw->n->open ? IC_CHEVRON_D : IC_CHEVRON_R, x + 8, ry + 11, 16, GFX_RGB(T->fg));
-                ic  = rw->n->open ? IC_FOLDER_OPEN : IC_FOLDER;
-                col = T->dark ? 0xc09553 : 0xb08a3e;
+                if (rw->n->open) {
+                    gfx_diamond(&tc, x + 12, ry + ROW_H / 2, 4, GFX_RGB(T->accent));
+                } else {
+                    gfx_diamond_stroke(&tc, x + 12, ry + ROW_H / 2, 4, GFX_RGB(T->fg2));
+                }
             } else {
-                ic = code_file_icon(rw->n->name, &col);
+                icon(&tc, code_file_icon(rw->n->name, &col), x + 12, ry + ROW_H / 2, 14, GFX_RGB(col));
             }
-            icon(&tc, ic, x + 26, ry + 11, 16, GFX_RGB(col));
             doc_t *d = doc_find(path);
             uint32_t name_col = T->fg;
             int      worst    = 0;
@@ -1050,10 +1065,10 @@ static void draw_explorer(canvas_t *c, rect_t r)
             } else if (worst == SEV_WARNING) {
                 name_col = T->warning;
             }
-            text_draw_ex(&tc, face_regular, UI_SIZE, x + 38, ui_baseline(ry, ROW_H), GFX_RGB(name_col), rw->n->name, 0,
-                         r.w - x - 60);
+            text_draw_ex(&tc, rw->n->dir ? face_bold : face_regular, UI_SIZE, x + 26, ui_baseline(ry, ROW_H),
+                         GFX_RGB(rw->n->dir && name_col == T->fg ? T->fg : name_col), rw->n->name, 0, r.w - x - 56);
             if (d != NULL && doc_dirty(d)) {
-                icon(&tc, IC_DOT, r.x + r.w - 18, ry + 11, 14, GFX_RGB(T->fg2));
+                gfx_diamond(&tc, r.x + r.w - 18, ry + ROW_H / 2, 3, GFX_RGB(T->warning));
             } else if (worst) {
                 int count = 0;
                 for (int q = 0; q < d->ndiags; q++) {
@@ -1077,19 +1092,23 @@ static void draw_explorer(canvas_t *c, rect_t r)
             }
             const int depth = at >= 0 ? rows[at].depth + 1 : 0;
             const int ry    = y + (at + 1 - tree_scroll) * ROW_H;
-            const int x     = r.x + 12 + depth * 8;
-            gfx_fill(&tc, r.x, ry, r.w - 1, ROW_H, GFX_RGB(T->bar));
-            icon(&tc, edit.kind == 2 ? IC_FOLDER : IC_FILE, x + 26, ry + 11, 16, GFX_RGB(T->fg2));
-            field_draw(&edit.f, &tc, rect_make(x + 36, ry + 1, r.w - x - 44, ROW_H - 2), 1);
+            const int x     = r.x + 8 + depth * 14;
+            gfx_fill(&tc, r.x, ry, r.w, ROW_H, GFX_RGB(T->bar));
+            if (edit.kind == 2) {
+                gfx_diamond_stroke(&tc, x + 12, ry + ROW_H / 2, 4, GFX_RGB(T->fg2));
+            } else {
+                icon(&tc, IC_FILE, x + 12, ry + ROW_H / 2, 14, GFX_RGB(T->fg2));
+            }
+            field_draw(&edit.f, &tc, rect_make(x + 22, ry + 1, r.w - x - 30, ROW_H - 2), 1);
         }
         hit_add(rect_make(r.x, y, r.w, tree_h), H_SIDE_ROW, -3, 0, CURSOR_ARROW);
         if (nrows > vis) {
-            ui_scrollbar(c, rect_make(r.x + r.w - 8, y, 5, tree_h), nrows, vis, tree_scroll);
+            ui_scrollbar(c, rect_make(r.x + r.w - 8, y, 6, tree_h), nrows, vis, tree_scroll);
         }
     }
     /* The outline. */
     y = r.y + HEAD_H + tree_area;
-    section(c, r, y, "OUTLINE", outline_open, 1);
+    section(c, r, y, "Outline", outline_open, 1);
     y += SECTION_H;
     if (!outline_open) {
         return;
@@ -1103,8 +1122,8 @@ static void draw_explorer(canvas_t *c, rect_t r)
     canvas_t  oc = *c;
     oc.clip      = rect_intersect(c->clip, rect_make(c->ox + r.x, c->oy + y, r.w, oh));
     if (nosyms == 0) {
-        ui_text(&oc, r.x + 20, y + 20, GFX_RGB(T->fg2),
-                d == NULL ? "No editor is open." : "The file has no symbols.", r.w - 30);
+        ui_text(&oc, r.x + 28, y + 18, GFX_RGB(T->fg3),
+                d == NULL ? "No file is open." : "The file has no symbols.", r.w - 36);
         return;
     }
     const int ovis = oh / ROW_H;
@@ -1121,13 +1140,9 @@ static void draw_explorer(canvas_t *c, rect_t r)
     for (int i = outline_scroll; i < nosyms && i - outline_scroll <= ovis; i++) {
         const int    ry = y + (i - outline_scroll) * ROW_H;
         const rect_t rr = rect_make(r.x, ry, r.w - 1, ROW_H);
-        if (i == here) {
-            gfx_fill(&oc, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->select_inactive));
-        } else if (hit_hover(H_SIDE_RESULT, 10000 + i, 0)) {
-            gfx_fill(&oc, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->hover));
-        }
+        row_ground(&oc, rr, i == here, 0, hit_hover(H_SIDE_RESULT, 10000 + i, 0));
         const int x = r.x + 20 + osyms[i].depth * 12;
-        icon(&oc, kind_icon(osyms[i].kind), x + 8, ry + 11, 16, GFX_RGB(kind_color(osyms[i].kind)));
+        icon(&oc, kind_icon(osyms[i].kind), x + 8, ry + ROW_H / 2, 16, GFX_RGB(kind_color(osyms[i].kind)));
         const int tw = text_draw_ex(&oc, face_regular, UI_SIZE, x + 22, ui_baseline(ry, ROW_H), GFX_RGB(T->fg),
                                     osyms[i].name, 0, r.w - x - 30);
         if (osyms[i].detail[0] != '\0' && x + 30 + tw < r.x + r.w - 20) {
@@ -1142,12 +1157,12 @@ static void toggle(canvas_t *c, int x, int y, uint32_t ic, int on, int id)
 {
     const rect_t b = rect_make(x, y, 22, 20);
     if (on) {
-        gfx_rrect(c, b.x, b.y, b.w, b.h, 3, gfx_rgba(T->accent, 90));
-        gfx_rrect_stroke(c, b.x, b.y, b.w, b.h, 3, GFX_RGB(T->accent));
+        gfx_chamfer(c, b.x, b.y, b.w, b.h, 3, CORNERS_ALL, gfx_rgba(T->accent, 60));
+        gfx_chamfer_stroke(c, b.x, b.y, b.w, b.h, 3, CORNERS_ALL, GFX_RGB(T->accent));
     } else if (hit_hover(H_SIDE_TOGGLE, id, 0)) {
-        gfx_rrect(c, b.x, b.y, b.w, b.h, 3, gfx_rgba(T->fg, 30));
+        gfx_chamfer(c, b.x, b.y, b.w, b.h, 3, CORNERS_ALL, GFX_RGB(T->hover));
     }
-    icon(c, ic, b.x + 11, b.y + 10, 16, GFX_RGB(T->fg));
+    icon(c, ic, b.x + 11, b.y + 10, 16, GFX_RGB(on ? T->fg : T->fg2));
     hit_add(b, H_SIDE_TOGGLE, id, 0, CURSOR_ARROW);
 }
 
@@ -1156,15 +1171,15 @@ static void draw_search(canvas_t *c, rect_t r)
     if (sr.q.s == NULL) {
         search_focus(NULL);
     }
-    header(c, r, "SEARCH");
-    int x = r.x + r.w - 30;
-    x     = action(c, x, r.y + 7, IC_CLEAR_ALL, 11, "Clear");
-    action(c, x, r.y + 7, IC_REFRESH, 10, "Refresh");
-    int y = r.y + HEAD_H + 2;
+    header(c, r, "Find", "in every file of the folder");
+    int x = r.x + r.w - 32;
+    x     = action(c, x, r.y + 6, IC_CLEAR_ALL, 11, "Clear");
+    action(c, x, r.y + 6, IC_REFRESH, 10, "Refresh");
+    int y = r.y + HEAD_H + 8;
     /* the chevron for replace */
     const rect_t chev = rect_make(r.x + 4, y, 16, sr.replace ? 56 : 26);
     if (hit_hover(H_SIDE_TOGGLE, 9, 0)) {
-        gfx_rrect(c, chev.x, chev.y, chev.w, chev.h, 3, gfx_rgba(T->fg, 30));
+        gfx_chamfer(c, chev.x, chev.y, chev.w, chev.h, 3, CORNERS_ALL, GFX_RGB(T->hover));
     }
     icon(c, sr.replace ? IC_CHEVRON_D : IC_CHEVRON_R, chev.x + 8, y + 13, 16, GFX_RGB(T->fg));
     hit_add(chev, H_SIDE_TOGGLE, 9, 0, CURSOR_ARROW);
@@ -1182,7 +1197,7 @@ static void draw_search(canvas_t *c, rect_t r)
         hit_add(rr, H_SIDE_FIELD, 1, 0, CURSOR_TEXT);
         const rect_t b = rect_make(rr.x + rr.w + 4, rr.y + 2, 22, 22);
         if (hit_hover(H_SIDE_BUTTON, 2, 0)) {
-            gfx_rrect(c, b.x, b.y, b.w, b.h, 4, gfx_rgba(T->fg, 30));
+            gfx_chamfer(c, b.x, b.y, b.w, b.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(T->hover));
         }
         icon(c, IC_REPLACE_ALL, b.x + 11, b.y + 11, 16, GFX_RGB(sr.nres > 0 ? T->fg : T->fg3));
         hit_add(b, H_SIDE_BUTTON, 2, 0, CURSOR_ARROW);
@@ -1225,14 +1240,16 @@ static void draw_search(canvas_t *c, rect_t r)
         if (row - sr.scroll >= -1 && row - sr.scroll <= vis) {
             const int ry = y + (row - sr.scroll) * ROW_H;
             const rect_t rr = rect_make(r.x, ry, r.w - 1, ROW_H);
-            if (hit_hover(H_SIDE_RESULT, i, 1)) {
-                gfx_fill(&rc, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->hover));
+            row_ground(&rc, rr, 0, 0, hit_hover(H_SIDE_RESULT, i, 1));
+            if (collapsed) {
+                gfx_diamond_stroke(&rc, r.x + 14, ry + ROW_H / 2, 3, GFX_RGB(T->fg3));
+            } else {
+                gfx_diamond(&rc, r.x + 14, ry + ROW_H / 2, 3, GFX_RGB(T->fg3));
             }
-            icon(&rc, collapsed ? IC_CHEVRON_R : IC_CHEVRON_D, r.x + 14, ry + 11, 16, GFX_RGB(T->fg));
             uint32_t col;
             const uint32_t ic = code_file_icon(base_name(path), &col);
-            icon(&rc, ic, r.x + 32, ry + 11, 16, GFX_RGB(col));
-            const int nw = text_draw(&rc, face_regular, UI_SIZE, r.x + 44, ui_baseline(ry, ROW_H), GFX_RGB(T->fg), base_name(path));
+            icon(&rc, ic, r.x + 30, ry + ROW_H / 2, 14, GFX_RGB(col));
+            const int nw = text_draw(&rc, face_bold, UI_SIZE, r.x + 42, ui_baseline(ry, ROW_H), GFX_RGB(T->fg), base_name(path));
             char dir[VFS_PATH_MAX], rel[VFS_PATH_MAX];
             path_dir(path, dir, sizeof(dir));
             code_display_path(dir, rel, sizeof(rel));
@@ -1244,8 +1261,7 @@ static void draw_search(canvas_t *c, rect_t r)
             const int cw = text_width(face_regular, 11, count) + 12;
             text_draw_ex(&rc, face_regular, 12, r.x + 50 + nw, ui_baseline(ry, ROW_H), GFX_RGB(T->fg2), rel, 0,
                          r.w - nw - 70 - cw);
-            gfx_rrect(&rc, r.x + r.w - cw - 10, ry + 3, cw, 16, 8, GFX_RGB(T->dark ? 0x616161 : 0xc4c4c4));
-            text_draw_centered(&rc, face_regular, 11, r.x + r.w - 10 - cw / 2, ry + 15, GFX_RGB(T->dark ? 0xffffff : 0x333333), count);
+            text_draw_right(&rc, face_regular, 12, r.x + r.w - 14, ui_baseline(ry, ROW_H), GFX_RGB(T->fg3), count);
             hit_add(rr, H_SIDE_RESULT, i, 1, CURSOR_ARROW);
         }
         row++;
@@ -1257,11 +1273,7 @@ static void draw_search(canvas_t *c, rect_t r)
                 const result_t *res = &sr.res[k];
                 const int       ry  = y + (row - sr.scroll) * ROW_H;
                 const rect_t    rr  = rect_make(r.x, ry, r.w - 1, ROW_H);
-                if (k == sr.sel && C->focus == F_SIDEBAR) {
-                    gfx_fill(&rc, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->select));
-                } else if (hit_hover(H_SIDE_RESULT, k, 0)) {
-                    gfx_fill(&rc, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->hover));
-                }
+                row_ground(&rc, rr, k == sr.sel && C->focus == F_SIDEBAR, 1, hit_hover(H_SIDE_RESULT, k, 0));
                 const int x = r.x + 40, base = ui_baseline(ry, ROW_H);
                 const int pre = text_width_n(face_regular, UI_SIZE, res->text, res->text_at, 0);
                 const int mw  = text_width_n(face_regular, UI_SIZE, res->text + res->text_at,
@@ -1284,7 +1296,7 @@ static void draw_search(canvas_t *c, rect_t r)
         i = j;
     }
     if (total_rows > vis) {
-        ui_scrollbar(c, rect_make(r.x + r.w - 8, y, 5, area_h), total_rows, vis, sr.scroll);
+        ui_scrollbar(c, rect_make(r.x + r.w - 8, y, 6, area_h), total_rows, vis, sr.scroll);
     }
     hit_add(rect_make(r.x, y, r.w, area_h), H_SIDE_RESULT, -1, 2, CURSOR_ARROW);
 }
@@ -1295,35 +1307,35 @@ extern int run_have(const char *what);
 
 static void draw_run(canvas_t *c, rect_t r)
 {
-    header(c, r, "RUN AND BUILD");
-    int    y = r.y + HEAD_H + 10;
+    header(c, r, "Run", "and build");
+    int    y = r.y + HEAD_H + 16;
     doc_t *d = code_doc();
     char   what[200];
     const int can = d != NULL && run_describe(d, what, sizeof(what));
-    const rect_t b = rect_make(r.x + 20, y, r.w - 40, 28);
-    gfx_rrect(c, b.x, b.y, b.w, b.h, 2, GFX_RGB(can ? (hit_hover(H_SIDE_BUTTON, 3, 0) ? T->button2 : T->button) : T->input_bg));
+    const rect_t b = rect_make(r.x + 16, y, r.w - 32, 30);
     char label[64];
-    ksnprintf(label, sizeof(label), "Run %s", d != NULL ? d->name : "File");
-    text_draw_centered(c, face_regular, UI_SIZE, b.x + b.w / 2, ui_baseline(b.y, b.h), GFX_RGB(can ? T->button_fg : T->fg3),
-                       label);
+    ksnprintf(label, sizeof(label), "Run %s", d != NULL ? d->name : "the file");
+    if (can) {
+        code_button(c, b, label, 1, hit_hover(H_SIDE_BUTTON, 3, 0));
+    } else {
+        gfx_chamfer_stroke(c, b.x, b.y, b.w, b.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(T->border));
+        text_draw(c, face_bold, UI_SIZE, b.x + 14, ui_baseline(b.y, b.h), GFX_RGB(T->fg3), label);
+    }
     hit_add(b, H_SIDE_BUTTON, 3, 0, CURSOR_ARROW);
-    y += 36;
-    ui_text(c, r.x + 20, y + 10, GFX_RGB(T->fg2), can ? what : "Open a C, Python, Lua, JavaScript or shell file to run it.",
-            r.w - 40);
+    y += 38;
+    ui_text(c, r.x + 16, y + 10, GFX_RGB(T->fg2), can ? what : "Open a C, Python, Lua, JavaScript or shell file to run it.",
+            r.w - 32);
     y += 30;
     char mk[VFS_PATH_MAX];
     ksnprintf(mk, sizeof(mk), "%s/Makefile", C->folder);
     vfs_node_t *n;
     const int   has_make = vfs_lookup(mk, NULL, &n) == VFS_OK;
-    const rect_t b2 = rect_make(r.x + 20, y, r.w - 40, 28);
-    gfx_rrect(c, b2.x, b2.y, b2.w, b2.h, 2, GFX_RGB(hit_hover(H_SIDE_BUTTON, 4, 0) ? T->hover : T->input_bg));
-    gfx_rrect_stroke(c, b2.x, b2.y, b2.w, b2.h, 2, GFX_RGB(T->input_border));
-    text_draw_centered(c, face_regular, UI_SIZE, b2.x + b2.w / 2, ui_baseline(b2.y, b2.h), GFX_RGB(has_make ? T->fg : T->fg3),
-                       has_make ? "Build with make" : "No Makefile in the folder");
+    const rect_t b2 = rect_make(r.x + 16, y, r.w - 32, 30);
+    code_button(c, b2, has_make ? "Build with make" : "No Makefile in the folder", 0, has_make && hit_hover(H_SIDE_BUTTON, 4, 0));
     hit_add(b2, H_SIDE_BUTTON, 4, 0, CURSOR_ARROW);
-    y += 46;
-    text_draw(c, face_bold, 11, r.x + 20, y + 10, GFX_RGB(T->fg), "LANGUAGES");
-    y += 22;
+    y += 50;
+    code_caps(c, r.x + 16, y + 10, GFX_RGB(T->fg3), "Languages");
+    y += 20;
     static const struct {
         const char *name, *cmd, *how;
     } tools[] = {
@@ -1332,22 +1344,26 @@ static void draw_run(canvas_t *c, rect_t r)
     };
     for (size_t i = 0; i < sizeof(tools) / sizeof(tools[0]); i++) {
         const int have = run_have(tools[i].cmd);
-        icon(c, have ? IC_PASS : IC_CIRCLE, r.x + 28, y + 11, 16, GFX_RGB(have ? T->ok : T->fg3));
-        ui_text(c, r.x + 44, ui_baseline(y, ROW_H), GFX_RGB(have ? T->fg : T->fg3), tools[i].name, 0);
+        if (have) {
+            gfx_diamond(c, r.x + 22, y + ROW_H / 2, 4, GFX_RGB(T->ok));
+        } else {
+            gfx_diamond_stroke(c, r.x + 22, y + ROW_H / 2, 4, GFX_RGB(T->fg3));
+        }
+        ui_text(c, r.x + 36, ui_baseline(y, ROW_H), GFX_RGB(have ? T->fg : T->fg3), tools[i].name, 0);
         text_draw_right(c, face_regular, 12, r.x + r.w - 16, ui_baseline(y, ROW_H), GFX_RGB(T->fg2),
                         have ? tools[i].how : "not installed yet");
         y += ROW_H;
     }
     y += 14;
-    ui_text(c, r.x + 20, y, GFX_RGB(T->fg2), "F5 runs the file in the terminal; Ctrl+Shift+B runs make.", r.w - 30);
+    ui_text(c, r.x + 16, y, GFX_RGB(T->fg3), "F5 runs the file in the console; Ctrl+Shift+B runs make.", r.w - 28);
 }
 
 void side_draw(canvas_t *c, rect_t r)
 {
     gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(T->bar));
-    gfx_fill(c, r.x + r.w - 1, r.y, 1, r.h, GFX_RGB(T->border));
+    gfx_fill(c, r.x, r.y, 1, r.h, GFX_RGB(T->border));
     side_hover = rect_contains(r, C->mx, C->my);
-    hit_add(rect_make(r.x, r.y, r.w - 2, r.h), H_SIDE_ACTION, -1, 0, CURSOR_ARROW);
+    hit_add(rect_make(r.x + 2, r.y, r.w - 2, r.h), H_SIDE_ACTION, -1, 0, CURSOR_ARROW);
     switch (C->side) {
     case SIDE_SEARCH: draw_search(c, r); break;
     case SIDE_RUN: draw_run(c, r); break;

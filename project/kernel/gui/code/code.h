@@ -1,6 +1,11 @@
 /* Code: what its parts share. Not for other apps: Code is reached from
  * outside through app_code and code_open_path() (widgets.h).
  *
+ * Its look is Facet's (DESIGN.md, and its section 6 for Code's own
+ * layout): a spine of modes down the right edge, the drawers beside it, the
+ * open files as chips, the console as a sheet that rises, problems in a
+ * margin rail.
+ *
  * The pieces, each a file here:
  *
  *   buf.c       the text: a gap buffer, its lines, edits, undo and redo
@@ -9,16 +14,17 @@
  *   regex.c     regular expressions, for finding
  *   view.c      an editor: cursors and selections, every editing command,
  *               folding, wrapping, scrolling, drawing, the mouse
- *   widgets.c   text fields, buttons, icons and the look the rest shares
+ *   ui.c        the themes, text fields and the look the rest shares
+ *   glyph.c     Code's glyphs, from Facet's chamfers and diamonds
  *   palette.c   the command palette, Quick Open, Go to Line and Symbol
- *   side.c      the sidebar: the Explorer, Search and the Outline
- *   panel.c     the panel: terminals, Problems, Output, References
+ *   side.c      the drawer: Files, Find and Run, and the Outline
+ *   panel.c     the console: terminals, Problems, Output, References
  *   intel.c     the index of C symbols, completions, signatures, hovers
  *   diag.c      problems from cc, on a task of its own
  *   ai.c        Claude: completions as you type, inline edits, the chat
- *   chat.c      the chat panel, and its Markdown
- *   app_code.c  the workbench: layout, tabs, groups, the status bar, keys,
- *               settings and what is remembered between sessions
+ *   chat.c      the conversation drawer, and its Markdown
+ *   app_code.c  the window: layout, the spine, chips, groups, the status
+ *               line, keys, settings and what is remembered between sessions
  *
  * Everything here runs on the desktop's task, except what says otherwise:
  * the tasks that index, search, compile and talk to Claude hand their
@@ -100,11 +106,14 @@ typedef struct {
 
 extern const code_theme_t *T;
 extern const code_theme_t  code_dark, code_light;
+void     code_theme_use(const code_theme_t *base); /* T: base, with the person's accent */
+uint32_t code_mix(uint32_t b, uint32_t a, int t);  /* b towards a by t/256 */
 
-/* Fonts: JetBrains Mono for code, Inter for the rest, the codicons for icons. */
-extern face_t *code_face, *icon_face;
+/* Fonts: JetBrains Mono for code, Inter for the rest. */
+extern face_t *code_face;
 
-/* The codicons Code draws, by their code points in the font. */
+/* Code's glyphs (glyph.c), by name. The numbers are only names now: they
+ * were the code points of the icon font Code once used. */
 #define IC_FILES       0xeaf0
 #define IC_SEARCH      0xea6d
 #define IC_LIST_TREE   0xeb86
@@ -187,8 +196,9 @@ extern face_t *code_face, *icon_face;
 #define IC_OUTPUT      0xeb9d
 #define IC_JSON        0xeb0f
 #define IC_MARKDOWN    0xeb1d
+#define IC_MINUS       0xf001
 
-/* One icon, size pixels, centred on (cx, cy). */
+/* One glyph, size pixels, centred on (cx, cy). */
 void icon(canvas_t *c, uint32_t cp, int cx, int cy, int size, uint32_t color);
 
 /* UI text: Inter at 13 for most of it, 11 for the capitals of headers. */
@@ -198,6 +208,11 @@ int  ui_text_bold(canvas_t *c, int x, int baseline, uint32_t color, const char *
 int  code_text_w(const char *s);
 /* The baseline that centres a line of UI text in a box from y, h high. */
 int  ui_baseline(int y, int h);
+/* A tiny label: 11 pixels, capitals, spaced (DESIGN.md 4). Its width. */
+int  code_caps(canvas_t *c, int x, int baseline, uint32_t color, const char *s);
+int  code_caps_w(const char *s);
+/* A field's ground and edge, Facet's: focused, the accent's bar inside. */
+void code_field_frame(canvas_t *c, rect_t r, int focused);
 
 /* -- jobs: work on a task of its own ------------------------------------------------------- */
 
@@ -914,7 +929,8 @@ void find_draw(canvas_t *c, view_t *v);
 void find_mouse(const gui_event_t *e, int id, int a);
 
 /* app_code.c, for the parts */
-void     code_widget_box(canvas_t *c, rect_t r); /* a floating box: shadow, ground, border */
+void     code_widget_box(canvas_t *c, rect_t r); /* a floating card: shadow, ink-2, edge, cut corners */
+void     code_button(canvas_t *c, rect_t b, const char *label, int primary, int hover);
 uint32_t code_file_icon(const char *name, uint32_t *color);
 void     code_settings_view(void);
 void     code_activate_view(view_t *v);

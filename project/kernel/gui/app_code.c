@@ -1,21 +1,25 @@
-/* Code: nyrf's code editor, after VS Code - its look, its keys, the way
- * its parts are laid out - on nyrf's own toolkit, with Claude in it.
+/* Code: nyrf's code editor, on nyrf's own toolkit, with Claude in it,
+ * laid out in Facet (DESIGN.md), nyrf's design language.
  *
- * The window is the workbench: an activity bar down the left that picks
- * what the sidebar shows (the Explorer, Search, Run), the editors - one
- * group of tabs or two side by side - a panel under them (Problems,
- * Output, terminals), Claude's chat on the right, and the status bar along
- * the bottom. This file lays those out, draws them, and routes the mouse
- * and the keys; the parts themselves are in kernel/gui/code/ (code.h has
- * the map).
+ * The window, left to right: the editors - one group or two side by side,
+ * each with a row of chips for its open files and, at the row's right end,
+ * where the file in front is - then the drawers, then the spine. The spine
+ * is the strip of modes down the right edge: Files, Find and Run open the
+ * drawer beside it, Claude opens the conversation beside that, Console
+ * raises the console - build output, terminals, problems - as a sheet over
+ * the bottom of the editors, and under everything runs a quiet line of
+ * status. Why on the right is said where the spine is drawn. This file lays
+ * those out, draws them, and routes the mouse and the keys; the parts
+ * themselves are in kernel/gui/code/ (code.h has the map).
  *
  * Drawing is immediate: every frame paints the whole window, and every
  * part that can be clicked adds its rectangle to a list as it is drawn
  * (hit_add) - so what is under the pointer is what was drawn there, and
  * hovering is a lookup in that list. A drag holds on to the part it
- * started on until the button comes up.
+ * started on until the button comes up. The drawers and the console slide:
+ * each has how far out it is, eased a step each tick.
  *
- * Keys come raw (key_raw), so a terminal in the panel gets presses and
+ * Keys come raw (key_raw), so a terminal in the console gets presses and
  * releases as the Terminal app does; for everything else a press becomes
  * one key event and goes down a chain: a dialog, the quick input, the
  * shortcuts that work wherever the focus is, then the part that has it -
@@ -25,7 +29,7 @@
  * What was open is remembered in ~/.config/code/state - the folder, the
  * tabs and their cursors, the sizes of things - and documents with unsaved
  * changes are kept beside it when the window closes, so that they come
- * back as they were, as VS Code's hot exit does. */
+ * back as they were. */
 
 #include "code/code.h"
 
@@ -38,16 +42,20 @@
 code_t    *C;
 settings_t S;
 
-#define ACT_W      48
-#define TABS_H     35
-#define CRUMB_H    22
-#define STATUS_H   22
+#define CHIPS_H    36  /* a group's row of chips: its open files, its path */
+#define SPINE_W    56  /* the spine, down the right edge */
+#define STATUS_H   24  /* the line of status under the editors */
 #define SASH       4
-#define SIDE_MIN   170
+#define SIDE_MIN   200
 #define PANEL_MIN  100
 #define CHAT_MIN   300
+#define SPINE_CONSOLE 100 /* the spine's console, beside the SIDE_ ids of the drawers */
 
-static rect_t r_act, r_side, r_main, r_panel, r_chat, r_status;
+static rect_t r_spine, r_side, r_main, r_panel, r_chat, r_status;
+/* How far out the drawers and the console are, 0 to 256: each eases towards
+ * open or shut a step a tick (anim_step), so that they slide. */
+static int    side_a, chat_a, panel_a;
+static int    side_vis, chat_vis, panel_vis;
 static int    hover_fired; /* the hover for where the pointer rests was asked for */
 static int    inline_after_chord; /* Ctrl+K without a key: the sign-in, if no chord follows */
 static uint64_t last_disk_check, last_state_save, last_autosave_check;
@@ -193,10 +201,7 @@ void code_focus(int f)
     }
 }
 
-static void pick_theme(void)
-{
-    T = S.theme == 1 ? &code_dark : S.theme == 2 ? &code_light : ui_light ? &code_light : &code_dark;
-}
+static void pick_theme(void);
 
 void code_status_changed(void)
 {
@@ -247,10 +252,10 @@ static void set_title(void)
     char   t[64];
     const char *folder = C->folder[0] != '\0' ? base_name(C->folder) : NULL;
     if (d != NULL) {
-        ksnprintf(t, sizeof(t), "%s%s%s%s - Code", doc_dirty(d) ? "\xE2\x97\x8F " : "", d->name, folder ? " - " : "",
+        ksnprintf(t, sizeof(t), "%s%s%s%s", d->name, doc_dirty(d) ? " (unsaved)" : "", folder ? "  \xC2\xB7  " : "",
                   folder ? folder : "");
     } else {
-        ksnprintf(t, sizeof(t), "%s%sCode", folder ? folder : "", folder ? " - " : "");
+        ksnprintf(t, sizeof(t), "Code%s%s", folder ? "  \xC2\xB7  " : "", folder ? folder : "");
     }
     gui_set_title(C->w, t);
 }
@@ -598,115 +603,184 @@ static void save_all(void)
 
 /* -- layout ------------------------------------------------------------------------------------------ */
 
+/* Ease-out: a step of the way that is left, every tick. */
+static int anim_step(int *a, int open)
+{
+    const int to = open ? 256 : 0;
+    if (*a == to) {
+        return 0;
+    }
+    const int d = (to - *a) * 96 / 256;
+    *a          = d == 0 || (d > -6 && d < 6) ? to : *a + d;
+    return 1;
+}
+
 static void layout(void)
 {
     const int cw = C->cw, ch = C->ch;
-    const int body_h = ch - STATUS_H;
-    r_status         = rect_make(0, body_h, cw, STATUS_H);
-    r_act            = rect_make(0, 0, ACT_W, body_h);
-    int x            = ACT_W;
-    /* The sidebar and the chat give way to the editors on a narrow window. */
-    int side_w = C->side_open ? C->side_w : 0;
-    int chat_w = C->chat_open ? C->chat_w : 0;
-    const int room = cw - ACT_W - 320;
-    if (side_w + chat_w > room) {
-        if (chat_w > 0 && side_w > 0) {
+    r_spine          = rect_make(cw - SPINE_W, 0, SPINE_W, ch);
+    const int right  = cw - SPINE_W;
+    /* The drawers give way to the editors on a narrow window. */
+    int       side_w = C->side_w, chat_w = C->chat_w;
+    const int room   = right - 360;
+    const int sw = C->side_open ? side_w : 0, cwid = C->chat_open ? chat_w : 0;
+    if (sw + cwid > room) {
+        if (cwid > 0 && sw > 0) {
             chat_w = room / 2 > CHAT_MIN ? room / 2 : CHAT_MIN;
             side_w = room - chat_w > SIDE_MIN ? room - chat_w : SIDE_MIN;
-        } else if (chat_w > room) {
+        } else if (cwid > room) {
             chat_w = room > CHAT_MIN ? room : CHAT_MIN;
-        } else if (side_w > room) {
+        } else if (sw > room) {
             side_w = room > SIDE_MIN ? room : SIDE_MIN;
         }
     }
-    r_side = rect_make(x, 0, side_w, body_h);
-    x += side_w;
-    r_chat          = rect_make(cw - chat_w, 0, chat_w, body_h);
-    const int mw    = cw - chat_w - x;
-    int       ph    = C->panel_open ? C->panel_h : 0;
-    if (C->panel_open && C->panel_max) {
-        ph = body_h - TABS_H;
-    }
-    ph = ph > body_h - 120 ? body_h - 120 : ph;
-    ph = ph < 0 ? 0 : ph;
-    r_main  = rect_make(x, 0, mw, body_h - ph);
-    r_panel = rect_make(x, body_h - ph, mw, ph);
+    chat_vis = chat_w * chat_a / 256;
+    side_vis = side_w * side_a / 256;
+    r_chat   = rect_make(right - chat_vis, 0, chat_w, ch);
+    r_side   = rect_make(right - chat_vis - side_vis, 0, side_w, ch);
+    const int mw = right - chat_vis - side_vis;
+    r_status     = rect_make(0, ch - STATUS_H, mw, STATUS_H);
+    /* The console rises from the status line; maximised, to the chips. */
+    const int body_h = ch - STATUS_H;
+    int       full   = C->panel_max ? body_h - CHIPS_H : C->panel_h;
+    full             = full > body_h - 120 ? body_h - 120 : full;
+    full             = full < PANEL_MIN ? PANEL_MIN : full;
+    panel_vis        = full * panel_a / 256;
+    r_panel          = rect_make(0, body_h - panel_vis, mw, full);
+    r_main           = rect_make(0, 0, mw, body_h - panel_vis);
     /* The groups: side by side, each its share. */
     if (C->ngroups == 2) {
         int sx = C->split_x > 0 ? C->split_x : mw / 2;
         sx     = sx < 240 ? 240 : sx > mw - 240 ? mw - 240 : sx;
         C->split_x      = sx;
-        G(0)->r = rect_make(x, 0, sx, r_main.h);
-        G(1)->r = rect_make(x + sx, 0, mw - sx, r_main.h);
+        G(0)->r = rect_make(0, 0, sx, r_main.h);
+        G(1)->r = rect_make(sx, 0, mw - sx, r_main.h);
     } else {
         G(0)->r = r_main;
     }
 }
 
-/* -- drawing: the activity bar --------------------------------------------------------------------------- */
-
-static void draw_activity(canvas_t *c)
+/* Hits added since n0 cut to what shows: a drawer half out has its hidden
+ * part under its neighbour. */
+static void hits_clip(int n0, rect_t vis)
 {
-    gfx_fill(c, r_act.x, r_act.y, r_act.w, r_act.h, GFX_RGB(T->bar));
-    gfx_fill(c, r_act.x + r_act.w - 1, r_act.y, 1, r_act.h, GFX_RGB(T->border));
-    static const struct {
-        uint32_t icon;
-        int      side;
-    } items[] = { { IC_FILES, SIDE_EXPLORER }, { IC_SEARCH, SIDE_SEARCH }, { IC_PLAY, SIDE_RUN }, { IC_CHAT, SIDE_CLAUDE } };
-    for (int i = 0; i < 4; i++) {
-        const rect_t r  = rect_make(0, i * 48, ACT_W, 48);
-        const int    on = items[i].side == SIDE_CLAUDE ? C->chat_open : C->side_open && C->side == items[i].side;
-        const int    hv = hit_hover(H_ACTIVITY, items[i].side, 0);
-        if (on) {
-            gfx_fill(c, r.x, r.y, 2, r.h, GFX_RGB(T->accent));
-        }
-        icon(c, items[i].icon, r.x + ACT_W / 2, r.y + 24, 24, GFX_RGB(on || hv ? T->bar_fg : T->bar_fg2));
-        if (items[i].side == SIDE_SEARCH) {
-            /* nothing more: results are counted in the view itself */
-        }
-        hit_add(r, H_ACTIVITY, items[i].side, 0, CURSOR_ARROW);
+    for (int i = n0; i < C->nhits; i++) {
+        C->hits[i].r = rect_intersect(C->hits[i].r, vis);
     }
-    /* Problems as a badge on the Explorer, as VS Code counts them. */
-    int errors = 0, warnings = 0;
-    diag_counts(&errors, &warnings);
-    if (errors > 0) {
-        char n[8];
-        ksnprintf(n, sizeof(n), "%d", errors > 99 ? 99 : errors);
-        const int w = text_width(face_bold, 9, n) + 8;
-        gfx_rrect(c, ACT_W - 12 - w / 2, 28, w < 16 ? 16 : w, 16, 8, GFX_RGB(T->error));
-        text_draw_centered(c, face_bold, 9, ACT_W - 12 - w / 2 + (w < 16 ? 16 : w) / 2, 39, GFX_RGB(0xffffff), n);
-    }
-    /* Account (Claude) and Manage, at the bottom. */
-    const rect_t acc = rect_make(0, r_act.h - 96, ACT_W, 48);
-    const rect_t gear = rect_make(0, r_act.h - 48, ACT_W, 48);
-    icon(c, IC_ACCOUNT, acc.x + ACT_W / 2, acc.y + 24, 24,
-         GFX_RGB(hit_hover(H_ACTIVITY_ACCOUNT, 0, 0) ? T->bar_fg : T->bar_fg2));
-    if (!ai_signed_in()) {
-        gfx_circle(c, FX(ACT_W - 15), FX(acc.y + 33), FX(4), GFX_RGB(T->accent));
-    }
-    icon(c, IC_GEAR, gear.x + ACT_W / 2, gear.y + 24, 24, GFX_RGB(hit_hover(H_ACTIVITY_GEAR, 0, 0) ? T->bar_fg : T->bar_fg2));
-    hit_add(acc, H_ACTIVITY_ACCOUNT, 0, 0, CURSOR_ARROW);
-    hit_add(gear, H_ACTIVITY_GEAR, 0, 0, CURSOR_ARROW);
 }
 
-/* -- drawing: tabs ---------------------------------------------------------------------------------------- */
+/* -- drawing: the spine ----------------------------------------------------------------------------------- *
+ *
+ * Code's modes are a spine down the right edge, not a bar of icons on the
+ * left: the screen's own rail is already on the left, and a second strip
+ * beside it would make two. The right is also where code is ragged and
+ * mostly empty, so the drawers the spine opens - Files, Find, Run, Claude -
+ * slide out over the space lines rarely reach, and the left edge of the
+ * text, where the eye returns on every line, never moves. Each mode is a
+ * diamond with its name under it; the open one's diamond is filled and a
+ * bar of the accent joins it to its drawer. Claude's mark is the spark. */
 
+typedef struct {
+    const char *name;
+    int         id;
+} spine_item_t;
+
+static const spine_item_t spine_top[] = {
+    { "Files", SIDE_EXPLORER }, { "Find", SIDE_SEARCH }, { "Run", SIDE_RUN }, { "Claude", SIDE_CLAUDE },
+};
+
+static int spine_on(int id)
+{
+    if (id == SIDE_CLAUDE) {
+        return C->chat_open;
+    }
+    if (id == SPINE_CONSOLE) {
+        return C->panel_open;
+    }
+    return C->side_open && C->side == id;
+}
+
+static void spine_cell(canvas_t *c, rect_t r, const char *name, int id, int hid)
+{
+    const int on = id >= 0 && spine_on(id);
+    const int hv = hit_hover(hid, id, 0);
+    if (hv && !on) {
+        gfx_fill(c, r.x + 1, r.y, r.w - 1, r.h, GFX_RGB(T->hover));
+    }
+    if (on) {
+        gfx_fill(c, r.x, r.y + 4, 3, r.h - 8, GFX_RGB(id == SIDE_CLAUDE ? UI_FACET2 : T->accent));
+    }
+    const int cx = r.x + r.w / 2, cy = r.y + 18;
+    if (id == SIDE_CLAUDE) {
+        icon(c, IC_SPARKLE, cx, cy, 16, GFX_RGB(on || hv || ai_signed_in() ? UI_FACET2 : T->fg3));
+    } else if (hid == H_ACTIVITY_GEAR) {
+        icon(c, IC_GEAR, cx, cy, 16, GFX_RGB(hv ? T->fg : T->fg3));
+    } else if (on) {
+        gfx_diamond(c, cx, cy, 6, GFX_RGB(T->accent));
+    } else {
+        gfx_diamond_stroke(c, cx, cy, 6, GFX_RGB(hv ? T->fg : T->fg3));
+    }
+    const int tw = text_width(face_regular, 11, name);
+    text_draw(c, face_regular, 11, r.x + (r.w - tw) / 2, r.y + 42, GFX_RGB(on || hv ? T->fg : T->fg2), name);
+    hit_add(r, hid, id, 0, CURSOR_ARROW);
+}
+
+static void draw_spine(canvas_t *c)
+{
+    const rect_t r = r_spine;
+    gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(T->bar));
+    gfx_fill(c, r.x, r.y, 1, r.h, GFX_RGB(T->border));
+    /* The top lines up with the chips: the folder's first letter in a tile,
+     * the way into Quick Open. */
+    gfx_fill(c, r.x + 1, CHIPS_H - 1, r.w - 1, 1, GFX_RGB(T->border));
+    const rect_t home = rect_make(r.x + 1, 0, r.w - 1, CHIPS_H - 1);
+    const int    hh   = hit_hover(H_ACTIVITY_ACCOUNT, 0, 0);
+    gfx_chamfer(c, home.x + (home.w - 24) / 2, 6, 24, 24, 6, CORNERS_ALL, GFX_RGB(hh ? T->select : T->hover));
+    char      ini[2] = { C->folder[0] != '\0' ? base_name(C->folder)[0] : 'C', 0 };
+    ini[0]           = (char)(ini[0] >= 'a' && ini[0] <= 'z' ? ini[0] - 32 : ini[0]);
+    const int iw     = text_width(face_bold, 13, ini);
+    text_draw(c, face_bold, 13, home.x + (home.w - iw) / 2, 23, GFX_RGB(T->fg), ini);
+    hit_add(home, H_ACTIVITY_ACCOUNT, 0, 0, CURSOR_ARROW);
+    int y = CHIPS_H + 4;
+    for (int i = 0; i < 4; i++) {
+        spine_cell(c, rect_make(r.x, y, r.w, 52), spine_top[i].name, spine_top[i].id, H_ACTIVITY);
+        y += 52;
+    }
+    /* At the bottom: the console, which rises from there, and settings. */
+    const int    yb = r.h - 2 * 52 - 4;
+    const rect_t cr = rect_make(r.x, yb, r.w, 52);
+    spine_cell(c, cr, "Console", SPINE_CONSOLE, H_ACTIVITY);
+    int errors = 0, warnings = 0;
+    diag_counts(&errors, &warnings);
+    if (errors + warnings > 0) {
+        char n[8];
+        ksnprintf(n, sizeof(n), "%d", errors + warnings > 99 ? 99 : errors + warnings);
+        text_draw(c, face_bold, 11, cr.x + cr.w / 2 + 9, cr.y + 14, GFX_RGB(errors > 0 ? T->error : T->warning), n);
+    }
+    spine_cell(c, rect_make(r.x, yb + 52, r.w, 52), "Settings", -1, H_ACTIVITY_GEAR);
+}
+
+/* -- drawing: chips ------------------------------------------------------------------------------------------ */
+
+/* Each language's hue, for its mark in the drawer and the lists: Facet's
+ * marks and their neighbours, so that the set reads as one family. */
 static uint32_t lang_icon_color(int lang)
 {
+    const int d = T->dark;
     switch (lang) {
-    case LANG_C: return 0x519aba;
-    case LANG_PYTHON: return 0x3c78aa;
-    case LANG_JS: return 0xcbcb41;
-    case LANG_TS: return 0x3178c6;
-    case LANG_JSON: return 0xcbcb41;
-    case LANG_LUA: return 0x51a0cf;
-    case LANG_MARKDOWN: return 0x519aba;
-    case LANG_HTML: return 0xe37933;
-    case LANG_CSS: return 0x519aba;
-    case LANG_SHELL: return 0x89e051;
-    case LANG_MAKE: return 0xe37933;
-    case LANG_ASM: return 0xa074c4;
-    default: return T->fg2;
+    case LANG_C: return d ? 0x72a9da : 0x2d64a0;
+    case LANG_PYTHON: return d ? 0x8ed6a8 : 0x1d8248;
+    case LANG_JS:
+    case LANG_TS: return d ? 0xe5bf7a : 0x996100;
+    case LANG_JSON: return d ? 0xf4c152 : 0xb8860b;
+    case LANG_LUA: return d ? 0x9a9ce6 : 0x5a5cc4;
+    case LANG_MARKDOWN: return d ? 0xa2acbd : 0x4a5466;
+    case LANG_HTML:
+    case LANG_CSS: return d ? 0xf08fa6 : 0xc23a62;
+    case LANG_SHELL:
+    case LANG_MAKE: return d ? 0x3ad1c4 : 0x0b877c;
+    case LANG_ASM: return d ? 0xa697ee : 0x6c54e0;
+    default: return T->fg3;
     }
 }
 
@@ -714,112 +788,20 @@ uint32_t code_file_icon(const char *name, uint32_t *color)
 {
     const int lang = lang_for_path(name, NULL);
     *color         = lang_icon_color(lang);
-    switch (lang) {
-    case LANG_JSON: return IC_JSON;
-    case LANG_MARKDOWN: return IC_MARKDOWN;
-    case LANG_PLAIN: *color = T->fg2; return IC_FILE;
-    case LANG_SHELL:
-    case LANG_MAKE: return IC_TERMINAL;
-    default: return IC_FILE_CODE;
-    }
+    return lang == LANG_PLAIN ? IC_FILE : IC_FILE_CODE;
 }
 
+/* A chip: its name, then the amber diamond of unsaved changes or, under
+ * the pointer, the cross that closes it. */
 static int tab_width(view_t *v)
 {
     const char *name = v->kind == VIEW_SETTINGS ? "Settings" : v->doc->name;
-    return 12 + 16 + 6 + text_width(face_regular, UI_SIZE, name) + 8 + 20 + 6;
+    return 12 + text_width(face_regular, UI_SIZE, name) + 6 + 14 + 6;
 }
+
+#define CHIP_GAP 4
 
 static int tab_drag_g = -1, tab_drag_i = -1, tab_drag_x;
-
-static void draw_tabs(canvas_t *c, int g, rect_t r)
-{
-    group_t *gr = G(g);
-    gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(T->tab_bg));
-    gfx_fill(c, r.x, r.y + r.h - 1, r.w, 1, GFX_RGB(T->border));
-    hit_add(r, H_TABS_EMPTY, g, 0, CURSOR_ARROW);
-    const int actions_w = 60;
-    /* Scrolled so that the active tab shows. */
-    int total = 0, before = 0;
-    for (int i = 0; i < gr->n; i++) {
-        if (i == gr->cur) {
-            before = total;
-        }
-        total += tab_width(gr->tab[i]);
-    }
-    int       off   = 0;
-    const int avail = r.w - actions_w;
-    if (total > avail && gr->n > 0) {
-        const int cw = tab_width(gr->tab[gr->cur]);
-        off          = before + cw > avail ? before + cw - avail : 0;
-    }
-    canvas_t tc = *c;
-    tc.clip     = rect_intersect(c->clip, rect_make(c->ox + r.x, c->oy + r.y, avail, r.h));
-    int x       = r.x - off;
-    for (int i = 0; i < gr->n; i++) {
-        view_t      *v  = gr->tab[i];
-        const int    w  = tab_width(v);
-        const rect_t t  = rect_make(x, r.y, w, r.h);
-        const int    on = i == gr->cur;
-        const int    hv = hit_hover(H_TAB, g, i) || hit_hover(H_TAB_CLOSE, g, i);
-        gfx_fill(&tc, t.x, t.y, t.w, t.h - (on ? 0 : 1), GFX_RGB(on ? T->tab_active : hv ? T->hover : T->tab_bg));
-        if (on) {
-            gfx_fill(&tc, t.x, t.y, t.w, 1, GFX_RGB(C->active == g && C->focus == F_EDITOR ? T->tab_border_top : T->border));
-        }
-        gfx_fill(&tc, t.x + t.w - 1, t.y, 1, t.h, GFX_RGB(T->border));
-        uint32_t    ic, icc;
-        const char *name;
-        int         dirty = 0, deleted = 0;
-        if (v->kind == VIEW_SETTINGS) {
-            ic = IC_GEAR, icc = T->fg2, name = "Settings";
-        } else {
-            ic      = code_file_icon(v->doc->name, &icc);
-            name    = v->doc->name;
-            dirty   = doc_dirty(v->doc);
-            deleted = v->doc->deleted;
-        }
-        icon(&tc, ic, t.x + 12 + 8, t.y + t.h / 2, 16, GFX_RGB(icc));
-        const uint32_t fg = on ? T->tab_fg_active : T->tab_fg;
-        const int tw = text_draw_ex(&tc, v->preview ? face_light : face_regular, UI_SIZE, t.x + 36, ui_baseline(t.y, t.h),
-                                    GFX_RGB(deleted ? T->error : fg), name, 0, 0);
-        if (deleted) {
-            gfx_fill(&tc, t.x + 36, t.y + t.h / 2, tw, 1, GFX_RGB(T->error));
-        }
-        /* Close, or the dot of unsaved changes. */
-        const rect_t x_r = rect_make(t.x + t.w - 28, t.y + (t.h - 20) / 2, 20, 20);
-        if (hit_hover(H_TAB_CLOSE, g, i)) {
-            gfx_rrect(&tc, x_r.x, x_r.y, x_r.w, x_r.h, 4, gfx_rgba(T->fg, 30));
-        }
-        if (dirty && !hit_hover(H_TAB_CLOSE, g, i)) {
-            icon(&tc, IC_DOT, x_r.x + 10, x_r.y + 10, 16, GFX_RGB(fg));
-        } else if (on || hv) {
-            icon(&tc, IC_CLOSE, x_r.x + 10, x_r.y + 10, 16, GFX_RGB(fg));
-        }
-        rect_t vis = rect_intersect(t, rect_make(r.x, r.y, avail, r.h));
-        if (!rect_empty(vis)) {
-            hit_add(vis, H_TAB, g, i, CURSOR_ARROW);
-            hit_add(rect_intersect(x_r, vis), H_TAB_CLOSE, g, i, CURSOR_ARROW);
-        }
-        if (tab_drag_g >= 0 && C->capture == H_TAB && rect_contains(t, C->mx, C->my) && !(tab_drag_g == g && tab_drag_i == i)) {
-            gfx_fill(&tc, C->mx < t.x + t.w / 2 ? t.x : t.x + t.w - 2, t.y, 2, t.h, GFX_RGB(T->accent));
-        }
-        x += w;
-    }
-    /* Split, and more. */
-    const int ax = r.x + r.w - actions_w + 8;
-    const struct {
-        uint32_t ic;
-        int      id;
-    } acts[] = { { IC_SPLIT, 1 }, { IC_ELLIPSIS, 2 } };
-    for (int k = 0; k < 2; k++) {
-        const rect_t b = rect_make(ax + k * 26, r.y + 7, 22, 22);
-        if (hit_hover(H_TABS_ACTION, g, acts[k].id)) {
-            gfx_rrect(c, b.x, b.y, b.w, b.h, 4, gfx_rgba(T->fg, 30));
-        }
-        icon(c, acts[k].ic, b.x + 11, b.y + 11, 16, GFX_RGB(T->fg));
-        hit_add(b, H_TABS_ACTION, g, acts[k].id, CURSOR_ARROW);
-    }
-}
 
 /* The path of the file, then the symbol the cursor is in. */
 typedef struct {
@@ -840,12 +822,15 @@ static void crumb_emit(const char *name, const char *detail, int kind, int line,
     }
 }
 
-static void draw_crumbs(canvas_t *c, int g, rect_t r)
+/* Where the file in front is: its folder's names, then the symbol around
+ * the cursor, right-aligned at the end of the chips row in the quietest
+ * text. The file's own name is its chip. Returns the width it took, or
+ * would take when measuring. */
+static int draw_crumbs(canvas_t *c, int g, int right, int y, int measure)
 {
-    gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(T->bg));
     view_t *v = G(g)->n > 0 ? G(g)->tab[G(g)->cur] : NULL;
     if (v == NULL || v->kind != VIEW_TEXT) {
-        return;
+        return 0;
     }
     char rel[VFS_PATH_MAX];
     if (v->doc->path[0] != '\0') {
@@ -853,86 +838,178 @@ static void draw_crumbs(canvas_t *c, int g, rect_t r)
     } else {
         ksnprintf(rel, sizeof(rel), "%s", v->doc->name);
     }
-    int         x    = r.x + 16;
-    const int   base = ui_baseline(r.y, r.h);
-    const char *p    = rel;
-    int         seg  = 0;
-    while (*p != '\0' && x < r.x + r.w - 40) {
-        const char *e = strchr(p, '/');
-        char        part[VFS_NAME_MAX];
-        const int   n = e != NULL ? (int)(e - p) : (int)strlen(p);
-        ksnprintf(part, sizeof(part), "%.*s", n < 63 ? n : 63, p);
-        if (e == NULL) {
-            uint32_t col;
-            const uint32_t ic = code_file_icon(part, &col);
-            icon(c, ic, x + 7, r.y + r.h / 2, 14, GFX_RGB(col));
-            x += 18;
-        }
-        const int w = text_draw(c, face_regular, 12, x, base, GFX_RGB(hit_hover(H_CRUMB, g, seg) ? T->fg : T->fg2), part);
-        hit_add(rect_make(x - 2, r.y, w + 4, r.h), H_CRUMB, g, seg, CURSOR_ARROW);
-        x += w + 4;
-        seg++;
-        if (e == NULL) {
-            break;
-        }
-        icon(c, IC_CHEVRON_R, x + 6, r.y + r.h / 2, 14, GFX_RGB(T->fg3));
-        x += 16;
-        p = e + 1;
+    /* the directories: the folder's name when the file is at its top */
+    char dirs[VFS_PATH_MAX];
+    char *slash = strrchr(rel, '/');
+    if (slash != NULL) {
+        ksnprintf(dirs, sizeof(dirs), "%.*s", (int)(slash - rel), rel);
+    } else {
+        ksnprintf(dirs, sizeof(dirs), "%s", C->folder[0] != '\0' ? base_name(C->folder) : "");
     }
     crumb_ctx_t k = { buf_line_of(&v->doc->b, v->sel[v->primary].h), -1, 0, "", 0 };
     intel_outline(v->doc, crumb_emit, &k);
+    const int dw = text_width(face_regular, 12, dirs);
+    const int sw = k.name[0] != '\0' ? 14 + text_width(face_regular, 12, k.name) : 0;
+    const int w  = dw + sw;
+    if (measure) {
+        return w;
+    }
+    int x = right - w;
+    const int base = ui_baseline(y, CHIPS_H) - 1;
+    text_draw(c, face_regular, 12, x, base, GFX_RGB(hit_hover(H_CRUMB, g, 0) ? T->fg : T->fg3), dirs);
+    hit_add(rect_make(x - 2, y, dw + 4, CHIPS_H), H_CRUMB, g, 0, CURSOR_ARROW);
+    x += dw;
     if (k.name[0] != '\0') {
-        icon(c, IC_CHEVRON_R, x + 6, r.y + r.h / 2, 14, GFX_RGB(T->fg3));
-        x += 16;
-        icon(c, kind_icon(k.kind), x + 7, r.y + r.h / 2, 14, GFX_RGB(kind_color(k.kind)));
-        x += 18;
-        const int w = text_draw(c, face_regular, 12, x, base, GFX_RGB(hit_hover(H_CRUMB, g, 99) ? T->fg : T->fg2), k.name);
-        hit_add(rect_make(x - 2, r.y, w + 4, r.h), H_CRUMB, g, 99, CURSOR_ARROW);
+        gfx_diamond(c, x + 7, y + CHIPS_H / 2, 2, GFX_RGB(T->fg3));
+        x += 14;
+        text_draw(c, face_regular, 12, x, base, GFX_RGB(hit_hover(H_CRUMB, g, 99) ? T->fg : T->fg2), k.name);
+        hit_add(rect_make(x - 2, y, sw - 10, CHIPS_H), H_CRUMB, g, 99, CURSOR_ARROW);
+    }
+    return w;
+}
+
+static void small_button(canvas_t *c, rect_t b, uint32_t glyph, int hover)
+{
+    if (hover) {
+        gfx_chamfer(c, b.x, b.y, b.w, b.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(T->hover));
+    }
+    icon(c, glyph, b.x + b.w / 2, b.y + b.h / 2, 16, GFX_RGB(hover ? T->fg : T->fg3));
+}
+
+static void draw_tabs(canvas_t *c, int g, rect_t r)
+{
+    group_t *gr = G(g);
+    gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(T->bar));
+    gfx_fill(c, r.x, r.y + r.h - 1, r.w, 1, GFX_RGB(T->border));
+    hit_add(r, H_TABS_EMPTY, g, 0, CURSOR_ARROW);
+    const int actions_w = 8 + 2 * 26;
+    /* The chips first; the path gets what room is left. */
+    int total = 0, before = 0;
+    for (int i = 0; i < gr->n; i++) {
+        if (i == gr->cur) {
+            before = total;
+        }
+        total += tab_width(gr->tab[i]) + CHIP_GAP;
+    }
+    const int avail   = r.w - actions_w - 8;
+    const int crumb_w = draw_crumbs(c, g, 0, 0, 1);
+    const int crumbs  = crumb_w > 0 && total + crumb_w + 24 <= avail;
+    int       off     = 0;
+    if (total > avail && gr->n > 0) {
+        const int cw = tab_width(gr->tab[gr->cur]);
+        off          = before + cw > avail ? before + cw - avail : 0;
+    }
+    canvas_t tc = *c;
+    tc.clip     = rect_intersect(c->clip, rect_make(c->ox + r.x + 4, c->oy + r.y, avail + 4, r.h));
+    const int focused = C->active == g && (C->focus == F_EDITOR || C->focus == F_FIND || C->focus == F_INLINE);
+    int       x       = r.x + 8 - off;
+    for (int i = 0; i < gr->n; i++) {
+        view_t      *v  = gr->tab[i];
+        const int    w  = tab_width(v);
+        const rect_t t  = rect_make(x, r.y + 6, w, 24);
+        const int    on = i == gr->cur;
+        const int    hv = hit_hover(H_TAB, g, i) || hit_hover(H_TAB_CLOSE, g, i);
+        gfx_chamfer(&tc, t.x, t.y, t.w, t.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(on ? T->tab_active : hv ? T->hover : T->bar));
+        if (!on && !hv) {
+            gfx_chamfer_stroke(&tc, t.x, t.y, t.w, t.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(T->border));
+        }
+        if (on) {
+            gfx_fill(&tc, t.x + FACET_CHIP, t.y + t.h - 2, t.w - 2 * FACET_CHIP, 2, GFX_RGB(focused ? T->accent : T->fg3));
+        }
+        const char *name;
+        int         dirty = 0, deleted = 0;
+        if (v->kind == VIEW_SETTINGS) {
+            name = "Settings";
+        } else {
+            name    = v->doc->name;
+            dirty   = doc_dirty(v->doc);
+            deleted = v->doc->deleted;
+        }
+        const uint32_t fg = deleted ? T->error : on ? (focused ? T->accent : T->fg) : hv ? T->fg : T->fg2;
+        const int tw = text_draw_ex(&tc, v->preview ? face_light : face_regular, UI_SIZE, t.x + 12, ui_baseline(t.y, t.h) - 1,
+                                    GFX_RGB(fg), name, 0, 0);
+        if (deleted) {
+            gfx_fill(&tc, t.x + 12, t.y + t.h / 2, tw, 1, GFX_RGB(T->error));
+        }
+        /* Unsaved: an amber diamond; under the pointer, the cross. */
+        const rect_t x_r = rect_make(t.x + t.w - 20, t.y + 5, 14, 14);
+        if (hv) {
+            const int over = hit_hover(H_TAB_CLOSE, g, i);
+            if (over) {
+                gfx_chamfer(&tc, x_r.x, x_r.y, x_r.w, x_r.h, 2, CORNERS_ALL, gfx_rgba(T->error, 50));
+            }
+            icon(&tc, IC_CLOSE, x_r.x + 7, x_r.y + 7, 14, GFX_RGB(over ? T->error : T->fg2));
+        } else if (dirty) {
+            gfx_diamond(&tc, x_r.x + 7, x_r.y + 7, 3, GFX_RGB(T->warning));
+        }
+        rect_t vis = rect_intersect(t, rect_make(r.x + 4, r.y, avail + 4, r.h));
+        if (!rect_empty(vis)) {
+            hit_add(vis, H_TAB, g, i, CURSOR_ARROW);
+            hit_add(rect_intersect(x_r, vis), H_TAB_CLOSE, g, i, CURSOR_ARROW);
+        }
+        if (tab_drag_g >= 0 && C->capture == H_TAB && rect_contains(t, C->mx, C->my) && !(tab_drag_g == g && tab_drag_i == i)) {
+            gfx_fill(&tc, C->mx < t.x + t.w / 2 ? t.x - 3 : t.x + t.w + 1, t.y, 2, t.h, GFX_RGB(T->accent));
+        }
+        x += w + CHIP_GAP;
+    }
+    if (crumbs) {
+        draw_crumbs(c, g, r.x + r.w - actions_w - 4, r.y, 0);
+    }
+    /* Split, and more. */
+    const int ax = r.x + r.w - actions_w + 4;
+    for (int k = 0; k < 2; k++) {
+        const rect_t b = rect_make(ax + k * 26, r.y + 6, 24, 24);
+        small_button(c, b, k == 0 ? IC_SPLIT : IC_ELLIPSIS, hit_hover(H_TABS_ACTION, g, k + 1));
+        hit_add(b, H_TABS_ACTION, g, k + 1, CURSOR_ARROW);
     }
 }
+
+/* Nothing open: what to do, left-aligned as the rest of nyrf, each a row
+ * that does it when clicked. */
+static const struct {
+    const char *what, *keys, *cmd;
+} start_rows[] = {
+    { "Open a file by name", "Ctrl+P", "workbench.quickOpen" },
+    { "Every command", "Ctrl+Shift+P", "workbench.palette" },
+    { "Find in the folder", "Ctrl+Shift+F", "workbench.search" },
+    { "The files drawer", "Ctrl+B", "workbench.toggleSidebar" },
+    { "The console", "Ctrl+`", "workbench.terminal" },
+    { "Talk to Claude", "Ctrl+L", "claude.chat" },
+    { "Open a folder", "Ctrl+K Ctrl+O", "file.openFolder" },
+};
 
 static void draw_watermark(canvas_t *c, rect_t r)
 {
     gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(T->bg));
-    hit_add(r, H_WATERMARK, 0, 0, CURSOR_ARROW);
-    const int cx = r.x + r.w / 2, cy = r.y + r.h / 2 - 70;
-    if (r.h < 260) {
+    hit_add(r, H_WATERMARK, -1, 0, CURSOR_ARROW);
+    if (r.h < 280 || r.w < 360) {
         return;
     }
-    icon_logo(c, cx - 56, cy - 56, 112, gfx_rgba(T->dark ? 0xffffff : 0x000000, T->dark ? 22 : 16));
-    static const struct {
-        const char *what, *keys;
-    } hints[] = {
-        { "Show All Commands", "Ctrl+Shift+P" }, { "Go to File", "Ctrl+P" }, { "Find in Files", "Ctrl+Shift+F" },
-        { "Toggle Terminal", "Ctrl+`" },        { "Chat with Claude", "Ctrl+L" }, { "Open Folder", "Ctrl+K Ctrl+O" },
-    };
-    for (int i = 0; i < 6; i++) {
-        const int y = cy + 90 + i * 26;
-        text_draw_right(c, face_regular, UI_SIZE, cx - 10, y, GFX_RGB(T->fg2), hints[i].what);
-        int x = cx + 10;
-        /* the keys as keycaps */
-        const char *k = hints[i].keys;
-        while (*k != '\0') {
-            char      part[24];
-            int       n = 0;
-            while (k[n] != '\0' && k[n] != '+' && k[n] != ' ' && n < 23) {
-                part[n] = k[n];
-                n++;
-            }
-            part[n] = '\0';
-            const int w = text_width(face_regular, 11, part) + 10;
-            gfx_rrect(c, x, y - 13, w, 18, 3, gfx_rgba(T->fg, 22));
-            gfx_fill(c, x + 1, y + 4, w - 2, 1, gfx_rgba(0x000000, 60));
-            text_draw(c, face_regular, 11, x + 5, y, GFX_RGB(T->fg), part);
-            x += w + 3;
-            k += n;
-            if (*k == '+') {
-                k++;
-            } else if (*k == ' ') {
-                x += 6;
-                k++;
-            }
+    const int x = r.x + 56, w = r.w - 112 < 440 ? r.w - 112 : 440;
+    int       y = r.y + 64;
+    gfx_diamond_stroke(c, x + 8, y - 6, 8, GFX_RGB(T->accent));
+    gfx_diamond(c, x + 8, y - 6, 3, GFX_RGB(T->accent));
+    text_draw(c, face_bold, 20, x + 28, y, GFX_RGB(T->fg), "Nothing open");
+    y += 26;
+    char where[VFS_PATH_MAX + 16];
+    char disp[VFS_PATH_MAX];
+    nysh_display_path(C->folder[0] != '\0' ? C->folder : NYSH_HOME, disp, sizeof(disp));
+    ksnprintf(where, sizeof(where), "In %s", disp);
+    text_draw_ex(c, face_regular, UI_SIZE, x + 28, y, GFX_RGB(T->fg3), where, 0, w - 28);
+    y += 28;
+    for (int i = 0; i < (int)(sizeof(start_rows) / sizeof(start_rows[0])); i++) {
+        const rect_t rr = rect_make(x, y, w, 28);
+        const int    hv = hit_hover(H_WATERMARK, i, 0);
+        if (hv) {
+            gfx_fill(c, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->hover));
+            gfx_fill(c, rr.x, rr.y, 3, rr.h, GFX_RGB(T->accent));
         }
+        gfx_diamond_stroke(c, rr.x + 16, rr.y + 14, 3, GFX_RGB(hv ? T->accent : T->fg3));
+        text_draw(c, face_regular, UI_SIZE, rr.x + 28, ui_baseline(rr.y, rr.h), GFX_RGB(hv ? T->fg : T->fg2),
+                  start_rows[i].what);
+        text_draw_right(c, face_regular, 12, rr.x + rr.w - 10, ui_baseline(rr.y, rr.h), GFX_RGB(T->fg3), start_rows[i].keys);
+        hit_add(rr, H_WATERMARK, i, 0, CURSOR_ARROW);
+        y += 28;
     }
 }
 
@@ -940,54 +1017,53 @@ static void draw_group(canvas_t *c, int g)
 {
     group_t     *gr = G(g);
     const rect_t r  = gr->r;
+    draw_tabs(c, g, rect_make(r.x, r.y, r.w, CHIPS_H));
     if (gr->n == 0) {
-        draw_tabs(c, g, rect_make(r.x, r.y, r.w, TABS_H));
-        draw_watermark(c, rect_make(r.x, r.y + TABS_H, r.w, r.h - TABS_H));
+        draw_watermark(c, rect_make(r.x, r.y + CHIPS_H, r.w, r.h - CHIPS_H));
         return;
     }
-    draw_tabs(c, g, rect_make(r.x, r.y, r.w, TABS_H));
     view_t *v = gr->tab[gr->cur];
     if (v->kind == VIEW_SETTINGS) {
-        settings_draw(c, rect_make(r.x, r.y + TABS_H, r.w, r.h - TABS_H));
+        settings_draw(c, rect_make(r.x, r.y + CHIPS_H, r.w, r.h - CHIPS_H));
         return;
     }
-    draw_crumbs(c, g, rect_make(r.x, r.y + TABS_H, r.w, CRUMB_H));
-    const rect_t er = rect_make(r.x, r.y + TABS_H + CRUMB_H, r.w, r.h - TABS_H - CRUMB_H);
+    const rect_t er = rect_make(r.x, r.y + CHIPS_H, r.w, r.h - CHIPS_H);
     hit_add(er, H_EDITOR, g, 0, CURSOR_TEXT);
     canvas_t ec = *c;
     ec.clip     = rect_intersect(c->clip, rect_make(c->ox + er.x, c->oy + er.y, er.w, er.h));
     view_draw(v, &ec, er, C->active == g && C->focus == F_EDITOR);
     /* What floats over the editor in front: find, completions, hovers. */
     if (C->active == g) {
-        extern void find_draw(canvas_t * c, view_t * v);
         find_draw(&ec, v);
         intel_draw(v, &ec);
     }
 }
 
-/* -- drawing: the status bar ----------------------------------------------------------------------------------- */
+/* -- drawing: the status line --------------------------------------------------------------------------------- *
+ *
+ * Not a coloured bar: a quiet line of text under the editors, in the third
+ * text tone, brighter under the pointer. Where the cursor is and what the
+ * file is at the left; problems, saving and Claude at the right. */
 
-static int status_item(canvas_t *c, int x, int right, uint32_t ic, const char *text, int id, uint32_t bg, uint32_t fg)
+static int status_item(canvas_t *c, int x, int right, uint32_t glyph, uint32_t glyph_color, const char *text, int id)
 {
-    const int tw = (text != NULL ? text_width(face_regular, 12, text) : 0) + (ic ? 16 + (text != NULL && text[0] ? 4 : 0) : 0);
+    const int tw = (text != NULL ? text_width(face_regular, 12, text) : 0) + (glyph ? 14 + (text != NULL && text[0] ? 4 : 0) : 0);
     const int w  = tw + 16;
     if (right) {
         x -= w;
     }
-    const rect_t r = rect_make(x, r_status.y, w, STATUS_H);
-    if (bg != 0) {
-        gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(bg));
-    }
-    if (hit_hover(H_STATUS, id, 0)) {
-        gfx_fill(c, r.x, r.y, r.w, r.h, gfx_rgba(T->dark ? 0xffffff : 0x000000, 26));
-    }
-    int tx = x + 8;
-    if (ic) {
-        icon(c, ic, tx + 8, r.y + STATUS_H / 2, 16, GFX_RGB(fg));
-        tx += 20;
+    const rect_t r  = rect_make(x, r_status.y, w, STATUS_H);
+    const int    hv = hit_hover(H_STATUS, id, 0);
+    int          tx = x + 8;
+    if (glyph) {
+        icon(c, glyph, tx + 7, r.y + STATUS_H / 2, 14, GFX_RGB(glyph_color));
+        tx += 18;
     }
     if (text != NULL) {
-        text_draw(c, face_regular, 12, tx, r.y + 15, GFX_RGB(fg), text);
+        text_draw(c, face_regular, 12, tx, ui_baseline(r.y, r.h) - 1, GFX_RGB(hv ? T->fg : T->fg3), text);
+    }
+    if (hv) {
+        gfx_fill(c, x + 8, r.y + r.h - 3, w - 16, 1, GFX_RGB(T->fg3));
     }
     hit_add(r, H_STATUS, id, 0, CURSOR_ARROW);
     return right ? x : x + w;
@@ -996,58 +1072,13 @@ static int status_item(canvas_t *c, int x, int right, uint32_t ic, const char *t
 static void draw_status(canvas_t *c)
 {
     const rect_t r = r_status;
-    gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(T->bar));
+    gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(T->bg));
     gfx_fill(c, r.x, r.y, r.w, 1, GFX_RGB(T->border));
-    const uint32_t fg = T->dark ? 0xcccccc : 0x3b3b3b;
-    /* The nyrf mark, where VS Code has its remote button. */
-    const rect_t home = rect_make(0, r.y, 34, STATUS_H);
-    gfx_fill(c, home.x, home.y, home.w, home.h, GFX_RGB(T->accent));
-    icon_logo(c, 10, r.y + 4, 14, GFX_RGB(0xffffff));
-    hit_add(home, H_STATUS, ST_BRANCH, 0, CURSOR_ARROW);
-    int x = 34;
-    int errors = 0, warnings = 0;
-    diag_counts(&errors, &warnings);
-    char buf[64];
-    /* problems: two icons, two counts */
-    {
-        const int w = 16 + 8 + 16 + 4 + text_width(face_regular, 12, "00") * 2 + 18;
-        const rect_t pr = rect_make(x, r.y, w, STATUS_H);
-        if (hit_hover(H_STATUS, ST_PROBLEMS, 0)) {
-            gfx_fill(c, pr.x, pr.y, pr.w, pr.h, gfx_rgba(T->dark ? 0xffffff : 0x000000, 26));
-        }
-        int px = x + 8;
-        icon(c, IC_ERROR, px + 8, r.y + 11, 16, GFX_RGB(fg));
-        px += 18;
-        ksnprintf(buf, sizeof(buf), "%d", errors);
-        px += text_draw(c, face_regular, 12, px, r.y + 15, GFX_RGB(fg), buf) + 6;
-        icon(c, IC_WARNING, px + 8, r.y + 11, 16, GFX_RGB(fg));
-        px += 18;
-        ksnprintf(buf, sizeof(buf), "%d", warnings);
-        px += text_draw(c, face_regular, 12, px, r.y + 15, GFX_RGB(fg), buf) + 8;
-        hit_add(rect_make(x, r.y, px - x, STATUS_H), H_STATUS, ST_PROBLEMS, 0, CURSOR_ARROW);
-        x = px;
-    }
-    x = status_item(c, x, 0, IC_PLAY, "Run", ST_RUN, 0, fg);
-    for (int i = 0; i < ndocs; i++) {
-        if (doc_saving(docs[i])) {
-            char what[96];
-            ksnprintf(what, sizeof(what), "Saving %s", docs[i]->name);
-            x = status_item(c, x, 0, IC_SYNC, what, ST_RUN, 0, fg);
-        }
-    }
-    int rx = r.w - 4;
-    rx     = status_item(c, rx, 1, IC_BELL, NULL, ST_BELL, 0, fg);
-    char ai[48];
-    const int st = ai_status(ai, sizeof(ai));
-    rx = status_item(c, rx, 1, st == 2 ? IC_SYNC : IC_SPARKLE, ai, ST_CLAUDE, 0, st == 3 ? T->warning : fg);
+    char    buf[64];
+    int     x = 8;
     view_t *v = code_view();
     if (v != NULL && v->kind == VIEW_TEXT) {
-        doc_t *d = v->doc;
-        rx       = status_item(c, rx, 1, 0, langs[d->lang].name, ST_LANG, 0, fg);
-        rx       = status_item(c, rx, 1, 0, d->crlf ? "CRLF" : "LF", ST_EOL, 0, fg);
-        rx       = status_item(c, rx, 1, 0, "UTF-8", ST_ENCODING, 0, fg);
-        ksnprintf(buf, sizeof(buf), "%s: %d", d->spaces ? "Spaces" : "Tab Size", d->tab_size);
-        rx = status_item(c, rx, 1, 0, buf, ST_INDENT, 0, fg);
+        doc_t       *d    = v->doc;
         const sel_t *p    = &v->sel[v->primary];
         const int    line = buf_line_of(&d->b, p->h);
         int          n    = ksnprintf(buf, sizeof(buf), "Ln %d, Col %d", line + 1, view_col_of(v, line, p->h) + 1);
@@ -1056,28 +1087,70 @@ static void draw_status(canvas_t *c)
             selected += sel_max(&v->sel[i]) - sel_min(&v->sel[i]);
         }
         if (v->nsel > 1) {
-            ksnprintf(buf + n, sizeof(buf) - (size_t)n, " (%d selections)", v->nsel);
+            ksnprintf(buf + n, sizeof(buf) - (size_t)n, "  %d cursors", v->nsel);
         } else if (selected > 0) {
-            ksnprintf(buf + n, sizeof(buf) - (size_t)n, " (%u selected)", selected);
+            ksnprintf(buf + n, sizeof(buf) - (size_t)n, "  %u selected", selected);
         }
-        rx = status_item(c, rx, 1, 0, buf, ST_LINECOL, 0, fg);
+        x = status_item(c, x, 0, 0, 0, buf, ST_LINECOL);
+        x = status_item(c, x, 0, 0, 0, langs[d->lang].name, ST_LANG);
+        x = status_item(c, x, 0, 0, 0, "UTF-8", ST_ENCODING);
+        x = status_item(c, x, 0, 0, 0, d->crlf ? "CRLF" : "LF", ST_EOL);
+        ksnprintf(buf, sizeof(buf), d->spaces ? "%d spaces" : "Tabs of %d", d->tab_size);
+        x = status_item(c, x, 0, 0, 0, buf, ST_INDENT);
     }
-    (void)rx;
+    int rx = r.x + r.w - 4;
+    char ai[48];
+    const int st = ai_status(ai, sizeof(ai));
+    rx = status_item(c, rx, 1, IC_SPARKLE, st == 3 ? T->warning : st == 0 ? T->fg3 : UI_FACET2, ai, ST_CLAUDE);
+    for (int i = 0; i < ndocs; i++) {
+        if (doc_saving(docs[i])) {
+            char what[96];
+            ksnprintf(what, sizeof(what), "Saving %s", docs[i]->name);
+            rx = status_item(c, rx, 1, IC_SYNC, T->fg3, what, ST_RUN);
+        }
+    }
+    /* Problems: an ember diamond for errors, amber outline for warnings. */
+    int errors = 0, warnings = 0;
+    diag_counts(&errors, &warnings);
+    if (errors + warnings == 0) {
+        rx = status_item(c, rx, 1, 0, 0, "No problems", ST_PROBLEMS);
+    } else {
+        ksnprintf(buf, sizeof(buf), "%d", warnings);
+        rx = status_item(c, rx, 1, IC_WARNING, warnings ? T->warning : T->fg3, buf, ST_PROBLEMS);
+        ksnprintf(buf, sizeof(buf), "%d", errors);
+        rx = status_item(c, rx, 1, IC_ERROR, errors ? T->error : T->fg3, buf, ST_PROBLEMS);
+    }
+    (void)x, (void)rx;
 }
 
 /* -- drawing: what floats over everything ------------------------------------------------------------------- */
 
 static shadow_t shadow;
 
+/* A Facet card: one soft shadow, ink-2, the edge, its corners cut. */
 void code_widget_box(canvas_t *c, rect_t r)
 {
     if (shadow.a == NULL) {
-        gfx_shadow_make(&shadow, 6, 12);
+        gfx_shadow_make(&shadow, 6, 16);
     }
     canvas_t sc = *c;
-    gfx_shadow(&sc, rect_make(r.x + c->ox, r.y + c->oy, r.w, r.h), &shadow, 2, T->dark ? 160 : 70);
-    gfx_rrect(c, r.x, r.y, r.w, r.h, 6, GFX_RGB(T->widget));
-    gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 6, GFX_RGB(T->widget_border));
+    gfx_shadow(&sc, rect_make(r.x + c->ox, r.y + c->oy, r.w, r.h), &shadow, 6, T->dark ? 140 : 60);
+    gfx_chamfer(c, r.x, r.y, r.w, r.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(T->widget));
+    gfx_chamfer_stroke(c, r.x, r.y, r.w, r.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(T->widget_border));
+}
+
+/* Facet's buttons (DESIGN.md 5): primary in the accent, secondary ink-3. */
+void code_button(canvas_t *c, rect_t b, const char *label, int primary, int hover)
+{
+    if (primary) {
+        gfx_chamfer(c, b.x, b.y, b.w, b.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(hover ? T->button2 : T->button));
+    } else {
+        gfx_chamfer(c, b.x, b.y, b.w, b.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(hover ? T->select : T->hover));
+        gfx_chamfer_stroke(c, b.x, b.y, b.w, b.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(T->border));
+    }
+    const int tw = text_width(face_bold, UI_SIZE, label);
+    text_draw(c, face_bold, UI_SIZE, b.x + (b.w - tw) / 2, ui_baseline(b.y, b.h), GFX_RGB(primary ? T->button_fg : T->fg),
+              label);
 }
 
 static void draw_dialog(canvas_t *c)
@@ -1086,61 +1159,63 @@ static void draw_dialog(canvas_t *c)
     if (!d->open) {
         return;
     }
-    gfx_fill(c, 0, 0, C->cw, C->ch, gfx_rgba(0x000000, 90));
+    gfx_fill(c, 0, 0, C->cw, C->ch, gfx_rgba(0x000000, T->dark ? 110 : 60));
     hit_add(rect_make(0, 0, C->cw, C->ch), H_DIALOG_BUTTON, -1, 0, CURSOR_ARROW);
-    const int    w = 440, h = 150;
+    const int    w = 540, h = 148;
     const rect_t r = rect_make((C->cw - w) / 2, C->ch / 3 - h / 2, w, h);
     code_widget_box(c, r);
-    icon(c, IC_WARNING, r.x + 32, r.y + 36, 32, GFX_RGB(T->warning));
-    text_draw_ex(c, face_bold, UI_SIZE, r.x + 62, r.y + 32, GFX_RGB(T->fg), d->title, 0, w - 80);
-    text_draw_ex(c, face_regular, UI_SIZE, r.x + 62, r.y + 56, GFX_RGB(T->fg2), d->text, 0, w - 80);
+    gfx_fill(c, r.x + FACET_BUTTON, r.y, r.w - 2 * FACET_BUTTON, 2, GFX_RGB(T->warning));
+    gfx_diamond(c, r.x + 28, r.y + 30, 7, GFX_RGB(T->warning));
+    text_draw_ex(c, face_bold, 15, r.x + 48, r.y + 36, GFX_RGB(T->fg), d->title, 0, w - 64);
+    text_draw_ex(c, face_regular, UI_SIZE, r.x + 48, r.y + 60, GFX_RGB(T->fg2), d->text, 0, w - 64);
     int x = r.x + r.w - 16;
     for (int i = d->nbuttons - 1; i >= 0; i--) {
-        const int    bw = text_width(face_regular, UI_SIZE, d->buttons[i]) + 28;
-        const rect_t b  = rect_make(x - bw, r.y + h - 44, bw, 28);
-        const int    pr = i == d->primary;
-        const int    hv = hit_hover(H_DIALOG_BUTTON, i, 0);
-        gfx_rrect(c, b.x, b.y, b.w, b.h, 3, GFX_RGB(pr ? (hv ? T->button2 : T->button) : (hv ? T->hover : T->input_bg)));
-        if (!pr) {
-            gfx_rrect_stroke(c, b.x, b.y, b.w, b.h, 3, GFX_RGB(T->input_border));
-        }
-        text_draw_centered(c, face_regular, UI_SIZE, b.x + b.w / 2, ui_baseline(b.y, b.h),
-                           GFX_RGB(pr ? T->button_fg : T->fg), d->buttons[i]);
+        const int    bw = text_width(face_bold, UI_SIZE, d->buttons[i]) + 32;
+        const rect_t b  = rect_make(x - bw, r.y + h - 46, bw, 30);
+        code_button(c, b, d->buttons[i], i == d->primary, hit_hover(H_DIALOG_BUTTON, i, 0));
         hit_add(b, H_DIALOG_BUTTON, i, 0, CURSOR_ARROW);
         x = b.x - 8;
     }
 }
 
+/* Notifications come in from the right edge of the editors (DESIGN.md:
+ * the Rail's own slide in from the screen's right), stacked upwards from
+ * the status line, each a card with its severity's diamond. */
 static void draw_toasts(canvas_t *c)
 {
     const int w = 380;
-    int       y = r_status.y - 12;
+    int       y = r_status.y - 12 - panel_vis;
     for (int i = C->ntoasts - 1; i >= 0; i--) {
         toast_t  *t = &C->toasts[i];
-        const int h = t->action != NULL ? 74 : 46;
+        const int h = t->action != NULL ? 78 : 48;
         y -= h;
-        const rect_t r = rect_make(C->cw - w - 12, y, w, h);
+        const rect_t r = rect_make(r_status.x + r_status.w - w - 12, y, w, h);
         code_widget_box(c, r);
-        const uint32_t col = t->sev == SEV_ERROR ? T->error : t->sev == SEV_WARNING ? T->warning : T->info;
-        icon(c, t->sev == SEV_ERROR ? IC_ERROR : t->sev == SEV_WARNING ? IC_WARNING : IC_INFO, r.x + 20, r.y + 23, 16,
-             GFX_RGB(col));
-        text_draw_ex(c, face_regular, UI_SIZE, r.x + 38, r.y + 28, GFX_RGB(T->fg), t->text, 0, w - 74);
-        const rect_t x_r = rect_make(r.x + w - 30, r.y + 12, 22, 22);
-        if (hit_hover(H_TOAST, i, 0)) {
-            gfx_rrect(c, x_r.x, x_r.y, x_r.w, x_r.h, 4, gfx_rgba(T->fg, 30));
+        const uint32_t col = t->sev == SEV_ERROR ? T->error : t->sev == SEV_WARNING ? T->warning : T->accent;
+        gfx_fill(c, r.x, r.y + FACET_BUTTON, 2, r.h - 2 * FACET_BUTTON, GFX_RGB(col));
+        if (t->sev == SEV_INFO) {
+            gfx_diamond_stroke(c, r.x + 20, r.y + 24, 5, GFX_RGB(col));
+        } else {
+            gfx_diamond(c, r.x + 20, r.y + 24, 5, GFX_RGB(col));
         }
-        icon(c, IC_CLOSE, x_r.x + 11, x_r.y + 11, 16, GFX_RGB(T->fg2));
+        text_draw_ex(c, face_regular, UI_SIZE, r.x + 36, r.y + 29, GFX_RGB(T->fg), t->text, 0, w - 72);
+        const rect_t x_r = rect_make(r.x + w - 30, r.y + 13, 22, 22);
+        small_button(c, x_r, IC_CLOSE, hit_hover(H_TOAST, i, 0));
         hit_add(r, H_TOAST, -1, 0, CURSOR_ARROW);
         hit_add(x_r, H_TOAST, i, 0, CURSOR_ARROW);
         if (t->action != NULL) {
-            const int    bw = text_width(face_regular, UI_SIZE, t->action) + 24;
-            const rect_t b  = rect_make(r.x + w - bw - 12, r.y + h - 34, bw, 24);
-            gfx_rrect(c, b.x, b.y, b.w, b.h, 3, GFX_RGB(hit_hover(H_TOAST_ACTION, i, 0) ? T->button2 : T->button));
-            text_draw_centered(c, face_regular, UI_SIZE, b.x + bw / 2, ui_baseline(b.y, b.h), GFX_RGB(T->button_fg), t->action);
+            const int    bw = text_width(face_bold, UI_SIZE, t->action) + 28;
+            const rect_t b  = rect_make(r.x + w - bw - 12, r.y + h - 36, bw, 26);
+            code_button(c, b, t->action, 1, hit_hover(H_TOAST_ACTION, i, 0));
             hit_add(b, H_TOAST_ACTION, i, 0, CURSOR_ARROW);
         }
         y -= 8;
     }
+}
+
+static void pick_theme(void)
+{
+    code_theme_use(S.theme == 1 ? &code_dark : S.theme == 2 ? &code_light : ui_light ? &code_light : &code_dark);
 }
 
 static void c_draw(window_t *w, canvas_t *c)
@@ -1159,13 +1234,6 @@ static void c_draw(window_t *w, canvas_t *c)
     C->nhits = 0;
     layout();
     gfx_fill(c, 0, 0, C->cw, C->ch, GFX_RGB(T->bg));
-    draw_activity(c);
-    if (r_side.w > 0) {
-        canvas_t sc = *c;
-        sc.clip     = rect_intersect(c->clip, rect_make(c->ox + r_side.x, c->oy + r_side.y, r_side.w, r_side.h));
-        side_draw(&sc, r_side);
-        hit_add(rect_make(r_side.x + r_side.w - SASH / 2, 0, SASH, r_side.h), H_SIDE_SASH, 0, 0, CURSOR_EW);
-    }
     for (int g = 0; g < C->ngroups; g++) {
         canvas_t gc = *c;
         gc.clip     = rect_intersect(c->clip, rect_make(c->ox + G(g)->r.x, c->oy + G(g)->r.y, G(g)->r.w, G(g)->r.h));
@@ -1173,37 +1241,55 @@ static void c_draw(window_t *w, canvas_t *c)
     }
     if (C->ngroups == 0) {
         G(0)->r = r_main;
-        draw_tabs(c, 0, rect_make(r_main.x, 0, r_main.w, TABS_H));
-        draw_watermark(c, rect_make(r_main.x, TABS_H, r_main.w, r_main.h - TABS_H));
+        draw_tabs(c, 0, rect_make(r_main.x, 0, r_main.w, CHIPS_H));
+        draw_watermark(c, rect_make(r_main.x, CHIPS_H, r_main.w, r_main.h - CHIPS_H));
     }
     if (C->ngroups == 2) {
         gfx_fill(c, G(1)->r.x, 0, 1, r_main.h, GFX_RGB(T->border));
         hit_add(rect_make(G(1)->r.x - SASH / 2, 0, SASH, r_main.h), H_GROUP_SASH, 0, 0, CURSOR_EW);
     }
-    if (r_panel.h > 0) {
-        canvas_t pc = *c;
-        pc.clip     = rect_intersect(c->clip, rect_make(c->ox + r_panel.x, c->oy + r_panel.y, r_panel.w, r_panel.h));
+    /* The console: a sheet over the bottom of the editors, rising. */
+    if (panel_vis > 0) {
+        const rect_t vis = rect_make(r_panel.x, r_panel.y, r_panel.w, panel_vis);
+        canvas_t     pc  = *c;
+        pc.clip          = rect_intersect(c->clip, rect_make(c->ox + vis.x, c->oy + vis.y, vis.w, vis.h));
+        const int n0     = C->nhits;
         panel_draw(&pc, r_panel);
+        hits_clip(n0, vis);
         hit_add(rect_make(r_panel.x, r_panel.y - SASH / 2, r_panel.w, SASH), H_PANEL_SASH, 0, 0, CURSOR_NS);
     }
-    if (r_chat.w > 0) {
-        canvas_t cc = *c;
-        cc.clip     = rect_intersect(c->clip, rect_make(c->ox + r_chat.x, c->oy + r_chat.y, r_chat.w, r_chat.h));
+    draw_status(c);
+    /* The drawers, out from the spine. */
+    if (side_vis > 0) {
+        const rect_t vis = rect_make(r_side.x, 0, side_vis, r_side.h);
+        canvas_t     sc  = *c;
+        sc.clip          = rect_intersect(c->clip, rect_make(c->ox + vis.x, c->oy + vis.y, vis.w, vis.h));
+        const int n0     = C->nhits;
+        side_draw(&sc, r_side);
+        hits_clip(n0, vis);
+        hit_add(rect_make(r_side.x - SASH / 2, 0, SASH, r_side.h), H_SIDE_SASH, 0, 0, CURSOR_EW);
+    }
+    if (chat_vis > 0) {
+        const rect_t vis = rect_make(r_chat.x, 0, chat_vis, r_chat.h);
+        canvas_t     cc  = *c;
+        cc.clip          = rect_intersect(c->clip, rect_make(c->ox + vis.x, c->oy + vis.y, vis.w, vis.h));
+        const int n0     = C->nhits;
         chat_draw(&cc, r_chat);
+        hits_clip(n0, vis);
         hit_add(rect_make(r_chat.x - SASH / 2, 0, SASH, r_chat.h), H_CHAT_SASH, 0, 0, CURSOR_EW);
     }
+    draw_spine(c);
     /* A sash being dragged, or hovered, shows in the accent. */
     const int sash = C->capture ? C->capture : C->hover_id;
-    if (sash == H_SIDE_SASH && r_side.w > 0) {
-        gfx_fill(c, r_side.x + r_side.w - 2, 0, 3, r_side.h, GFX_RGB(T->sash));
-    } else if (sash == H_PANEL_SASH && r_panel.h > 0) {
-        gfx_fill(c, r_panel.x, r_panel.y - 1, r_panel.w, 3, GFX_RGB(T->sash));
-    } else if (sash == H_CHAT_SASH && r_chat.w > 0) {
-        gfx_fill(c, r_chat.x - 1, 0, 3, r_chat.h, GFX_RGB(T->sash));
+    if (sash == H_SIDE_SASH && side_vis > 0) {
+        gfx_fill(c, r_side.x - 1, 0, 2, r_side.h, GFX_RGB(T->sash));
+    } else if (sash == H_PANEL_SASH && panel_vis > 0) {
+        gfx_fill(c, r_panel.x, r_panel.y - 1, r_panel.w, 2, GFX_RGB(T->sash));
+    } else if (sash == H_CHAT_SASH && chat_vis > 0) {
+        gfx_fill(c, r_chat.x - 1, 0, 2, r_chat.h, GFX_RGB(T->sash));
     } else if (sash == H_GROUP_SASH && C->ngroups == 2) {
-        gfx_fill(c, G(1)->r.x - 1, 0, 3, r_main.h, GFX_RGB(T->sash));
+        gfx_fill(c, G(1)->r.x - 1, 0, 2, r_main.h, GFX_RGB(T->sash));
     }
-    draw_status(c);
     draw_toasts(c);
     quick_draw(c);
     draw_dialog(c);
@@ -1221,6 +1307,16 @@ static void activity_click(int side)
 {
     if (side == SIDE_CLAUDE) {
         chat_show(!C->chat_open);
+        return;
+    }
+    if (side == SPINE_CONSOLE) {
+        if (C->panel_open) {
+            C->panel_open = 0;
+            code_focus(F_EDITOR);
+        } else {
+            panel_show(C->panel);
+        }
+        code_redraw();
         return;
     }
     if (C->side_open && C->side == side) {
@@ -1371,7 +1467,7 @@ static void mouse_down(const gui_event_t *e, const hit_t *h, int mods)
         menu_open(screen_x(e->x), screen_y(e->y), items, 5, gear_picked, NULL);
         break;
     }
-    case H_ACTIVITY_ACCOUNT: chat_show(1); break;
+    case H_ACTIVITY_ACCOUNT: quick_open(QUICK_FILES, ""); break;
     case H_SIDE_SASH:
     case H_PANEL_SASH:
     case H_CHAT_SASH:
@@ -1515,7 +1611,9 @@ static void mouse_down(const gui_event_t *e, const hit_t *h, int mods)
     case H_QUICK_ITEM:
     case H_QUICK_FIELD: quick_mouse(e, h->id, h->a); break;
     case H_WATERMARK:
-        if (e->clicks == 2) {
+        if (h->a >= 0) {
+            code_run_command(start_rows[h->a].cmd);
+        } else if (e->clicks == 2) {
             new_untitled();
         }
         break;
@@ -1561,7 +1659,7 @@ static void drag(const gui_event_t *e)
 {
     switch (C->capture) {
     case H_SIDE_SASH: {
-        int w = C->cap_v + (e->x - C->cap_x);
+        int w = C->cap_v - (e->x - C->cap_x);
         if (w < SIDE_MIN / 2) {
             C->side_open = 0;
         } else {
@@ -1888,8 +1986,13 @@ static int global_key(const gui_event_t *e)
         code_reopen_closed();
         return 1;
     }
-    if (is_ctrl(e, 0x02) && !shift) { /* Ctrl+B */
+    if (is_ctrl(e, 0x02) && !shift) { /* Ctrl+B: the drawer, out and with the keys, or back in */
         C->side_open = !C->side_open;
+        if (C->side_open && C->side == SIDE_SEARCH) {
+            search_focus(NULL);
+        } else {
+            code_focus(C->side_open ? F_SIDEBAR : F_EDITOR);
+        }
         code_redraw();
         return 1;
     }
@@ -2404,6 +2507,9 @@ static void c_tick(window_t *w)
             ai_inline_open(code_view());
         }
     }
+    redraw |= anim_step(&side_a, C->side_open);
+    redraw |= anim_step(&chat_a, C->chat_open);
+    redraw |= anim_step(&panel_a, C->panel_open);
     doc_save_tick();
     extern void quick_tick(void);
     quick_tick();
@@ -2650,9 +2756,6 @@ static void load_fonts(void)
     if (code_face == NULL) {
         code_face = face_load("/usr/share/fonts/JetBrainsMono-Regular.ttf");
     }
-    if (icon_face == NULL) {
-        icon_face = face_load("/usr/share/fonts/codicon.ttf");
-    }
 }
 
 static void c_open(window_t *w)
@@ -2668,9 +2771,9 @@ static void c_open(window_t *w)
     metrics_update(S.font_size);
     pick_theme();
     w->title_bg   = T->bar;
-    C->side_w     = 260;
-    C->side_open  = 1;
-    C->panel_h    = 230;
+    C->side_w     = 280;
+    C->side_open  = 0;
+    C->panel_h    = 240;
     C->panel      = PANEL_TERMINAL;
     C->chat_w     = 400;
     C->ngroups    = 1;
@@ -2682,6 +2785,9 @@ static void c_open(window_t *w)
     field_init(&C->quick.f, 200);
     ksnprintf(C->folder, sizeof(C->folder), "%s", NYSH_HOME "/projects");
     state_load();
+    side_a  = C->side_open ? 256 : 0; /* as they were left: no slide at the start */
+    chat_a  = C->chat_open ? 256 : 0;
+    panel_a = C->panel_open ? 256 : 0;
     explorer_set_root(C->folder);
     ai_init();
     chat_folder_changed();

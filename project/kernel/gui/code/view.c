@@ -20,9 +20,17 @@
  * tokens (lang.c, from the state the document keeps for its start), then
  * over and under them what marks the text - the line the cursor is on,
  * selections, what Find found, the other places the word under the
- * cursor is, brackets that match, indent guides, squiggles - and the
- * cursors last. Then the gutter, the minimap and the scrollbar, whose
- * marks show where the problems and the matches are in the whole file. */
+ * cursor is, brackets that match, indent guides, the lines under
+ * problems - and the cursors last. Then the gutter, the minimap if it is
+ * wanted, and the scrollbar, whose marks show where the problems and the
+ * matches are in the whole file.
+ *
+ * The gutter is Facet's (DESIGN.md): at its left edge the margin rail,
+ * where each line with a problem has a diamond - filled ember for an
+ * error, an amber outline for a warning - then the numbers in the third
+ * text tone, then the fold marks, small diamonds too. The line the cursor
+ * is on is a faint band of ink-2 across the text, and a bar of the accent
+ * two pixels wide at the gutter's edge. */
 
 #include "code.h"
 
@@ -30,10 +38,10 @@
 
 #define D        (v->doc)
 #define B        (&v->doc->b)
-#define MINIMAP_W 96
-#define SCROLL_W 14
-#define FOLD_W   18
-#define GLYPH_W  16
+#define MINIMAP_W 80
+#define SCROLL_W 12
+#define FOLD_W   16
+#define GLYPH_W  18 /* the margin rail */
 
 metrics_t M;
 
@@ -2609,12 +2617,12 @@ static int x_of_col(view_t *v, int col)
     return v->r.x + (int)(((int64_t)col * M.cell26) >> 6) - v->scroll_x;
 }
 
+/* Under a problem's range: a stitched line, dashes of three pixels with a
+ * gap of one, two pixels deep - not a wave. */
 static void squiggle(canvas_t *c, int x0, int x1, int y, uint32_t color)
 {
-    for (int x = x0; x < x1; x++) {
-        const int k  = (x - x0) % 4;
-        const int dy = k == 0 ? 0 : k == 2 ? 2 : 1;
-        gfx_fill(c, x, y + dy, 1, 1, color);
+    for (int x = x0; x < x1; x += 4) {
+        gfx_fill(c, x, y + 1, x + 3 <= x1 ? 3 : x1 - x, 2, color);
     }
 }
 
@@ -2670,7 +2678,7 @@ static void draw_word_marks(view_t *v, canvas_t *c, int line, const char *s, int
         const uint32_t ls = buf_line_start(B, line);
         const int      ca = view_col_of(v, line, ls + (uint32_t)i) - c0 + ind;
         const int      cb = view_col_of(v, line, ls + (uint32_t)(i + wn)) - c0 + ind;
-        gfx_rrect(c, x_of_col(v, ca), y, x_of_col(v, cb) - x_of_col(v, ca), M.line_h, 3, gfx_rgba(T->word_hl, 255));
+        gfx_chamfer(c, x_of_col(v, ca), y, x_of_col(v, cb) - x_of_col(v, ca), M.line_h, 2, CORNERS_ALL, GFX_RGB(T->word_hl));
         i += wn - 1;
     }
 }
@@ -2728,25 +2736,19 @@ static void draw_minimap(view_t *v, canvas_t *c, rect_t r, int top_row, int rows
     /* The part shown, as a shade over the map. */
     const int sy = r.y + (top_row - first) * 2;
     const int hover = hit_hover(H_MINIMAP, 0, 0);
-    gfx_fill(c, r.x, sy, r.w, rows_visible * 2, gfx_rgba(T->dark ? 0xFFFFFF : 0x000000, hover ? 26 : 14));
+    gfx_fill(c, r.x, sy, r.w, rows_visible * 2, gfx_rgba(T->dark ? 0xFFFFFF : 0x000000, hover ? 16 : 8));
+    gfx_fill(c, r.x, sy, 2, rows_visible * 2, GFX_RGB(T->accent));
     v->pinned_col = first; /* remembered for clicks on the map */
 }
 
-/* The scrollbar, and its marks: problems, matches, cursors. */
+/* The scrollbar (DESIGN.md 5): no track, a thumb of six pixels with its
+ * corners cut, widening to ten under the pointer; beside it, the marks of
+ * the whole file - problems as small diamonds, matches, the cursors. */
 static void draw_scrollbar(view_t *v, canvas_t *c, rect_t r, int rows_visible)
 {
-    gfx_fill(c, r.x, r.y, 1, r.h, gfx_rgba(T->border, 120));
     const int total = v->nrows + rows_visible - 1;
     if (total <= 0) {
         return;
-    }
-    /* Marks first, so the thumb shades them. */
-    for (int i = 0; i < D->ndiags; i++) {
-        const diag_t *d = &D->diags[i];
-        int           col;
-        const int     row = pos_row(v, d->a, &col);
-        const int     y   = r.y + (int)((int64_t)row * r.h / total);
-        gfx_fill(c, r.x + r.w - 5, y, 5, 3, GFX_RGB(d->sev == SEV_ERROR ? T->error : T->warning));
     }
     if (C->find.open && C->find.view == v) {
         int last = -100;
@@ -2755,7 +2757,7 @@ static void draw_scrollbar(view_t *v, canvas_t *c, rect_t r, int rows_visible)
             const int row = pos_row(v, C->find.starts[i], &col);
             const int y   = r.y + (int)((int64_t)row * r.h / total);
             if (y != last) {
-                gfx_fill(c, r.x + 4, y, 5, 2, gfx_rgba(T->find_match, 220));
+                gfx_fill(c, r.x + 1, y, 4, 2, GFX_RGB(T->find_match));
                 last = y;
             }
         }
@@ -2764,17 +2766,28 @@ static void draw_scrollbar(view_t *v, canvas_t *c, rect_t r, int rows_visible)
         int       col;
         const int row = pos_row(v, v->sel[i].h, &col);
         const int y   = r.y + (int)((int64_t)row * r.h / total);
-        gfx_fill(c, r.x + 1, y, r.w - 1, 2, gfx_rgba(T->fg, 110));
+        gfx_fill(c, r.x + 1, y, r.w - 2, 1, GFX_RGB(T->accent));
     }
-    if (v->nrows <= 1 && rows_visible >= v->nrows) {
-        return;
+    if (v->nrows > 1 || rows_visible < v->nrows) {
+        int       th = (int)((int64_t)r.h * rows_visible / total);
+        th           = th < 24 ? 24 : th;
+        const int64_t maxs = max_scroll(v);
+        const int ty = r.y + (maxs > 0 ? (int)((int64_t)(r.h - th) * v->scroll_y / maxs) : 0);
+        const int hover = hit_hover(H_VSCROLL, 0, 0) || C->capture == H_VSCROLL;
+        const int tw = hover ? 10 : 6;
+        if (th < r.h) {
+            gfx_chamfer(c, r.x + r.w - tw - 1, ty, tw, th, 2, CORNERS_ALL,
+                        gfx_rgba(hover ? T->scroll_hover : T->scroll, hover ? 150 : 102));
+        }
     }
-    int       th = (int)((int64_t)r.h * rows_visible / total);
-    th           = th < 20 ? 20 : th;
-    const int64_t maxs = max_scroll(v);
-    const int ty = r.y + (maxs > 0 ? (int)((int64_t)(r.h - th) * v->scroll_y / maxs) : 0);
-    const int hover = hit_hover(H_VSCROLL, 0, 0) || C->capture == H_VSCROLL;
-    gfx_fill(c, r.x + 1, ty, r.w - 1, th, gfx_rgba(hover ? T->scroll_hover : T->scroll, hover ? 140 : 100));
+    /* Problems over the thumb, so that they always show. */
+    for (int i = 0; i < D->ndiags; i++) {
+        const diag_t *d = &D->diags[i];
+        int           col;
+        const int     row = pos_row(v, d->a, &col);
+        const int     y   = r.y + (int)((int64_t)row * r.h / total);
+        gfx_diamond(c, r.x + r.w - 4, y + 2, 3, GFX_RGB(d->sev == SEV_ERROR ? T->error : T->warning));
+    }
 }
 
 void view_draw(view_t *v, canvas_t *c, rect_t r, int focused)
@@ -2782,15 +2795,13 @@ void view_draw(view_t *v, canvas_t *c, rect_t r, int focused)
     v->area = r;
     gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(T->bg));
     if (D->binary) {
-        const int cx = r.x + r.w / 2, cy = r.y + r.h / 2 - 40;
-        icon(c, IC_FILE, cx, cy - 30, 40, GFX_RGB(T->fg3));
-        text_draw_centered(c, face_regular, UI_SIZE, cx, cy + 20, GFX_RGB(T->fg2),
-                           "The file is not displayed in the text editor because it is either binary");
-        text_draw_centered(c, face_regular, UI_SIZE, cx, cy + 40, GFX_RGB(T->fg2),
-                           "or uses an unsupported text encoding.");
-        const rect_t b = rect_make(cx - 64, cy + 58, 128, 26);
-        gfx_rrect(c, b.x, b.y, b.w, b.h, 2, GFX_RGB(hit_hover(H_EDITOR, -2, 0) ? T->button2 : T->button));
-        text_draw_centered(c, face_regular, UI_SIZE, cx, ui_baseline(b.y, b.h), GFX_RGB(T->button_fg), "Open Anyway");
+        const int x = r.x + 56, y = r.y + 64;
+        icon(c, IC_FILE, x + 12, y - 6, 24, GFX_RGB(T->fg3));
+        text_draw(c, face_bold, 15, x + 36, y, GFX_RGB(T->fg), "Not shown as text");
+        text_draw(c, face_regular, UI_SIZE, x + 36, y + 24, GFX_RGB(T->fg2),
+                  "The file has bytes that are not text: it is binary, or not in UTF-8.");
+        const rect_t b = rect_make(x + 36, y + 40, 136, 30);
+        code_button(c, b, "Open as text", 1, hit_hover(H_EDITOR, -2, 0));
         hit_add(b, H_EDITOR, -2, 0, CURSOR_ARROW);
         return;
     }
@@ -2965,9 +2976,11 @@ void view_draw(view_t *v, canvas_t *c, rect_t r, int focused)
         if (added) {
             gfx_fill(&text_c, v->r.x, y, v->r.w, M.line_h, gfx_rgba(T->added_line, 255));
         }
-        if (is_cur && focused && p->a == p->h && v->nsel == 1) {
-            gfx_fill(&text_c, v->r.x, y, v->r.w, 1, GFX_RGB(T->line_hl));
-            gfx_fill(&text_c, v->r.x, y + M.line_h - 1, v->r.w, 1, GFX_RGB(T->line_hl));
+        if (is_cur && p->a == p->h && v->nsel == 1 && seg == 0) {
+            if (focused) {
+                gfx_fill(c, r.x + GLYPH_W, y, r.w - GLYPH_W - SCROLL_W, M.line_h, GFX_RGB(T->line_hl));
+            }
+            gfx_fill(&gut_c, r.x + GLYPH_W - 4, y, 2, M.line_h, GFX_RGB(focused ? T->accent : T->fg3));
         }
         if (wn > 0) {
             draw_word_marks(v, &text_c, line, s, n, sa, sb, y, word, wn, whole, c0, sh);
@@ -2989,8 +3002,12 @@ void view_draw(view_t *v, canvas_t *c, rect_t r, int focused)
                 const int      xa = x_of_col(v, view_col_of(v, line, ma) - c0 + sh);
                 const int      xb = x_of_col(v, view_col_of(v, line, mb) - c0 + sh);
                 const int      cur = i + 1 == C->find.current;
-                gfx_rrect(&text_c, xa, y, xb - xa > 2 ? xb - xa : 2, M.line_h, 2,
-                          cur ? gfx_rgba(T->find_match, 255) : gfx_rgba(T->find_hl, 140));
+                if (cur) {
+                    gfx_chamfer(&text_c, xa, y, xb - xa > 2 ? xb - xa : 2, M.line_h, 2, CORNERS_ALL, gfx_rgba(T->find_match, 110));
+                    gfx_chamfer_stroke(&text_c, xa, y, xb - xa > 2 ? xb - xa : 2, M.line_h, 2, CORNERS_ALL, GFX_RGB(T->find_match));
+                } else {
+                    gfx_chamfer(&text_c, xa, y, xb - xa > 2 ? xb - xa : 2, M.line_h, 2, CORNERS_ALL, gfx_rgba(T->find_hl, 150));
+                }
             }
         }
         for (int i = 0; i < v->nsel; i++) {
@@ -3007,8 +3024,8 @@ void view_draw(view_t *v, canvas_t *c, rect_t r, int focused)
                 xb += M.cell / 2 + 2; /* the newline is selected too */
             }
             if (xb > xa) {
-                gfx_rrect(&text_c, xa, y, xb - xa, M.line_h, 3,
-                          GFX_RGB(focused ? T->sel_bg : T->sel_bg_inactive));
+                gfx_chamfer(&text_c, xa, y, xb - xa, M.line_h, 2, CORNERS_ALL,
+                            GFX_RGB(focused ? T->sel_bg : T->sel_bg_inactive));
             }
         }
         if (br_a >= 0) {
@@ -3016,8 +3033,8 @@ void view_draw(view_t *v, canvas_t *c, rect_t r, int focused)
                 const uint32_t at = (uint32_t)(k == 0 ? br_a : br_b);
                 if (at >= ls + (uint32_t)sa && at < ls + (uint32_t)sb) {
                     const int xa = x_of_col(v, view_col_of(v, line, at) - c0 + sh);
-                    gfx_fill(&text_c, xa, y, M.cell, M.line_h, gfx_rgba(T->bracket_match, 60));
-                    gfx_rrect_stroke(&text_c, xa, y, M.cell + 1, M.line_h, 1, gfx_rgba(T->bracket_match, 200));
+                    gfx_fill(&text_c, xa, y, M.cell, M.line_h, gfx_rgba(T->bracket_match, 50));
+                    gfx_fill(&text_c, xa, y + M.line_h - 2, M.cell, 2, GFX_RGB(T->accent));
                 }
             }
         }
@@ -3165,8 +3182,10 @@ void view_draw(view_t *v, canvas_t *c, rect_t r, int focused)
         /* A folded range: ... after its first line. */
         if (seg == nseg - 1 && doc_is_collapsed(D, line) && doc_fold_at(D, line) >= 0) {
             const int fx = x_of_col(v, view_col_of(v, line, ls + (uint32_t)n) - c0 + sh) + 6;
-            gfx_rrect(&text_c, fx, y + 3, M.cell * 3, M.line_h - 6, 3, gfx_rgba(T->fg3, 60));
-            text_draw_centered(&text_c, face_regular, 12, fx + M.cell * 3 / 2, base - 1, GFX_RGB(T->fg2), "\xE2\x80\xA6");
+            gfx_chamfer(&text_c, fx, y + 3, 28, M.line_h - 6, 3, CORNERS_ALL, GFX_RGB(T->hover));
+            for (int k = 0; k < 3; k++) {
+                gfx_diamond(&text_c, fx + 8 + k * 6, y + M.line_h / 2, 2, GFX_RGB(T->fg2));
+            }
         }
         /* Problems, under their ranges. */
         for (int i = 0; i < D->ndiags; i++) {
@@ -3182,7 +3201,7 @@ void view_draw(view_t *v, canvas_t *c, rect_t r, int focused)
             if (xb - xa < M.cell) {
                 xb = xa + M.cell;
             }
-            squiggle(&text_c, xa, xb, y + M.line_h - 4,
+            squiggle(&text_c, xa, xb, y + M.line_h - 3,
                      GFX_RGB(dg->sev == SEV_ERROR ? T->error : dg->sev == SEV_WARNING ? T->warning : T->info));
         }
         /* Cursors. */
@@ -3210,9 +3229,13 @@ void view_draw(view_t *v, canvas_t *c, rect_t r, int focused)
                 }
             }
             if (worst) {
-                icon(&gut_c, worst == SEV_ERROR ? IC_ERROR : worst == SEV_WARNING ? IC_WARNING : IC_INFO,
-                     r.x + GLYPH_W / 2 + 2, y + M.line_h / 2, 14,
-                     GFX_RGB(worst == SEV_ERROR ? T->error : worst == SEV_WARNING ? T->warning : T->info));
+                const int dx = r.x + 8, dy = y + M.line_h / 2;
+                if (worst == SEV_ERROR) {
+                    gfx_diamond(&gut_c, dx, dy, 5, GFX_RGB(T->error));
+                } else {
+                    gfx_diamond_stroke(&gut_c, dx, dy, 5, GFX_RGB(worst == SEV_WARNING ? T->warning : T->info));
+                    gfx_diamond_stroke(&gut_c, dx, dy, 4, GFX_RGB(worst == SEV_WARNING ? T->warning : T->info));
+                }
             }
             if (S.line_numbers) {
                 char      num[12];
@@ -3227,9 +3250,10 @@ void view_draw(view_t *v, canvas_t *c, rect_t r, int focused)
             }
             if (!D->large && D->nfolds > 0 && doc_fold_at(D, line) >= 0) {
                 const int collapsed = doc_is_collapsed(D, line);
-                if (collapsed || v->hover_line >= 0) {
-                    icon(&gut_c, collapsed ? IC_CHEVRON_R : IC_CHEVRON_D, v->r.x - FOLD_W / 2 - 2, y + M.line_h / 2, 16,
-                         GFX_RGB(collapsed ? T->fg : T->fg2));
+                if (collapsed) {
+                    gfx_diamond(&gut_c, v->r.x - FOLD_W / 2 - 2, y + M.line_h / 2, 4, GFX_RGB(T->accent));
+                } else if (v->hover_line >= 0) {
+                    gfx_diamond_stroke(&gut_c, v->r.x - FOLD_W / 2 - 2, y + M.line_h / 2, 4, GFX_RGB(T->fg3));
                 }
             }
         }
@@ -3241,11 +3265,9 @@ void view_draw(view_t *v, canvas_t *c, rect_t r, int focused)
     const rect_t sb = rect_make(r.x + r.w - SCROLL_W, r.y, SCROLL_W, r.h);
     draw_scrollbar(v, c, sb, rows_visible - 1);
     hit_add(sb, H_VSCROLL, 0, 0, CURSOR_ARROW);
-    /* A shadow under the top when scrolled, as VS Code draws it. */
+    /* Scrolled: the chips' edge doubles, so that the cut through the text shows. */
     if (v->scroll_y > 0) {
-        for (int i = 0; i < 6; i++) {
-            gfx_fill(c, r.x, r.y + i, r.w - SCROLL_W, 1, gfx_rgba(0x000000, (uint32_t)(T->dark ? 70 - i * 12 : 30 - i * 5)));
-        }
+        gfx_fill(c, r.x, r.y, r.w, 1, GFX_RGB(T->border));
     }
 }
 

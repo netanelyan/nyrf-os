@@ -1,12 +1,30 @@
-/* What Code's parts share to look and behave as one: the two themes, its
- * icons, UI text, the text fields that every box to type in is, the
- * clipboard, jobs on tasks of their own, and small helpers.
+/* What Code's parts share to look and behave as one: the two themes, UI
+ * text, the text fields that every box to type in is, the clipboard, jobs
+ * on tasks of their own, and small helpers. Its glyphs are in glyph.c.
  *
- * The themes are VS Code's Dark Modern and Light Modern, colour for
- * colour where VS Code names one; the light one is used when the desktop
- * is light, unless the settings say otherwise. Icons are VS Code's own
- * codicons, a font drawn through ttf.c like any other: crisp at 16 pixels,
- * which is the grid they are drawn on. */
+ * The themes are Facet's (DESIGN.md): the chrome is the ink tokens - ink-1
+ * under the text, ink-2 for the rows of chips, the spine and the drawers,
+ * ink-0 for the console, one hard edge between them - and the person's
+ * accent (ui_accent) for the cursor, the selection and what is active.
+ *
+ * The syntax colours are Code's own, chosen from the tokens' hues so that
+ * text looks like the rest of nyrf. Structure is in the accent's family,
+ * content in warm and green hues; functions are told apart by brightness
+ * rather than by another hue, and punctuation and operators step back
+ * towards the second text tone so that the words carry the line:
+ *
+ *   keywords        facet teal     if, for, return: the skeleton of the code
+ *   storage         steel blue     int, static, struct, const
+ *   types           mint           point_t, FILE
+ *   functions       bright         the near-white of text-1 (darkest in light)
+ *   strings         sand           "..."; their escapes a brighter amber
+ *   numbers, consts rose           42, NULL, MAX_PATH
+ *   preprocessor    soft lavender  #include, #define: facet-2, muted, so
+ *                                  that Claude's own facet-2 stays apart
+ *   comments        slate          between text-3 and text-2, still readable
+ *
+ * The light theme keeps every role and darkens each hue until it reads on
+ * white, as the tokens' light column does. */
 
 #include "code.h"
 
@@ -15,88 +33,99 @@
 
 const code_theme_t code_dark = {
     .dark = 1,
-    .bg = 0x1f1f1f, .fg = 0xcccccc, .fg2 = 0x9d9d9d, .fg3 = 0x6e7681,
-    .bar = 0x181818, .bar_fg = 0xd7d7d7, .bar_fg2 = 0x868686,
-    .border = 0x2b2b2b, .sash = 0x0078d4,
-    .tab_bg = 0x181818, .tab_active = 0x1f1f1f, .tab_fg = 0x9d9d9d, .tab_fg_active = 0xffffff, .tab_border_top = 0x0078d4,
-    .accent = 0x0078d4, .accent_fg = 0xffffff,
-    .hover = 0x2a2d2e, .select = 0x04395e, .select_fg = 0xffffff, .select_inactive = 0x37373d,
-    .input_bg = 0x313131, .input_border = 0x3c3c3c, .input_fg = 0xcccccc, .placeholder = 0x989898,
-    .widget = 0x202020, .widget_border = 0x454545, .widget_shadow = 0x000000,
-    .line_num = 0x6e7681, .line_num_active = 0xcccccc, .line_hl = 0x282828,
-    .sel_bg = 0x264f78, .sel_bg_inactive = 0x3a3d41, .word_hl = 0x3d4044, .find_match = 0x9e6a03, .find_hl = 0xea5c00,
-    .indent_guide = 0x404040, .indent_guide_active = 0x707070, .whitespace = 0x4a4a4a,
-    .cursor = 0xaeafad, .bracket_match = 0x888888,
-    .error = 0xf14c4c, .warning = 0xcca700, .info = 0x3794ff, .ok = 0x89d185,
-    .added = 0x2ea043, .removed = 0xf85149, .added_line = 0x243424, .removed_line = 0x3f2224,
-    .ghost = 0x7b7b7b, .badge = 0x0078d4, .badge_fg = 0xffffff,
-    .scroll = 0x797979, .scroll_hover = 0x8c8c8c,
-    .button = 0x0078d4, .button_fg = 0xffffff, .button2 = 0x026ec1, .button2_fg = 0xffffff,
+    .bg = 0x12161d, .fg = 0xe7ebf2, .fg2 = 0xa2acbd, .fg3 = 0x687387,
+    .bar = 0x181d26, .bar_fg = 0xe7ebf2, .bar_fg2 = 0x687387,
+    .border = 0x2c3544, .sash = 0x3ad1c4,
+    .tab_bg = 0x181d26, .tab_active = 0x202734, .tab_fg = 0xa2acbd, .tab_fg_active = 0x3ad1c4, .tab_border_top = 0x3ad1c4,
+    .accent = 0x3ad1c4, .accent_fg = 0x0d1015,
+    .hover = 0x202734, .select = 0x2a3342, .select_fg = 0xe7ebf2, .select_inactive = 0x202734,
+    .input_bg = 0x0d1015, .input_border = 0x2c3544, .input_fg = 0xe7ebf2, .placeholder = 0x687387,
+    .widget = 0x181d26, .widget_border = 0x2c3544, .widget_shadow = 0x000000,
+    .line_num = 0x4f5a6c, .line_num_active = 0xa2acbd, .line_hl = 0x181d26,
+    .sel_bg = 0x1d4447, .sel_bg_inactive = 0x252d3b, .word_hl = 0x232b38, .find_match = 0xf4c152, .find_hl = 0x8a7134,
+    .indent_guide = 0x1d232e, .indent_guide_active = 0x3a4556, .whitespace = 0x3a4556,
+    .cursor = 0x3ad1c4, .bracket_match = 0x687387,
+    .error = 0xff7a59, .warning = 0xf4c152, .info = 0x72a9da, .ok = 0x5fd38d,
+    .added = 0x5fd38d, .removed = 0xff7a59, .added_line = 0x1b2d2a, .removed_line = 0x2e2224,
+    .ghost = 0x675ba9, .badge = 0x3ad1c4, .badge_fg = 0x0d1015,
+    .scroll = 0x687387, .scroll_hover = 0xa2acbd,
+    .button = 0x3ad1c4, .button_fg = 0x0d1015, .button2 = 0x5edcd1, .button2_fg = 0x0d1015,
     .tok = {
-        [TK_TEXT] = 0xcccccc, [TK_KEYWORD] = 0xc586c0, [TK_STORAGE] = 0x569cd6, [TK_TYPE] = 0x4ec9b0,
-        [TK_FUNCTION] = 0xdcdcaa, [TK_VARIABLE] = 0x9cdcfe, [TK_CONSTANT] = 0x4fc1ff, [TK_STRING] = 0xce9178,
-        [TK_ESCAPE] = 0xd7ba7d, [TK_NUMBER] = 0xb5cea8, [TK_COMMENT] = 0x6a9955, [TK_PREPROC] = 0xc586c0,
-        [TK_OPERATOR] = 0xd4d4d4, [TK_BRACKET] = 0xd4d4d4, [TK_PUNCT] = 0xcccccc, [TK_TAG] = 0x569cd6,
-        [TK_ATTR] = 0x9cdcfe, [TK_PROPERTY] = 0x9cdcfe, [TK_HEADING] = 0x569cd6, [TK_EMPH] = 0xcccccc,
-        [TK_STRONG] = 0x569cd6, [TK_LINK] = 0x4fc1ff, [TK_CODE] = 0xce9178, [TK_REGEX] = 0xd16969,
-        [TK_LABEL] = 0xd7ba7d, [TK_INVALID] = 0xf44747,
+        [TK_TEXT] = 0xc5cdd9, [TK_KEYWORD] = 0x3ad1c4, [TK_STORAGE] = 0x72a9da, [TK_TYPE] = 0x8ed6a8,
+        [TK_FUNCTION] = 0xf1f4f9, [TK_VARIABLE] = 0xc5cdd9, [TK_CONSTANT] = 0xf08fa6, [TK_STRING] = 0xe5bf7a,
+        [TK_ESCAPE] = 0xffd27a, [TK_NUMBER] = 0xf08fa6, [TK_COMMENT] = 0x6b7891, [TK_PREPROC] = 0xa697ee,
+        [TK_OPERATOR] = 0x96a1b4, [TK_BRACKET] = 0x96a1b4, [TK_PUNCT] = 0x8592a6, [TK_TAG] = 0x3ad1c4,
+        [TK_ATTR] = 0x72a9da, [TK_PROPERTY] = 0xa9bfe3, [TK_HEADING] = 0x3ad1c4, [TK_EMPH] = 0xc5cdd9,
+        [TK_STRONG] = 0xf1f4f9, [TK_LINK] = 0x72a9da, [TK_CODE] = 0xe5bf7a, [TK_REGEX] = 0xf08fa6,
+        [TK_LABEL] = 0xf4c152, [TK_INVALID] = 0xff7a59,
     },
-    .brackets = { 0xffd700, 0xda70d6, 0x179fff },
+    .brackets = { 0xd4b46e, 0x6fc2b8, 0x9a9ce6 },
 };
 
 const code_theme_t code_light = {
     .dark = 0,
-    .bg = 0xffffff, .fg = 0x3b3b3b, .fg2 = 0x616161, .fg3 = 0x8b949e,
-    .bar = 0xf8f8f8, .bar_fg = 0x1f1f1f, .bar_fg2 = 0x616161,
-    .border = 0xe5e5e5, .sash = 0x005fb8,
-    .tab_bg = 0xf8f8f8, .tab_active = 0xffffff, .tab_fg = 0x868686, .tab_fg_active = 0x3b3b3b, .tab_border_top = 0x005fb8,
-    .accent = 0x005fb8, .accent_fg = 0xffffff,
-    .hover = 0xf0f0f0, .select = 0xd6ebff, .select_fg = 0x1f1f1f, .select_inactive = 0xe4e6f1,
-    .input_bg = 0xffffff, .input_border = 0xcecece, .input_fg = 0x3b3b3b, .placeholder = 0x767676,
-    .widget = 0xf8f8f8, .widget_border = 0xd0d0d0, .widget_shadow = 0x000000,
-    .line_num = 0x6e7681, .line_num_active = 0x171184, .line_hl = 0xeeeeee,
-    .sel_bg = 0xadd6ff, .sel_bg_inactive = 0xe5ebf1, .word_hl = 0xe2e2e2, .find_match = 0xa8ac94, .find_hl = 0xea5c00,
-    .indent_guide = 0xd3d3d3, .indent_guide_active = 0x939393, .whitespace = 0xc0c0c0,
-    .cursor = 0x000000, .bracket_match = 0xb9b9b9,
-    .error = 0xe51400, .warning = 0xbf8803, .info = 0x1a85ff, .ok = 0x388a34,
-    .added = 0x2ea043, .removed = 0xd1242f, .added_line = 0xe4f3e0, .removed_line = 0xfbe3e2,
-    .ghost = 0x8f8f8f, .badge = 0x005fb8, .badge_fg = 0xffffff,
-    .scroll = 0x646464, .scroll_hover = 0x4a4a4a,
-    .button = 0x005fb8, .button_fg = 0xffffff, .button2 = 0x0258a8, .button2_fg = 0xffffff,
+    .bg = 0xffffff, .fg = 0x141922, .fg2 = 0x4a5466, .fg3 = 0x7d8798,
+    .bar = 0xeef0f3, .bar_fg = 0x141922, .bar_fg2 = 0x7d8798,
+    .border = 0xcfd5de, .sash = 0x0e9c90,
+    .tab_bg = 0xeef0f3, .tab_active = 0xe2e6ec, .tab_fg = 0x4a5466, .tab_fg_active = 0x0e9c90, .tab_border_top = 0x0e9c90,
+    .accent = 0x0e9c90, .accent_fg = 0xffffff,
+    .hover = 0xe2e6ec, .select = 0xd3d9e1, .select_fg = 0x141922, .select_inactive = 0xe2e6ec,
+    .input_bg = 0xf4f5f7, .input_border = 0xcfd5de, .input_fg = 0x141922, .placeholder = 0x7d8798,
+    .widget = 0xf4f5f7, .widget_border = 0xcfd5de, .widget_shadow = 0x000000,
+    .line_num = 0xa3acba, .line_num_active = 0x4a5466, .line_hl = 0xf3f5f7,
+    .sel_bg = 0xcae9e7, .sel_bg_inactive = 0xe2e6ec, .word_hl = 0xe9edf1, .find_match = 0xe8b83a, .find_hl = 0xf5dc96,
+    .indent_guide = 0xeceff3, .indent_guide_active = 0xc3cad4, .whitespace = 0xc3cad4,
+    .cursor = 0x0e9c90, .bracket_match = 0x7d8798,
+    .error = 0xd8502e, .warning = 0xb8860b, .info = 0x2d64a0, .ok = 0x1f9d55,
+    .added = 0x1f9d55, .removed = 0xd8502e, .added_line = 0xe9f5ee, .removed_line = 0xfbedea,
+    .ghost = 0xaea1ee, .badge = 0x0e9c90, .badge_fg = 0xffffff,
+    .scroll = 0x7d8798, .scroll_hover = 0x4a5466,
+    .button = 0x0e9c90, .button_fg = 0xffffff, .button2 = 0x0b857a, .button2_fg = 0xffffff,
     .tok = {
-        [TK_TEXT] = 0x3b3b3b, [TK_KEYWORD] = 0xaf00db, [TK_STORAGE] = 0x0000ff, [TK_TYPE] = 0x267f99,
-        [TK_FUNCTION] = 0x795e26, [TK_VARIABLE] = 0x001080, [TK_CONSTANT] = 0x0070c1, [TK_STRING] = 0xa31515,
-        [TK_ESCAPE] = 0xee0000, [TK_NUMBER] = 0x098658, [TK_COMMENT] = 0x008000, [TK_PREPROC] = 0xaf00db,
-        [TK_OPERATOR] = 0x000000, [TK_BRACKET] = 0x000000, [TK_PUNCT] = 0x3b3b3b, [TK_TAG] = 0x800000,
-        [TK_ATTR] = 0xe50000, [TK_PROPERTY] = 0x0451a5, [TK_HEADING] = 0x800000, [TK_EMPH] = 0x3b3b3b,
-        [TK_STRONG] = 0x000080, [TK_LINK] = 0x0070c1, [TK_CODE] = 0xa31515, [TK_REGEX] = 0x811f3f,
-        [TK_LABEL] = 0x800000, [TK_INVALID] = 0xcd3131,
+        [TK_TEXT] = 0x2b3340, [TK_KEYWORD] = 0x0b877c, [TK_STORAGE] = 0x2d64a0, [TK_TYPE] = 0x1d8248,
+        [TK_FUNCTION] = 0x0d1118, [TK_VARIABLE] = 0x2b3340, [TK_CONSTANT] = 0xc23a62, [TK_STRING] = 0x996100,
+        [TK_ESCAPE] = 0xb86e00, [TK_NUMBER] = 0xc23a62, [TK_COMMENT] = 0x7d8798, [TK_PREPROC] = 0x6c54e0,
+        [TK_OPERATOR] = 0x566173, [TK_BRACKET] = 0x566173, [TK_PUNCT] = 0x5f6a7c, [TK_TAG] = 0x0b877c,
+        [TK_ATTR] = 0x2d64a0, [TK_PROPERTY] = 0x3a5893, [TK_HEADING] = 0x0b877c, [TK_EMPH] = 0x2b3340,
+        [TK_STRONG] = 0x0d1118, [TK_LINK] = 0x2d64a0, [TK_CODE] = 0x996100, [TK_REGEX] = 0xc23a62,
+        [TK_LABEL] = 0x996100, [TK_INVALID] = 0xd8502e,
     },
-    .brackets = { 0x0431fa, 0x319331, 0x7b3814 },
+    .brackets = { 0x9a7414, 0x177f75, 0x5a5cc4 },
 };
 
+/* The theme in use: one of the two above, with the person's accent where
+ * Facet's own was. */
+static code_theme_t live;
 const code_theme_t *T = &code_dark;
-face_t             *code_face, *icon_face;
+face_t             *code_face;
 
-/* -- icons and text ------------------------------------------------------------------------------- */
-
-void icon(canvas_t *c, uint32_t cp, int cx, int cy, int size, uint32_t color)
+/* b towards a by t/256, channel by channel */
+uint32_t code_mix(uint32_t b, uint32_t a, int t)
 {
-    if (icon_face == NULL) {
-        gfx_circle(c, FX(cx), FX(cy), FX(size / 5), color);
-        return;
+    uint32_t out = 0;
+    for (int sh = 0; sh <= 16; sh += 8) {
+        const int cb = (int)((b >> sh) & 0xFF), ca = (int)((a >> sh) & 0xFF);
+        out |= (uint32_t)(cb + (ca - cb) * t / 256) << sh;
     }
-    char u[4];
-    u[0] = (char)(0xE0 | (cp >> 12));
-    u[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
-    u[2] = (char)(0x80 | (cp & 0x3F));
-    u[3] = '\0';
-    text_metrics_t m;
-    text_metrics(icon_face, size, &m);
-    /* The codicons sit on a square of the em: from its top to the baseline. */
-    const int base = cy - size / 2 + m.ascent - (m.ascent + m.descent - size) / 2;
-    text_draw(c, icon_face, size, cx - size / 2, base, color, u);
+    return out;
 }
+
+void code_theme_use(const code_theme_t *base)
+{
+    live = *base;
+    /* Facet's accent is the dark one; in light, its darker twin, unless
+     * the person picked another. */
+    uint32_t a = ui_accent;
+    if (!base->dark && a == 0x3ad1c4) {
+        a = 0x0e9c90;
+    }
+    live.accent = live.cursor = live.sash = live.tab_fg_active = live.tab_border_top = live.badge = live.button = a;
+    live.button2 = code_mix(a, base->dark ? 0xffffff : 0x000000, 36);
+    live.sel_bg  = code_mix(base->bg, a, base->dark ? 72 : 56);
+    T            = &live;
+}
+
+/* -- text ------------------------------------------------------------------------------------------ */
 
 int ui_text(canvas_t *c, int x, int baseline, uint32_t color, const char *s, int max_w)
 {
@@ -118,6 +147,38 @@ int ui_baseline(int y, int h)
     text_metrics_t m;
     text_metrics(face_regular, UI_SIZE, &m);
     return y + (h + m.cap) / 2;
+}
+
+/* Tiny labels (DESIGN.md 4): 11 pixels, capitals, spaced by about 6%. */
+int code_caps(canvas_t *c, int x, int baseline, uint32_t color, const char *s)
+{
+    int x0 = x;
+    for (const char *p = s; *p != '\0'; p++) {
+        char ch[2] = { (char)(*p >= 'a' && *p <= 'z' ? *p - 32 : *p), 0 };
+        x += text_draw(c, face_bold, 11, x, baseline, color, ch) + 1;
+    }
+    return x - x0;
+}
+
+int code_caps_w(const char *s)
+{
+    int w = 0;
+    for (const char *p = s; *p != '\0'; p++) {
+        char ch[2] = { (char)(*p >= 'a' && *p <= 'z' ? *p - 32 : *p), 0 };
+        w += text_width(face_bold, 11, ch) + 1;
+    }
+    return w;
+}
+
+/* A Facet field (DESIGN.md 5): ink-0, a hard edge; focused, the edge in
+ * the accent and a bar of it inside the left. */
+void code_field_frame(canvas_t *c, rect_t r, int focused)
+{
+    gfx_chamfer(c, r.x, r.y, r.w, r.h, 4, CORNERS_ALL, GFX_RGB(T->input_bg));
+    gfx_chamfer_stroke(c, r.x, r.y, r.w, r.h, 4, CORNERS_ALL, GFX_RGB(focused ? T->accent : T->input_border));
+    if (focused) {
+        gfx_fill(c, r.x + 1, r.y + 4, 2, r.h - 8, GFX_RGB(T->accent));
+    }
 }
 
 /* -- small helpers --------------------------------------------------------------------------------- */
@@ -566,12 +627,11 @@ int field_height(field_t *f, int width, int max_lines)
 
 void field_draw(field_t *f, canvas_t *c, rect_t r, int focused)
 {
-    gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(T->input_bg));
-    gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 2, GFX_RGB(focused ? T->accent : T->input_border));
+    code_field_frame(c, r, focused);
     canvas_t in = canvas_sub(c, r.x + 1, r.y + 1, r.w - 2, r.h - 2);
     in.ox -= r.x + 1;
     in.oy -= r.y + 1;
-    const int pad = 6;
+    const int pad = 8;
     if (f->n == 0 && f->placeholder != NULL) {
         ui_text(&in, r.x + pad, f->multi ? r.y + 15 : ui_baseline(r.y, r.h), GFX_RGB(T->placeholder), f->placeholder,
                 r.w - 2 * pad);
@@ -647,7 +707,7 @@ void field_draw(field_t *f, canvas_t *c, rect_t r, int focused)
 
 void field_click(field_t *f, rect_t r, int x, int y, int shift)
 {
-    const int pad = 6;
+    const int pad = 8;
     int       at  = f->n;
     if (!f->multi) {
         char        sbuf[600];

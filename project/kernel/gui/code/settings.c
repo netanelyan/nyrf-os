@@ -21,15 +21,15 @@ typedef struct {
     const char *section;
 } setting_t;
 
-static const char *const themes[]  = { "auto", "Dark Modern", "Light Modern", NULL };
+static const char *const themes[]  = { "auto", "dark", "light", NULL };
 static const char *const wraps[]   = { "off", "on", NULL };
 static const char *const spaces[]  = { "none", "selection", "all", NULL };
 static const char *const saves[]   = { "off", "afterDelay", "onFocusChange", NULL };
 static const char *const numbers[] = { "off", "on", NULL };
 
 static const setting_t table[] = {
-    { "workbench.colorTheme", "Color Theme", "Dark Modern, Light Modern, or the desktop's own: Settings' light mode.",
-      2, &S.theme, 0, 2, themes, "Workbench" },
+    { "workbench.colorTheme", "Dark or Light", "Facet's dark or light, or as the desktop is: Settings' light mode.",
+      2, &S.theme, 0, 2, themes, "Look" },
     { "editor.fontSize", "Font Size", "The size of code, in pixels. Ctrl+= and Ctrl+- zoom for a while.", 1,
       &S.font_size, 8, 32, NULL, "Editor" },
     { "editor.tabSize", "Tab Size", "Columns a tab takes, and an indentation step for files that do not say.", 1,
@@ -38,7 +38,7 @@ static const setting_t table[] = {
       0, 1, NULL, "Editor" },
     { "editor.wordWrap", "Word Wrap", "Long lines wrap at the editor's edge (Alt+Z).", 2, &S.wrap, 0, 1, wraps,
       "Editor" },
-    { "editor.minimap.enabled", "Minimap", "The whole file in miniature beside the scrollbar.", 0, &S.minimap, 0, 1,
+    { "editor.minimap.enabled", "Overview Strip", "The whole file in miniature beside the scrollbar; off at first.", 0, &S.minimap, 0, 1,
       NULL, "Editor" },
     { "editor.renderWhitespace", "Render Whitespace", "Spaces and tabs drawn as dots and arrows.", 2, &S.whitespace,
       0, 2, spaces, "Editor" },
@@ -71,7 +71,7 @@ static void defaults(void)
     S.tab_size       = 4;
     S.spaces         = 1;
     S.wrap           = 0;
-    S.minimap        = 1;
+    S.minimap        = 0;
     S.whitespace     = 1;
     S.line_numbers   = 1;
     S.auto_save      = 0;
@@ -169,7 +169,7 @@ static int page_h;
 static const char *const models[] = { "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5", "claude-fable-5-1", NULL };
 static const char *const efforts[] = { "default", "low", "medium", "high", "xhigh", "max", NULL };
 
-#define ROW_H 78
+#define ROW_H 64
 
 static void choice_picked(void *ctx, int id)
 {
@@ -192,110 +192,129 @@ static void choice_picked(void *ctx, int id)
     code_redraw();
 }
 
+/* A choice: a field-like box with a diamond, opening a menu. */
 static void dropdown(canvas_t *c, int x, int y, const char *value, int id, int a)
 {
-    const int    w = 220;
-    const rect_t r = rect_make(x, y, w, 26);
-    gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(T->input_bg));
-    gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 2, GFX_RGB(hit_hover(H_SETTINGS, id, a) ? T->accent : T->input_border));
-    ui_text(c, r.x + 8, ui_baseline(r.y, r.h), GFX_RGB(T->fg), value, w - 30);
-    icon(c, IC_CHEVRON_D, r.x + w - 14, r.y + 13, 16, GFX_RGB(T->fg2));
+    const int    w  = 220;
+    const rect_t r  = rect_make(x, y, w, 28);
+    const int    hv = hit_hover(H_SETTINGS, id, a);
+    gfx_chamfer(c, r.x, r.y, r.w, r.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(T->input_bg));
+    gfx_chamfer_stroke(c, r.x, r.y, r.w, r.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(hv ? T->accent : T->input_border));
+    ui_text(c, r.x + 10, ui_baseline(r.y, r.h), GFX_RGB(T->fg), value, w - 34);
+    gfx_diamond(c, r.x + w - 16, r.y + 14, 3, GFX_RGB(hv ? T->accent : T->fg3));
     hit_add(r, H_SETTINGS, id, a, CURSOR_ARROW);
 }
 
+/* A switch: Facet's, a chamfered track and a diamond that moves. */
+static void switch_draw(canvas_t *c, int x, int y, int on, int hover)
+{
+    gfx_chamfer(c, x, y, 40, 20, FACET_CHIP, CORNERS_ALL, GFX_RGB(on ? T->accent : hover ? T->select : T->hover));
+    if (!on) {
+        gfx_chamfer_stroke(c, x, y, 40, 20, FACET_CHIP, CORNERS_ALL, GFX_RGB(T->border));
+    }
+    gfx_diamond(c, on ? x + 29 : x + 11, y + 10, 6, GFX_RGB(on ? T->accent_fg : T->fg2));
+}
+
+/* The page: left-aligned, a section's name as a tiny label, each setting a
+ * row - its name and what it does at the left, its control at the right end
+ * of the row, as Facet puts controls. */
 void settings_draw(canvas_t *c, rect_t r)
 {
     gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(T->bg));
     hit_add(r, H_SETTINGS, -1, 0, CURSOR_ARROW);
-    const int x0 = r.x + (r.w > 900 ? (r.w - 860) / 2 : 30);
-    int       y  = r.y + 24 - scroll;
-    text_draw(c, face_bold, 22, x0, y + 20, GFX_RGB(T->fg), "Settings");
+    const int x0 = r.x + 48;
+    const int pw = r.w - 96 > 880 ? 880 : r.w - 96; /* the page's width */
+    const int cx = x0 + pw - 220;                   /* where the controls are */
+    int       y  = r.y + 28 - scroll;
+    text_draw(c, face_bold, 20, x0, y + 20, GFX_RGB(T->fg), "Settings");
     /* The file, to edit by hand. */
-    const char  *link = "Open Settings (JSON)";
+    const char  *link = "Open the settings file";
     const int    lw   = code_text_w(link);
-    const rect_t lr   = rect_make(x0 + 820 - lw - 20, y + 4, lw + 20, 24);
-    icon(c, IC_JSON, lr.x - 6, lr.y + 12, 16, GFX_RGB(T->accent));
-    ui_text(c, lr.x + 6, ui_baseline(lr.y, lr.h), GFX_RGB(hit_hover(H_SETTINGS, 200, 0) ? T->fg : T->accent), link, 0);
+    const rect_t lr   = rect_make(x0 + pw - lw, y + 4, lw, 24);
+    const int    lhv  = hit_hover(H_SETTINGS, 200, 0);
+    ui_text(c, lr.x, ui_baseline(lr.y, lr.h), GFX_RGB(T->accent), link, 0);
+    if (lhv) {
+        gfx_fill(c, lr.x, lr.y + lr.h - 3, lw, 2, GFX_RGB(T->accent));
+    }
     hit_add(lr, H_SETTINGS, 200, 0, CURSOR_ARROW);
-    y += 52;
+    y += 44;
     const char *section = "";
     for (int i = 0; i < NSETTINGS; i++) {
         const setting_t *s = &table[i];
         if (strcmp(section, s->section) != 0) {
             section = s->section;
-            y += 10;
-            text_draw(c, face_bold, 16, x0, y + 18, GFX_RGB(T->fg), section);
-            y += 34;
+            y += 14;
+            gfx_diamond(c, x0 + 3, y + 11, 3, GFX_RGB(T->accent));
+            code_caps(c, x0 + 14, y + 15, GFX_RGB(T->fg3), section);
+            y += 26;
+            gfx_fill(c, x0, y, pw, 1, GFX_RGB(T->border));
         }
         const int hv = hit_hover(H_SETTINGS, i, 0) || hit_hover(H_SETTINGS, i, 1) || hit_hover(H_SETTINGS, i, 2);
         if (hv) {
-            gfx_fill(c, x0 - 14, y - 6, 860, ROW_H - 8, gfx_rgba(T->fg, 10));
+            gfx_fill(c, x0 - 12, y + 1, pw + 24, ROW_H - 1, GFX_RGB(T->line_hl));
+            gfx_fill(c, x0 - 12, y + 1, 3, ROW_H - 1, GFX_RGB(T->accent));
         }
-        char title[96];
-        ksnprintf(title, sizeof(title), "%s: ", s->section);
-        const int tw = text_draw(c, face_regular, UI_SIZE, x0, y + 14, GFX_RGB(T->fg), title);
-        text_draw(c, face_bold, UI_SIZE, x0 + tw, y + 14, GFX_RGB(T->fg), s->title);
-        ui_text(c, x0, y + 34, GFX_RGB(T->fg2), s->about, 820);
-        const int cy = y + 44;
+        text_draw(c, face_bold, UI_SIZE, x0, y + 24, GFX_RGB(T->fg), s->title);
+        text_draw_ex(c, face_regular, 12, x0, y + 44, GFX_RGB(T->fg2), s->about, 0, cx - x0 - 24);
+        const int my = y + (ROW_H - 28) / 2;
         if (s->kind == 0) {
-            const rect_t b = rect_make(x0, cy, 18, 18);
-            gfx_fill(c, b.x, b.y, b.w, b.h, GFX_RGB(*s->value ? T->accent : T->input_bg));
-            gfx_rrect_stroke(c, b.x, b.y, b.w, b.h, 2, GFX_RGB(*s->value ? T->accent : T->input_border));
-            if (*s->value) {
-                icon(c, IC_CHECK, b.x + 9, b.y + 9, 16, GFX_RGB(0xffffff));
-            }
-            ui_text(c, x0 + 28, cy + 13, GFX_RGB(T->fg2), *s->value ? "On" : "Off", 0);
-            hit_add(rect_make(x0, cy - 2, 80, 22), H_SETTINGS, i, 0, CURSOR_ARROW);
+            switch_draw(c, cx + 180, my + 4, *s->value, hv);
+            ui_text(c, cx + 140, ui_baseline(my, 28), GFX_RGB(T->fg3), *s->value ? "On" : "Off", 0);
+            hit_add(rect_make(cx + 130, my, 90, 28), H_SETTINGS, i, 0, CURSOR_ARROW);
         } else if (s->kind == 1) {
             char num[16];
             ksnprintf(num, sizeof(num), "%d", *s->value);
-            const rect_t f = rect_make(x0, cy - 4, 70, 26);
-            gfx_fill(c, f.x, f.y, f.w, f.h, GFX_RGB(T->input_bg));
-            gfx_rrect_stroke(c, f.x, f.y, f.w, f.h, 2, GFX_RGB(T->input_border));
-            ui_text(c, f.x + 8, ui_baseline(f.y, f.h), GFX_RGB(T->fg), num, 0);
+            const rect_t f = rect_make(cx + 88, my, 64, 28);
+            code_field_frame(c, f, 0);
+            ui_text(c, f.x + 10, ui_baseline(f.y, f.h), GFX_RGB(T->fg), num, 0);
             for (int k = 0; k < 2; k++) {
-                const rect_t b = rect_make(f.x + f.w + 6 + k * 30, f.y, 26, 26);
-                gfx_rrect(c, b.x, b.y, b.w, b.h, 3, GFX_RGB(hit_hover(H_SETTINGS, i, k + 1) ? T->hover : T->input_bg));
-                gfx_rrect_stroke(c, b.x, b.y, b.w, b.h, 3, GFX_RGB(T->input_border));
-                text_draw_centered(c, face_bold, 15, b.x + 13, b.y + 18, GFX_RGB(T->fg), k == 0 ? "\xE2\x88\x92" : "+");
+                const rect_t b  = rect_make(f.x + f.w + 6 + k * 34, f.y, 28, 28);
+                const int    bh = hit_hover(H_SETTINGS, i, k + 1);
+                gfx_chamfer(c, b.x, b.y, b.w, b.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(bh ? T->select : T->hover));
+                icon(c, k == 0 ? IC_MINUS : IC_ADD, b.x + 14, b.y + 14, 14, GFX_RGB(bh ? T->fg : T->fg2));
                 hit_add(b, H_SETTINGS, i, k + 1, CURSOR_ARROW);
             }
         } else {
-            dropdown(c, x0, cy - 4, s->choices[*s->value], i, 0);
+            dropdown(c, cx, my, s->choices[*s->value], i, 0);
         }
         y += ROW_H;
+        gfx_fill(c, x0, y, pw, 1, GFX_RGB(T->border));
     }
     /* Claude's: shared with the shell. */
     claude_config_t *cfg = ai_config();
-    y += 10;
-    text_draw(c, face_bold, 16, x0, y + 18, GFX_RGB(T->fg), "Claude");
-    y += 34;
+    y += 14;
+    icon(c, IC_SPARKLE, x0 + 3, y + 11, 12, GFX_RGB(UI_FACET2));
+    code_caps(c, x0 + 14, y + 15, GFX_RGB(T->fg3), "Claude, shared with the shell");
+    y += 26;
+    gfx_fill(c, x0, y, pw, 1, GFX_RGB(T->border));
     char hint[64];
     claude_key_hint(cfg, hint, sizeof(hint));
-    text_draw(c, face_bold, UI_SIZE, x0, y + 14, GFX_RGB(T->fg), "API Key");
+    text_draw(c, face_bold, UI_SIZE, x0, y + 24, GFX_RGB(T->fg), "API Key");
     char about[160];
     ksnprintf(about, sizeof(about), "%s. Kept in ~/.config/claude, shared with the shell's claude command.", hint);
-    ui_text(c, x0, y + 34, GFX_RGB(T->fg2), about, 820);
+    text_draw_ex(c, face_regular, 12, x0, y + 44, GFX_RGB(T->fg2), about, 0, cx - x0 - 24);
     {
-        const char  *label = cfg->key[0] != '\0' ? "Change Key" : "Sign In";
-        const rect_t b     = rect_make(x0, y + 42, code_text_w(label) + 28, 26);
-        gfx_rrect(c, b.x, b.y, b.w, b.h, 2, GFX_RGB(hit_hover(H_SETTINGS, 103, 0) ? T->button2 : T->button));
-        text_draw_centered(c, face_regular, UI_SIZE, b.x + b.w / 2, ui_baseline(b.y, b.h), GFX_RGB(T->button_fg), label);
+        const char  *label = cfg->key[0] != '\0' ? "Change the key" : "Sign in";
+        const int    bw    = code_text_w(label) + 32;
+        const rect_t b     = rect_make(cx + 220 - bw, y + (ROW_H - 30) / 2, bw, 30);
+        code_button(c, b, label, 1, hit_hover(H_SETTINGS, 103, 0));
         hit_add(b, H_SETTINGS, 103, 0, CURSOR_ARROW);
     }
     y += ROW_H;
-    static const char *const titles[] = { "Chat Model", "Completion Model", "Effort" };
+    gfx_fill(c, x0, y, pw, 1, GFX_RGB(T->border));
+    static const char *const titles[] = { "Model for the conversation", "Model for suggestions", "Effort" };
     static const char *const abouts[] = {
-        "For the chat, inline edits and the commands. Opus is the most capable.",
+        "For the conversation, inline edits and the commands. Opus is the most capable.",
         "For suggestions as you type. Haiku is the fastest; it answers in well under a second.",
-        "How hard the model thinks, for chat and edits; completions always ask for low.",
+        "How hard the model thinks, for the conversation and edits; suggestions always ask for low.",
     };
     for (int k = 0; k < 3; k++) {
-        text_draw(c, face_bold, UI_SIZE, x0, y + 14, GFX_RGB(T->fg), titles[k]);
-        ui_text(c, x0, y + 34, GFX_RGB(T->fg2), abouts[k], 820);
+        text_draw(c, face_bold, UI_SIZE, x0, y + 24, GFX_RGB(T->fg), titles[k]);
+        text_draw_ex(c, face_regular, 12, x0, y + 44, GFX_RGB(T->fg2), abouts[k], 0, cx - x0 - 24);
         const char *val = k == 0 ? cfg->model : k == 1 ? cfg->complete_model : (cfg->effort[0] != '\0' ? cfg->effort : "default");
-        dropdown(c, x0, y + 40, val, 100 + k, 0);
+        dropdown(c, cx, y + (ROW_H - 28) / 2, val, 100 + k, 0);
         y += ROW_H;
+        gfx_fill(c, x0, y, pw, 1, GFX_RGB(T->border));
     }
     page_h = y + scroll - r.y + 40;
     if (page_h > r.h) {
