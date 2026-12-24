@@ -85,6 +85,19 @@ project/
     ├── dev/pci.c                 PCI: every function, found through the bridges; claims, names
     ├── dev/bootlog.c             the boot log: COM1 kept, written to ~/.log/boot-N.log
     ├── dev/iommu.c               VT-d turned off if the firmware left it on
+    ├── dev/rtw89/                the Wi-Fi chip, Realtek's RTL8852BE: a port of
+    │                             Linux's rtw89 (v6.12), the radio side of wifi.h
+    │     main.c                  nyrf's: bring-up in Linux's order, the station's
+    │                             calls, the poll task, wifihw
+    │     mac.c, fw.c, pci.c      Realtek's: power, efuse, MAC; the firmware and its
+    │                             commands; PCIe, rings (the rings' code is nyrf's)
+    │     phy.c, rtw8852b.c       Realtek's: baseband, radio, power; the chip's own
+    │     rfk.c                   Realtek's calibrations, unchanged
+    │     cam.c, core.c           address tables; descriptors, PHY status, receive
+    │     table.c, rfk_table.c,   made by tools/rtw89gen.py from Linux's sources
+    │     reg.h
+    │     core.h, defs.h,         the state, cut down; Linux's definitions; its
+    │     inline.h, compat.h/.c   inline helpers; Linux's vocabulary, and its runtime
     ├── dev/i2c_dw.c              Intel LPSS DesignWare I2C masters (polled)
     ├── dev/i2c_hid.c             HID over I2C: the touchpad, found through ACPI's bytes
     ├── dev/hid.c, touchpad.c     HID report descriptors; a precision touchpad's frames,
@@ -208,13 +221,17 @@ tools/                            check.py (the make check harness), drive.py (a
                                   uninstall-windows.ps1, install-linux.sh;
                                   wifi_ap_sim.py (access points and a LAN on a
                                   simulated air) and wifitest.py (make check-wifi);
-                                  test/: host tests of the RTL8168 driver (a simulated
-                                  chip), the HID parser and gestures, the ACPI
+                                  test/: host tests of the RTL8168 and RTL8852BE
+                                  drivers (simulated chips), the HID parser and gestures, the ACPI
                                   search for I2C devices, and WPA2's cryptography
                                   against its test vectors; webtest/: pages that prove
                                   scripts run in Web; sse_check.py: only script.c
                                   enters SSE code
 tools/pixfont2c.py                pixel TrueType fonts into bitmaps (Last Ember's Tiny5 and Jersey 15)
+tools/rtw89gen.py                 the RTL8852BE's tables and registers from Linux's rtw89
+                                  sources: table.c, rfk_table.c, reg.h (--check compares)
+tools/rtw89diff.py                each ported function of the RTL8852BE driver against
+                                  Linux's of the same name: identical, changed, or nyrf's
 tools/host/                       nyrf.h for building cc and its tools on Linux; nyrfemu.c, which
                                   runs nyrf's programs there (int 0x80 trapped by seccomp)
 packages/                         a directory a package: PKG, src/, files/, icon.png (make packages)
@@ -226,6 +243,7 @@ rootfs/                           the initrd: /etc/nyshrc, /home/root, the fonts
                                   test files with the reference's .out), usr/src/py/ and
                                   usr/src/lua/ (sample programs)
 rootfs/usr/include/, usr/lib/nyrf/ the headers and C library cc builds programs with
+rootfs/lib/firmware/rtw89/        the RTL8852BE's firmware from linux-firmware, its licence beside it
 rootfs/usr/src/                   sources cc builds on nyrf: tests/ (cc's suite and its runner),
                                   make-demo/, hello.asm; /bin's own are copied in at build time
 userland/                         user programs: lib/ (crt0, libc, math, gui, readline), bin/ (into /bin;
@@ -694,6 +712,34 @@ places to look.
 - **`cmd_update.c`**: `install()` is the update, in the order its comment
   gives; `cmd_rollback()`, `cmd_status()`, `cmd_check()` the rest.
   `cmd_disk.c` is `disks`.
+
+---
+
+## `kernel/dev/rtw89/` — the RTL8852BE
+
+A port of Linux's rtw89 at v6.12, the 8852B's PCI Express paths only.
+Realtek's functions are kept as they are - 525 of them identical to
+Linux's but for whitespace, 78 changed (mac80211's state replaced by
+the driver's own, the regulatory domain fixed at world-wide, other
+chips' branches gone, a static function shared between files; the
+larger changes commented where they are) - through `compat.h`,
+the few pieces of Linux's vocabulary they are written in, and `core.h`,
+Linux's `struct rtw89_dev` and its ops tables cut down to one chip, one
+bus, one interface. Read `rtw89.h`, then `main.c`, whose comments follow
+the bring-up in Linux's order: the PCI probe (`rtw89_pci_probe`: rings,
+then `rtw89_chip_info_setup`: chip version, firmware, efuse), then what
+mac80211 does when the interface comes up (`rtw89_core_start`,
+`add_interface`, the receive filter, the channel). The rings (the second
+half of `pci.c`) are nyrf's own: Linux's socket buffers become buffers
+allocated once below 4 GiB; a frame is copied into its WD page's buffer,
+and the page is the chip's until its release report comes back.
+
+No interrupts: one task polls the receive ring, the release reports and
+the chip's error status every millisecond. A failure anywhere stops the
+chip - DMA, power and bus mastering off, memory freed - and says why;
+the station is told of the radio only once it has listened on 1, 6, 11
+and 36. `tools/test/rtw89_test.c` runs the driver against a simulated
+chip on the host.
 
 ---
 
