@@ -111,8 +111,15 @@ project/
     └── link.ld                   loaded at 0x100000, linked at
                                   0xFFFFFFFF80100000; section layout
 tools/                            check.py (the make check harness), bdf2c.py, homefs.py (reads home.img)
+tools/host/                       nyrf.h for building cc and its tools on Linux; nyrfemu.c, which
+                                  runs nyrf's programs there (int 0x80 trapped by seccomp)
 rootfs/                           the initrd: /etc/nyshrc, /home/root, the fonts
+rootfs/usr/include/, usr/lib/nyrf/ the headers and C library cc builds programs with
+rootfs/usr/src/                   sources cc builds on nyrf: tests/ (cc's suite and its runner),
+                                  make-demo/, hello.asm; /bin's own are copied in at build time
 userland/                         user programs: lib/ (crt0, libc), bin/ (into /bin)
+userland/bin/cc.c, cc/            cc: lex, pp, type, parse, init, gen, object, link, util
+userland/bin/c.c, make.c, as.c    the C shell (cc's passes linked in), make, the assembler
 ```
 
 ## Read them in this order
@@ -468,6 +475,30 @@ Two toolchain paths per half, selected by `TOOLCHAIN=gcc|clang|zig`:
   prediction for real hardware.
 
 ---
+
+## `userland/bin/cc/` - the compiler
+
+cc is one translation unit: `cc.c` is the driver and includes the parts,
+and `c.c` and `as.c` include the parts they share (`cc/cc.h` lists them).
+Read `cc/cc.h` first - the records each pass hands to the next - then the
+passes in order: `lex.c`, `pp.c`, `parse.c` with `type.c` and `init.c`,
+`gen.c`, then `object.c` and `link.c`.
+
+- **No assembler between the tree and the bytes.** `gen.c` has an encoder
+  of its own (`op_mem`, `op_reg`): an instruction is its prefixes, REX,
+  opcode and ModRM. Labels within a function are patched when it ends;
+  addresses of globals are relocations in the object, written in by
+  `object.c`'s linker.
+- **Recovery is a jump.** An error longjmps (`__builtin_setjmp`, which cc
+  implements itself, so it builds itself) to the recovery point of the
+  statement or declaration being read; `resync()` skips to where the next
+  one starts.
+- **The REPL's layout** (`persist` in `object.c`) gives every global,
+  string and the heap an address that survives between links, which is
+  what lets `c` hand one entry's memory to the next.
+- **cc's own convention**, not System V's: arguments in eight-byte stack
+  slots, which every function a program has uses, since cc compiles them
+  all - the C library too, from source, each time.
 
 ## Where the next work goes
 

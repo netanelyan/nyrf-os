@@ -416,8 +416,9 @@ Programs run in ring 3, each in an address space of its own
 ([`kernel/proc/proc.c`](kernel/proc/proc.c)). They are static ELF64
 executables, built from [`userland/`](userland/) with the kernel's own
 compiler against a small libc of ours (system calls, strings, `printf`,
-`malloc`, line input), and put in the initrd's `/bin`. The shell runs one
-when a command is not a builtin: `hello`, or a path like `./a.out`.
+`malloc`, line input), and put in the initrd's `/bin` - or built on nyrf
+itself by cc. The shell runs one when a command is not a builtin: `hello`,
+or a path like `./a.out`.
 
 - **Address spaces.** Every process has its own lower half and shares the
   kernel's upper half, whose PML4 entries are all made at boot, so a
@@ -446,6 +447,11 @@ when a command is not a builtin: `hello`, or a path like `./a.out`.
   and `echo $(calc 6*7)` all work. Like the builtins' pipes, the stages run
   one after another, each one's output collected whole (up to 64 KiB)
   before the next begins. That is a capture, not a stream.
+- **Scripts.** A file that starts `#!interpreter [argument]` runs as the
+  interpreter with the argument, the script's path and its own arguments,
+  as on Unix: `spawn()` does it, so the shell and programs that start
+  programs get it alike. An interpreter without a `/` is in `/bin`.
+  `#!/bin/cc -run` makes a C file a program.
 - **Programs start programs.** `spawn(path, argv)` starts another beside
   the one that asks, with a name looked for in `/bin`. `wait(pid, &status)`
   waits for one, or for any. A program and the ones it started are a group:
@@ -472,57 +478,198 @@ when a command is not a builtin: `hello`, or a path like `./a.out`.
   `sysbench` (what a system call costs), `fault [null|kernel|div|code]`,
   `calc [expression]` (doubles: `calc 2*pi*sqrt(2)`, or a line at a time),
   `mandel [x y zoom]` (the Mandelbrot set in colour, two pixels to a
-  character), `fputest [copies [seconds]]` and `cc`.
+  character), `fputest [copies [seconds]]`, and for programming `cc`,
+  `c` (C a line at a time), `make` and `as`.
 
 ### cc: C, compiled on nyrf
 
-[`userland/bin/cc.c`](userland/bin/cc.c) is a C compiler that runs on nyrf
-and makes programs for it: `cc hello.c && ./hello`. It takes most of C89
-and some of C99, for integers and pointers:
-- char, short, int and long, each signed or unsigned;
-- pointers, arrays, structs, unions, enums, typedefs and function pointers;
-- every operator;
-- if, while, do, for, switch, goto, break and continue;
-- initialisers for arrays, structs and strings;
-- static locals, `//` comments, and declarations anywhere.
+[`userland/bin/cc.c`](userland/bin/cc.c) and its passes in
+[`userland/bin/cc/`](userland/bin/cc/) are a C compiler that runs on nyrf
+and makes programs for it: `cc hello.c && ./hello`, `cc -run hello.c`, or
+`#!/bin/cc -run` at the top of a C file that is then run by its name. It
+takes C11 without its optional parts - no complex numbers, atomics or
+threads - and without variable-length arrays:
+- every integer type, `_Bool`, `float` and `double` (SSE2; `long double` is
+  `double`), pointers, arrays, enums, typedefs and function pointers;
+- structs and unions passed, returned and assigned by value, bit-fields,
+  anonymous members, flexible array members;
+- initialisers with designators (`.x = 1`, `[3] = 2`, `[1 ... 5] = 0`),
+  braces left out where C lets them be, and compound literals;
+- `_Generic`, `_Static_assert`, `_Alignof`, `_Alignas`, `typeof`,
+  `__func__`, variadic functions with `stdarg.h`, `setjmp`;
+- from GNU C, statement expressions, case ranges, `?:` with nothing
+  between, `__attribute__((packed))` and the `__builtin_` functions a C
+  library needs.
 
-It does not take floating point, bit-fields, structs passed or returned by
-value, or variable-length arrays. It works in five passes:
-- **Tokens.**
-- **The preprocessor.** `#include` from the file's own folder, then
-  `/usr/include`; `#define` with arguments, `#` and `##`, varargs macros; and
-  `#if` with `defined`. Each token carries the macros it came out of, so
-  none expands inside itself.
-- **A parser** builds a typed tree.
-- **Code.** The tree goes straight into x86-64 machine code. There is no
-  assembler: each instruction's bytes are written by cc. A value lives in
-  rax, and a binary operator's left side waits on the stack. Calls push
-  every argument as eight bytes, right to left, so a `va_list` is a pointer
-  that walks them.
-- **ELF.** Code, constants and data each go in a segment of their own
-  (execute, read, write), at 4 MiB. The entry is a stub that calls `main`
-  and passes its answer to `exit`.
+The preprocessor has `#include` (the file's folder, `-I`, then
+`/usr/include`), `#pragma once`, macros with `#`, `##`, `__VA_ARGS__` and
+`__VA_OPT__`, `#if` with `defined` and `__has_include`, `#elif`, `#error`,
+`#warning`, `#line`, and `__FILE__`, `__LINE__`, `__DATE__`, `__TIME__`,
+`__COUNTER__`.
 
-A program gets a C library of its own, compiled with it from
-[`/usr/lib/nyrf/libc.c`](rootfs/usr/lib/nyrf/libc.c) in the C cc takes. It
-has stdio (`printf` and its family, `FILE`s that are file descriptors,
-`fgets`), stdlib (`malloc`, `qsort`, `strtol`), string, ctype and nyrf's
-system calls, which are `__syscall(n, ...)`, compiled to `int 0x80`.
-Headers are in [`/usr/include`](rootfs/usr/include/). Errors name the file,
-the line and the token: `hello.c:6: error: ';' was expected (at '}')`.
+It works in passes, a file of `cc/` each:
+- **Tokens** ([`lex.c`](userland/bin/cc/lex.c)), each with its place.
+  Numbers are worked out exactly: a floating constant, decimal or hex,
+  becomes the nearest double by big-integer arithmetic, so `0.1` is the
+  bits gcc makes of it.
+- **The preprocessor** ([`pp.c`](userland/bin/cc/pp.c)). Each token carries
+  the macros it came out of, so none expands inside itself, and the place
+  the macro was used, which is where a message about it points.
+- **A parser** ([`parse.c`](userland/bin/cc/parse.c),
+  [`init.c`](userland/bin/cc/init.c)) builds a typed tree, with C's
+  conversions put into it as casts ([`type.c`](userland/bin/cc/type.c)).
+- **Code** ([`gen.c`](userland/bin/cc/gen.c)): the tree straight into x86-64
+  machine code through a small encoder of ModRM, SIB and REX - no
+  assembler. A value is worked out into `rax`, or `xmm0` if it is floating;
+  a binary operator's left side waits on the stack, unless the right is a
+  constant or a variable, which go straight to `rcx` or `xmm1`; a condition
+  jumps on its comparison's flags.
+- **Objects and the ELF file** ([`object.c`](userland/bin/cc/object.c),
+  [`link.c`](userland/bin/cc/link.c)). A compile makes an object - code,
+  constants, data, symbols, relocations - which `cc -c` writes to a file in
+  a format of cc's own and `cc a.o b.o` links. Only what `main` can reach
+  is kept, so a program carries the part of the library it uses.
 
-The sources of the integer programs in `/bin` are in `/usr/src`, and cc
-builds every one of them: `cc -o primes /usr/src/primes.c` gives the same
-148933 primes. It takes 5 ms to compile, and the result runs in 20 ms,
-against 5 ms for clang's `-O2` (cc does not optimise). A program that works
-C's corners, [`/usr/src/cctest.c`](rootfs/usr/src/cctest.c), was built by
-gcc on Linux and by cc on nyrf, and both print the same 26 lines. They
-cover integer widths, signedness, shifts, the preprocessor, `qsort` with
-function pointers, structs, unions, 2-D arrays, recursion, statics,
-varargs, `switch`, `goto` and the heap. A compile costs 2 to 9 ms. That
-needed the programs' `malloc` rebuilt: it walked every block ever made, so
-cc's hundred thousand small allocations took 1.5 s. It now carves blocks
-from 64 KiB chunks and searches only the freed ones.
+The calling convention is cc's own, the same in every function a program
+has, since cc compiles them all: every argument is pushed, right to left,
+in slots of eight bytes, a struct in as many as it needs; integers and
+pointers come back in `rax`, `float` and `double` in `xmm0`, and a struct
+through a pointer the caller pushes last. A `va_list` is then a pointer
+walking the slots.
+
+**Messages** are the shape editors read: `file:line:col: error: what`,
+then the line with a caret under the place, in colour on a terminal.
+After an error the parser goes back to the statement or declaration it
+was in, skips to the next `;` or `}` at that depth and carries on, so a run
+reports up to twenty; names that are not declared get a "did you mean".
+Warnings catch a call to a function never declared, the end of a function
+that can be reached without its value, a pointer made from an integer,
+pointers to different things mixed, `printf` and `scanf` conversions
+against their arguments, and with `-Wall` an assignment used as a
+condition, variables never used and values thrown away; warnings about
+`/usr/include` and the library are left out. `-w`, `-Werror`,
+`-fsyntax-only` (messages, nothing made) and `-fdiagnostics-file=path` (the
+messages into a file, since nyrf has no pipes for an editor to read them
+through). The exit status is 1 after an error.
+
+**The C library** cc links is [`/usr/lib/nyrf/`](rootfs/usr/lib/nyrf/),
+compiled with each program in the C cc takes, with its headers in
+[`/usr/include`](rootfs/usr/include/): stdio with `FILE`s that have buffers
+(stdout a line at a time, and emptied before the program reads, waits or
+ends), `printf` and `scanf` and their family - `%f`, `%e`, `%g` and `%a`
+exact, the digits glibc prints - `fopen`, `fseek`, `getline` and the rest;
+stdlib (`malloc`, `qsort` as introsort, `bsearch`, `strtol`, `strtod`
+exact, `atexit`, an environment `setenv` fills); all of `string.h` and
+`ctype.h`; `math.h`; `time.h` (UTC); `errno.h`, `assert.h`, `setjmp.h`,
+`signal.h` (handlers kept and raised by hand), `limits.h`, `float.h`,
+`stdint.h`, `inttypes.h`, `stdbool.h`, `stdarg.h`. nyrf's own calls are in
+[`nyrf.h`](rootfs/usr/include/nyrf.h), as `__syscall(n, ...)`, which
+becomes `int 0x80`.
+
+cc builds itself: [`/usr/src/cc.c`](userland/bin/cc.c) compiled by cc is a
+compiler that compiles it again to the same bytes. The sources of `/bin`'s
+programs that cc can build are in `/usr/src` - every one now but
+`fputest`, which has inline assembly - and `calc` and `mandel` print what
+clang's builds print, to the digit. On nyrf under WHPX, cctest compiles
+in 39 ms and cc compiles itself in 423 ms. cc does not optimise: `primes
+2000000` runs in 48 ms against clang's 31, and `mandel`, all doubles, in
+40 ms against 6.7.
+
+### c: the C shell
+
+[`userland/bin/c.c`](userland/bin/c.c) is C a line at a time:
+
+```
+c> int x = 6 * 7;
+c> x
+(int) 42
+c> double d = 0.1;
+c> d * 3
+(double) 0.30000000000000004
+c> char *s = strdup("kept on the heap");
+c> int sq(int n) {
+.      return n * n;
+.  }
+c> sq(x) + 1
+(int) 1765
+c> struct point { int x, y; };
+c> struct point p = { 3, 4 };
+c> p
+(struct point) { .x = 3, .y = 4 }
+c> s
+(char *) "kept on the heap"
+```
+
+An entry is a statement, a declaration, a function, a type or an
+`#include`; one whose braces are still open goes on to the next line, and
+an expression without a `;` shows its value and its type. `:vars`,
+`:funcs`, `:types`, `:list`, `:load file.c`, `:save file.c` (the session as
+a program), `:reset`, `:time`, `:quit`. The line is edited with the arrows,
+Home, End and Ctrl+A/E/K/U/W, and the arrows go through a history kept in
+`~/.c_history`. `c -e 'expression'` is one entry, its value printed
+plainly, for pipes: `c -e '1 << 20'` prints `1048576`.
+
+cc's passes are linked into `c`, so an entry is compiled in its process,
+in a few tens of milliseconds: the session's text, then the entry as the
+body of a function, in which a declaration becomes a global and an
+assignment that runs once. Each entry is then a program of its own, run as
+a child. What keeps the variables from one to the next is the layout: cc
+links every entry's program so that each global, each string and the heap
+stay at the same address, and the program writes its memory to a file
+when it ends and the next one reads it back
+([`/usr/lib/nyrf/repl.c`](rootfs/usr/lib/nyrf/repl.c)). So a pointer kept
+in a variable, to a string or to something `malloc` gave, still points at
+it. What lives outside memory does not carry over: an open `FILE`, and the
+code's own addresses when a function is redefined. (nysh's alias `c` for
+`clear` is gone; `cls` clears.)
+
+### make and as
+
+[`make`](userland/bin/make.c) reads the common part of POSIX and GNU make:
+rules and their recipes, `=`, `:=`, `?=` and `+=`, the automatic variables,
+substitution references, pattern rules and the built-in ones (`%.o` from
+`%.c` by `cc -c`), `.PHONY`, `include`, the conditionals, and the
+functions people use, from `wildcard` and `patsubst` to `foreach`; `-f`,
+`-C`, `-n`, `-s`, `-k`, `-B`. nyrf's shell is in the kernel, so a recipe
+line is split into words and run with `spawn()`, commands joined by `&&`,
+`||` and `;`; `echo`, `rm`, `mkdir`, `cp`, `mv`, `touch`, `cat`, `cd`, `true`
+and `false`, which nyrf has as shell builtins and not as programs, are
+make's own. [`/usr/src/make-demo`](rootfs/usr/src/make-demo/) is a program
+of three files compiled a piece at a time: touch one, and only its object
+is made again.
+
+[`as`](userland/bin/as.c) is an x86-64 assembler in Intel syntax, NASM's
+directives: labels, sections, `global`, `extern`, `equ`, `db`..`dq`,
+`resb`..`resq`, `times`, `align`, expressions with `$` and `$$`, and the
+common integer instructions with SSE's scalar ones. It writes cc's objects
+and links with cc's linker: `as hello.asm` is a program that starts at
+`_start` ([`/usr/src/hello.asm`](rootfs/usr/src/hello.asm)), and `as -c`
+gives an object that `cc main.c fns.o` links, its functions taking their
+arguments on the stack as cc passes them. `as -l` lists each line's
+address and bytes.
+
+### Testing cc
+
+[`/usr/src/tests`](rootfs/usr/src/tests/) holds programs that check cc
+and its library, each counting its checks: integers and their conversions,
+floating point and `printf`'s digits, structs and bit-fields, initialisers,
+the preprocessor, control flow, pointers, `string.h`, stdio, stdlib,
+variadic functions, C11's newer parts, everyday idioms (a hash map, a
+tree, `container_of`, tables of functions), a program of two files, and
+`tools.c`, which runs cc, `as`, `make` and `c` as a person would and checks
+their statuses and the files they write. `run.c` - a `#!/bin/cc -run`
+script - compiles and runs them all on nyrf: **15 of 15 passed, 733
+checks, in 1.4 s**. gcc's builds of the same tests pass the same checks on
+Linux, and their output is byte for byte cc's. Every program in `/usr/src`
+that `/bin` has was built by cc on nyrf in the same session - cc, `c`,
+`make` and `as` among them - and the ones that run without a person ran as
+clang's builds do.
+
+On Linux, [`tools/host/`](tools/host/) builds cc and its tools with gcc
+(a `nyrf.h` that does nyrf's calls with the host's), and `nyrfemu` runs
+what they make: it loads a nyrf program into its own process and answers
+each `int 0x80` with the host's calls, caught by a seccomp filter. So the
+suite runs there in seconds, against gcc, before it runs on nyrf.
 
 ### Every CPU
 
@@ -1058,6 +1205,11 @@ a calibration error that a 10 ms window cannot.
 | `kernel/proc/proc.c` | processes: ELF loading, ring 3, system calls |
 | `kernel/arch/x86_64/smp.c`, `ap_boot.asm` | the other CPUs: started, and given programs |
 | `userland/` | the C library and the programs in `/bin` |
+| `userland/bin/cc.c`, `cc/*.c` | cc: tokens, preprocessor, parser, code, objects and the linker |
+| `userland/bin/c.c`, `make.c`, `as.c` | the C shell, make, the assembler |
+| `rootfs/usr/lib/nyrf/`, `rootfs/usr/include/` | the C library cc compiles into every program, and its headers |
+| `rootfs/usr/src/tests/` | cc's tests, and `run.c`, which runs them on nyrf |
+| `tools/host/` | cc built on Linux, and `nyrfemu`, which runs nyrf's programs there |
 | `kernel/web/html.c`, `css.c`, `layout.c` | the web engine: tree, styles, boxes |
 | `kernel/net/*.c`, `kernel/lib/crypto.c`, `pubkey.c` | the network stack, TLS 1.3 and 1.2, certificates |
 | `kernel/gui/gui.c`, `wm.c`, `desktop.c` | the compositor; windows; wallpaper, top bar, dock, toasts |
