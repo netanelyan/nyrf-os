@@ -177,6 +177,11 @@ typedef struct {
     int        w, h;          /* asked for by the page; 0 if not */
     surface_t *pixels;        /* once loaded, the decoded picture */
     int        failed;
+    /* An SVG's source - inline, in the arena, or fetched and owned - so it
+     * is drawn again at whatever size it is shown. */
+    const char *svg;
+    size_t      svg_len;
+    int         svg_owned;
 } image_t;
 
 typedef struct {

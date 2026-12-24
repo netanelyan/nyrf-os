@@ -1685,7 +1685,7 @@ static void defaults(style_t *s, const node_t *n, const style_t *parent)
     const int f = parent->font_size;
     switch (n->tag) {
     case TAG_HEAD: case TAG_TITLE: case TAG_META: case TAG_LINK: case TAG_STYLE: case TAG_SCRIPT:
-    case TAG_TEMPLATE: case TAG_SVG: case TAG_BASE: case TAG_SOURCE: case TAG_MAP: case TAG_AREA:
+    case TAG_TEMPLATE: case TAG_BASE: case TAG_SOURCE: case TAG_MAP: case TAG_AREA:
     case TAG_IFRAME: case TAG_OBJECT: case TAG_EMBED: case TAG_VIDEO: case TAG_AUDIO: case TAG_CANVAS:
     case TAG_OPTION: case TAG_OPTGROUP: case TAG_COL: case TAG_COLGROUP: case TAG_DIALOG:
         s->display = D_NONE;
@@ -1793,7 +1793,7 @@ static void defaults(style_t *s, const node_t *n, const style_t *parent)
             s->underline = 1;
         }
         break;
-    case TAG_IMG: case TAG_INPUT: case TAG_BUTTON: case TAG_SELECT: case TAG_TEXTAREA:
+    case TAG_IMG: case TAG_SVG: case TAG_INPUT: case TAG_BUTTON: case TAG_SELECT: case TAG_TEXTAREA:
         s->display = D_INLINE_BLOCK;
         break;
     default: break;

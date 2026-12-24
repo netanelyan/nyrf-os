@@ -188,6 +188,7 @@ void path_circle(path_t *p, int32_t cx, int32_t cy, int32_t r);
 void path_stroke(path_t *p, int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t w);
 
 void path_fill(canvas_t *c, const path_t *p, uint32_t color);
+void path_fill_evenodd(canvas_t *c, const path_t *p, uint32_t color); /* SVG's fill-rule */
 void path_fill_gradient(canvas_t *c, const path_t *p, uint32_t top, uint32_t bottom);
 /* The coverage, kmalloc'd w x h bytes, and where its top-left pixel is. */
 uint8_t *path_coverage(const path_t *p, int *x, int *y, int *w, int *h);

@@ -239,7 +239,26 @@ static void raster_line(int32_t *acc, int w, int h, int32_t x0, int32_t y0, int3
 
 _Static_assert(SUB_STEP == 16, "raster_line divides by SUB_STEP with a shift of 4");
 
+static uint8_t *coverage(const path_t *p, int *ox, int *oy, int *ow, int *oh, int evenodd);
+
 uint8_t *path_coverage(const path_t *p, int *ox, int *oy, int *ow, int *oh)
+{
+    return coverage(p, ox, oy, ow, oh, 0);
+}
+
+/* The even-odd rule, for SVG's fill-rule: the running sum folded, so a
+ * pixel inside two contours that wind the same way is outside again. */
+void path_fill_evenodd(canvas_t *c, const path_t *p, uint32_t color)
+{
+    int      x, y, w, h;
+    uint8_t *cov = coverage(p, &x, &y, &w, &h, 1);
+    if (cov != NULL) {
+        gfx_mask(c, x, y, cov, w, h, w, color);
+        kfree(cov);
+    }
+}
+
+static uint8_t *coverage(const path_t *p, int *ox, int *oy, int *ow, int *oh, int evenodd)
 {
     if (p->n == 0) {
         return NULL;
@@ -265,6 +284,10 @@ uint8_t *path_coverage(const path_t *p, int *ox, int *oy, int *ow, int *oh)
         for (int x = 0; x < w; x++) {
             s += a[x];
             int32_t v = s < 0 ? -s : s;
+            if (evenodd) {
+                v %= 2 * FULL;
+                v = v > FULL ? 2 * FULL - v : v;
+            }
             v         = v > FULL ? FULL : v;
             o[x]      = (uint8_t)((v * 255 + FULL / 2) / FULL);
         }

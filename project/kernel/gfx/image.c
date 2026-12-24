@@ -23,7 +23,7 @@ int image_kind(const uint8_t *d, size_t n)
     }
     /* SVG is text: an <svg, perhaps after an XML declaration, a doctype,
      * comments and white space. */
-    for (size_t i = 0; i + 4 < n && i < 2048; i++) {
+    for (size_t i = 0; i + 4 < n && i < 65536; i++) {
         if (d[i] == '<' && d[i + 1] == 's' && d[i + 2] == 'v' && d[i + 3] == 'g' &&
             (d[i + 4] == ' ' || d[i + 4] == '>' || d[i + 4] == '\n' || d[i + 4] == '\t' || d[i + 4] == '\r')) {
             return IMG_SVG;

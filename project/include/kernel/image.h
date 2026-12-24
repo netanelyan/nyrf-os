@@ -34,5 +34,7 @@ surface_t *webp_decode(const uint8_t *data, size_t len, const char **why);
 /* An SVG document: its natural size into *w, *h (0 if it has none). */
 int        svg_size(const char *svg, size_t len, int *w, int *h);
 surface_t *svg_render(const char *svg, size_t len, int w, int h, const char **why);
+/* The same, currentColor being rgb: an inline icon takes its text's colour. */
+surface_t *svg_render_color(const char *svg, size_t len, int w, int h, uint32_t rgb, const char **why);
 
 #endif /* NYRF_IMAGE_H */

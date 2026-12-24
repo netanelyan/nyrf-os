@@ -106,6 +106,8 @@ typedef struct {
     struct {
         node_t    *node;
         surface_t *s;
+        char      *svg; /* an SVG's source, kmalloc'd: drawn again at the size it is shown */
+        size_t     svg_len;
     } got[IMAGES_MAX];
     volatile int ngot, nfailed;
     node_t      *failed[IMAGES_MAX];
@@ -118,6 +120,9 @@ static void free_page(page_t *p)
     }
     for (int i = 0; i < p->nimages; i++) {
         surface_free(p->images[i].pixels);
+        if (p->images[i].svg_owned) {
+            kfree((char *)p->images[i].svg);
+        }
     }
     kfree(p->items);
     kfree(p->links);
@@ -136,6 +141,7 @@ static void load_release(load_t *l)
     }
     for (int i = 0; i < l->ngot; i++) {
         surface_free(l->got[i].s);
+        kfree(l->got[i].svg);
     }
     if (!l->adopted) {
         free_page(l->page);
@@ -417,7 +423,9 @@ static void fetch_pictures(load_t *l)
             return;
         }
         http_response_t r;
-        surface_t      *s = NULL;
+        surface_t      *s   = NULL;
+        char           *svg = NULL;
+        size_t          svg_len = 0;
         const web_req_t q = {
             .url        = l->want[i].url,
             .site       = l->r.url,
@@ -429,6 +437,11 @@ static void fetch_pictures(load_t *l)
         if (web_fetch(&q, &r) == 0 && r.status == 200 && r.body != NULL) {
             const char *why = NULL;
             s               = image_decode(r.body, r.len, l->want[i].w, l->want[i].h, &why);
+            if (s != NULL && image_kind(r.body, r.len) == IMG_SVG) {
+                svg     = (char *)r.body; /* kept: the body is the source */
+                svg_len = r.len;
+                r.body  = NULL;
+            }
         }
         http_free(&r);
         /* A picture far larger than a window ever shows it: halved, to save memory. */
@@ -439,11 +452,14 @@ static void fetch_pictures(load_t *l)
         }
         sched_preempt_disable();
         if (s != NULL && l->ngot < IMAGES_MAX) {
-            l->got[l->ngot].node = l->want[i].node;
-            l->got[l->ngot].s    = s;
+            l->got[l->ngot].node    = l->want[i].node;
+            l->got[l->ngot].s       = s;
+            l->got[l->ngot].svg     = svg;
+            l->got[l->ngot].svg_len = svg_len;
             l->ngot++;
         } else {
             surface_free(s);
+            kfree(svg);
             if (l->nfailed < IMAGES_MAX) {
                 l->failed[l->nfailed++] = l->want[i].node;
             }
@@ -2526,7 +2542,18 @@ static void draw_item(canvas_t *c, web_t *b, page_t *p, const item_t *it, int dy
         break;
     }
     case IT_IMAGE: {
-        const image_t *im = it->image >= 0 && it->image < p->nimages ? &p->images[it->image] : NULL;
+        image_t *im = it->image >= 0 && it->image < p->nimages ? &p->images[it->image] : NULL;
+        if (im != NULL && im->svg != NULL && it->w > 0 && it->h > 0 && it->w <= 2048 && it->h <= 2048 &&
+            (im->pixels == NULL || im->pixels->w != it->w || im->pixels->h != it->h)) {
+            /* Drawn at the size it is shown, in the colour of the text around it. */
+            const char    *why;
+            const uint32_t ink = it->node != NULL && it->node->style != NULL ? it->node->style->color : 0x1D2027;
+            surface_t     *s   = svg_render_color(im->svg, im->svg_len, it->w, it->h, ink, &why);
+            if (s != NULL) {
+                surface_free(im->pixels);
+                im->pixels = s;
+            }
+        }
         if (im != NULL && im->pixels != NULL) {
             gfx_blit_scaled(c, rect_make(x, y, it->w, it->h), im->pixels, rect_make(0, 0, im->pixels->w, im->pixels->h), 255);
         } else if (im == NULL || !im->failed) {
@@ -2535,7 +2562,24 @@ static void draw_item(canvas_t *c, web_t *b, page_t *p, const item_t *it, int dy
         break;
     }
     case IT_BULLET:
-        if (it->base == LS_SQUARE) {
+        if (it->font != 0) {
+            /* A <summary>'s triangle: pointing right when closed, down when open. */
+            path_t         tp;
+            static int32_t segs[8][4];
+            const int      s = it->h;
+            path_init(&tp, segs, 8);
+            if (it->font == 2) {
+                path_move(&tp, FX(x), FX(y + s / 5));
+                path_line(&tp, FX(x + s), FX(y + s / 5));
+                path_line(&tp, FX(x) + FX(s) / 2, FX(y + s));
+            } else {
+                path_move(&tp, FX(x + s / 5), FX(y));
+                path_line(&tp, FX(x + s), FX(y) + FX(s) / 2);
+                path_line(&tp, FX(x + s / 5), FX(y + s));
+            }
+            path_close(&tp);
+            path_fill(c, &tp, GFX_RGB(it->color));
+        } else if (it->base == LS_SQUARE) {
             gfx_fill(c, x, y, it->w, it->h, GFX_RGB(it->color));
         } else if (it->base == LS_CIRCLE) {
             gfx_circle(c, FX(x) + FX(it->w) / 2, FX(y) + FX(it->h) / 2, FX(it->w) / 2, GFX_RGB(it->color));
@@ -4465,6 +4509,8 @@ static void adopt_images(window_t *w)
     struct {
         node_t    *node;
         surface_t *s;
+        char      *svg;
+        size_t     svg_len;
     } got[IMAGES_MAX];
     node_t *failed[IMAGES_MAX];
     memcpy(got, l->got, sizeof(got[0]) * (size_t)n);
@@ -4478,12 +4524,19 @@ static void adopt_images(window_t *w)
         for (int k = 0; k < p->nimages && !placed; k++) {
             if (p->images[k].node == got[i].node && p->images[k].pixels == NULL) {
                 p->images[k].pixels = got[i].s;
-                placed              = 1;
+                if (got[i].svg != NULL && p->images[k].svg == NULL) {
+                    p->images[k].svg       = got[i].svg;
+                    p->images[k].svg_len   = got[i].svg_len;
+                    p->images[k].svg_owned = 1;
+                    got[i].svg             = NULL;
+                }
+                placed = 1;
             }
         }
         if (!placed) {
             surface_free(got[i].s);
         }
+        kfree(got[i].svg);
     }
     for (int i = 0; i < nf; i++) {
         for (int k = 0; k < p->nimages; k++) {

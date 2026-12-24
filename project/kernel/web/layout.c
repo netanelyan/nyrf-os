@@ -26,6 +26,7 @@
 
 #include <kernel/gui.h>
 #include <kernel/heap.h>
+#include <kernel/image.h>
 #include <kernel/string.h>
 #include <kernel/ttf.h>
 #include <kernel/web.h>
@@ -155,6 +156,20 @@ static image_t *image_of(page_t *p, node_t *img)
     image_t *im = &p->images[p->nimages++];
     memset(im, 0, sizeof(*im));
     im->node        = img;
+    if (img->tag == TAG_SVG) {
+        /* Inline: its markup is its one text child (html.c), drawn at the size laid out. */
+        if (img->first != NULL && img->first->type == NODE_TEXT && img->first->text != NULL) {
+            im->svg     = img->first->text;
+            im->svg_len = strlen(img->first->text);
+        }
+        int w = 0, h = 0;
+        if (im->svg != NULL) {
+            svg_size(im->svg, im->svg_len, &w, &h);
+        }
+        im->w = w;
+        im->h = h;
+        return im;
+    }
     const char *src = node_attr(img, "src");
     /* A lazy-loading page keeps the real address elsewhere. */
     const char *lazy = node_attr(img, "data-src");
@@ -601,6 +616,12 @@ static void image(lctx_t *x, flow_t *f, node_t *n)
         h = h * f->width / w;
         w = f->width;
     }
+    if (n->tag == TAG_SVG && (w == 0 || h == 0)) {
+        /* An icon with no size anywhere: as big as the text around it. */
+        const int em = n->style->font_size;
+        w            = w > 0 ? w : h > 0 ? h : em;
+        h            = h > 0 ? h : w;
+    }
     if (im->pixels == NULL && (w == 0 || h == 0)) {
         /* Not loaded, no size given: its words, if it has any, in grey. */
         if (im->failed && im->alt[0] != '\0') {
@@ -641,7 +662,8 @@ static void flat_text(const node_t *n, char *out, size_t cap, size_t *o)
     out[*o] = '\0';
 }
 
-static void field(lctx_t *x, flow_t *f, node_t *n)
+/* A field's own width, before its column limits it; and its height. */
+static int field_size(const page_t *pg, node_t *n, int *hp)
 {
     const style_t *s    = n->style;
     const char    *type = node_attr(n, "type");
@@ -664,10 +686,10 @@ static void field(lctx_t *x, flow_t *f, node_t *n)
         }
         w = widest + 36;
     } else if (n->tag == TAG_TEXTAREA) {
-        w = zoom_px(x->p, number_attr(n, "cols", 40) * 8 + 16);
-        h = zoom_px(x->p, number_attr(n, "rows", 3) * 20 + 12);
+        w = zoom_px(pg, number_attr(n, "cols", 40) * 8 + 16);
+        h = zoom_px(pg, number_attr(n, "rows", 3) * 20 + 12);
     } else if (type != NULL && (strcmp(type, "checkbox") == 0 || strcmp(type, "radio") == 0)) {
-        w = h = zoom_px(x->p, 16);
+        w = h = zoom_px(pg, 16);
     } else if (type != NULL && (strcmp(type, "submit") == 0 || strcmp(type, "button") == 0 ||
                                 strcmp(type, "reset") == 0 || strcmp(type, "image") == 0)) {
         const char *v = node_attr(n, "value");
@@ -675,11 +697,24 @@ static void field(lctx_t *x, flow_t *f, node_t *n)
         w = measure(s, label, (int)strlen(label)) + 28;
     } else {
         const int size = number_attr(n, "size", 0);
-        w              = zoom_px(x->p, size > 0 ? size * 8 + 20 : 220);
+        w              = zoom_px(pg, size > 0 ? size * 8 + 20 : 220);
     }
     if (s->width != LEN_AUTO && s->width > 0) {
         w = s->width;
-    } else if (s->width_pct > 0) {
+    }
+    if (s->height != LEN_AUTO && s->height > 8 && s->height < 2000) {
+        h = s->height;
+    }
+    *hp = h;
+    return w;
+}
+
+static void field(lctx_t *x, flow_t *f, node_t *n)
+{
+    const style_t *s = n->style;
+    int            h;
+    int            w = field_size(x->p, n, &h);
+    if (s->width_pct > 0) {
         w = f->width * s->width_pct / 100;
     }
     w = w > f->width ? f->width : w;
@@ -693,10 +728,43 @@ static void field(lctx_t *x, flow_t *f, node_t *n)
     }
 }
 
+/* A picture's or a field's width for intrinsic sizing: what the page asks,
+ * or what is known of the picture by now, or what the field will be. */
+static int replaced_width(const page_t *pg, node_t *n)
+{
+    const style_t *st = n->style;
+    if (n->tag != TAG_IMG && n->tag != TAG_SVG) {
+        int h;
+        return field_size(pg, n, &h);
+    }
+    if (st->width != LEN_AUTO && st->width > 0) {
+        return st->width;
+    }
+    for (int i = 0; i < pg->nimages; i++) {
+        const image_t *im = &pg->images[i];
+        if (im->node != n) {
+            continue;
+        }
+        if (im->w > 0) {
+            return zoom_px(pg, im->w);
+        }
+        if (im->pixels != NULL) {
+            if (st->height != LEN_AUTO && st->height > 0 && im->pixels->h > 0) {
+                return st->height * im->pixels->w / im->pixels->h;
+            }
+            return zoom_px(pg, im->pixels->w);
+        }
+    }
+    if (n->tag == TAG_SVG) {
+        return st->font_size;
+    }
+    return zoom_px(pg, number_attr(n, "width", 0));
+}
+
 /* -- blocks ------------------------------------------------------------------------------------------- */
 
 static void flow(lctx_t *x, node_t *n, flow_t *f);
-static void intrinsic_width(node_t *n, int *minw, int *maxw);
+static void intrinsic_width(const page_t *pg, node_t *n, int *minw, int *maxw);
 static int  table(lctx_t *x, node_t *n, int left, int top, int width);
 
 static int block_level(int d)
@@ -732,7 +800,25 @@ static void flow(lctx_t *x, node_t *n, flow_t *f)
     if (n->tag == TAG_OL) {
         counter = number_attr(n, "start", 1) - 1;
     }
+    /* A <details> that is closed shows its <summary> only; a summary has
+     * the triangle that says which. */
+    const int closed = n->tag == TAG_DETAILS && node_attr(n, "open") == NULL;
+    if (n->tag == TAG_SUMMARY && n->parent != NULL && n->parent->tag == TAG_DETAILS) {
+        /* A triangle, drawn: a bullet whose font field says open (2) or closed (1). */
+        const int sz = n->style->font_size * 6 / 10;
+        item_t   *it;
+        x->tnode = n;
+        inline_box(x, f, IT_BULLET, sz + sz / 2, sz, sz, &it);
+        if (it != NULL) {
+            it->font  = (uint8_t)(node_attr(n->parent, "open") != NULL ? 2 : 1);
+            it->color = n->style->color;
+            it->node  = n;
+        }
+    }
     for (node_t *ch = n->first; ch != NULL; ch = ch->next) {
+        if (closed && ch->tag != TAG_SUMMARY) {
+            continue;
+        }
         if (ch->type == NODE_TEXT) {
             x->tnode = ch;
             text(x, f, n->style, ch->text);
@@ -740,6 +826,12 @@ static void flow(lctx_t *x, node_t *n, flow_t *f)
         }
         const style_t *st = ch->style;
         if (st == NULL || st->display == D_NONE) {
+            continue;
+        }
+        if (ch->tag == TAG_SVG && !block_level(st->display)) {
+            const int saved = x->link;
+            image(x, f, ch);
+            x->link = saved;
             continue;
         }
         if (block_level(st->display)) {
@@ -769,7 +861,7 @@ static void flow(lctx_t *x, node_t *n, flow_t *f)
                  * as tall as laying it out once - aside, then undone - says; laid out for
                  * real where the finished line puts it. */
                 int mn, mx;
-                intrinsic_width(ch, &mn, &mx);
+                intrinsic_width(x->p, ch, &mn, &mx);
                 int w = st->width != LEN_AUTO && st->width > 0 ? st->width
                         : st->width_pct > 0                    ? f->width * st->width_pct / 100
                                                                : mx;
@@ -962,7 +1054,25 @@ static int layout_block(void *xv, node_t *n, int left, int top, int avail, int l
     const int is_flex = st->display == D_FLEX || (st->display == D_INLINE_BLOCK && st->flex_inside == 1);
     const int is_grid = st->display == D_GRID || (st->display == D_INLINE_BLOCK && st->flex_inside == 2);
     content_h         = -1;
-    if (st->display == D_TABLE) {
+    if (n->tag == TAG_IMG || n->tag == TAG_SVG || n->tag == TAG_INPUT || n->tag == TAG_BUTTON ||
+        n->tag == TAG_SELECT || n->tag == TAG_TEXTAREA) {
+        /* A picture or a field as a block, or as a flex item: itself, on a line of its own. */
+        flow_t f     = { 0 };
+        f.left       = cl;
+        f.width      = cw;
+        f.y          = top + bt + pt;
+        f.x          = cl;
+        f.line_start = p->nitems;
+        f.align      = st->align;
+        f.ws         = WS_NOWRAP;
+        if (n->tag == TAG_IMG || n->tag == TAG_SVG) {
+            image(x, &f, n);
+        } else {
+            field(x, &f, n);
+        }
+        finish_line(x, &f, 0);
+        content_h = f.y - (top + bt + pt);
+    } else if (st->display == D_TABLE) {
         content_h = table(x, n, cl, top + bt + pt, cw);
     } else if (is_flex) {
         content_h = flex(x, n, cl, top + bt + pt, cw);
@@ -1043,9 +1153,9 @@ typedef struct {
     int min, max, line;
 } span_t;
 
-static void intrinsic(node_t *n, span_t *s, int depth);
+static void intrinsic(const page_t *pg, node_t *n, span_t *s, int depth);
 static int  flex_row(const style_t *st);
-static void flex_row_span(node_t *n, span_t *s, int depth);
+static void flex_row_span(const page_t *pg, node_t *n, span_t *s, int depth);
 
 static void intrinsic_text(const style_t *st, const char *t, span_t *s)
 {
@@ -1080,7 +1190,7 @@ static void intrinsic_text(const style_t *st, const char *t, span_t *s)
     }
 }
 
-static void intrinsic(node_t *n, span_t *s, int depth)
+static void intrinsic(const page_t *pg, node_t *n, span_t *s, int depth)
 {
     if (depth > 60) {
         return;
@@ -1099,13 +1209,9 @@ static void intrinsic(node_t *n, span_t *s, int depth)
             s->line = 0;
             continue;
         }
-        if (c->tag == TAG_IMG || c->tag == TAG_INPUT || c->tag == TAG_BUTTON || c->tag == TAG_SELECT ||
-            c->tag == TAG_TEXTAREA) {
-            int w = st->width != LEN_AUTO ? st->width : number_attr(c, "width", c->tag == TAG_IMG ? 0 : 160);
-            if (c->tag == TAG_INPUT) {
-                const char *t = node_attr(c, "type");
-                w = t != NULL && (strcmp(t, "checkbox") == 0 || strcmp(t, "radio") == 0) ? 16 : w;
-            }
+        if (c->tag == TAG_IMG || c->tag == TAG_SVG || c->tag == TAG_INPUT || c->tag == TAG_BUTTON ||
+            c->tag == TAG_SELECT || c->tag == TAG_TEXTAREA) {
+            const int w = replaced_width(pg, c);
             s->line += w;
             s->min = w > s->min ? w : s->min;
             continue;
@@ -1115,10 +1221,10 @@ static void intrinsic(node_t *n, span_t *s, int depth)
             s->line = 0;
             span_t inner = { 0, 0, 0 };
             if (flex_row(st)) {
-                flex_row_span(c, &inner, depth + 1);
+                flex_row_span(pg, c, &inner, depth + 1);
             } else {
                 /* A table within: its widest row, cells side by side - as any block. */
-                intrinsic(c, &inner, depth + 1);
+                intrinsic(pg, c, &inner, depth + 1);
             }
             inner.max = inner.line > inner.max ? inner.line : inner.max;
             const int edge = st->padding[1] + st->padding[3] + st->border[1] + st->border[3] +
@@ -1133,13 +1239,13 @@ static void intrinsic(node_t *n, span_t *s, int depth)
         }
         if (st->display == D_CELL) {
             span_t cell = { 0, 0, 0 };
-            intrinsic(c, &cell, depth + 1);
+            intrinsic(pg, c, &cell, depth + 1);
             cell.max = cell.line > cell.max ? cell.line : cell.max;
             s->line += cell.max + st->padding[1] + st->padding[3];
             s->min += cell.min;
             continue;
         }
-        intrinsic(c, s, depth + 1);
+        intrinsic(pg, c, s, depth + 1);
     }
 }
 
@@ -1152,13 +1258,13 @@ static int flex_row(const style_t *st)
  * narrowest the widest of theirs if it wraps, all of them if not. */
 static int blank(const char *t);
 
-static void flex_row_span(node_t *n, span_t *s, int depth)
+static void flex_row_span(const page_t *pg, node_t *n, span_t *s, int depth)
 {
     /* With text of its own it is laid out as a flow (flex_items), so it is
      * measured as one. */
     for (node_t *c = n->first; c != NULL; c = c->next) {
         if (c->type == NODE_TEXT && !blank(c->text)) {
-            intrinsic(n, s, depth);
+            intrinsic(pg, n, s, depth);
             return;
         }
     }
@@ -1169,9 +1275,9 @@ static void flex_row_span(node_t *n, span_t *s, int depth)
         }
         span_t inner = { 0, 0, 0 };
         if (flex_row(c->style)) {
-            flex_row_span(c, &inner, depth + 1);
+            flex_row_span(pg, c, &inner, depth + 1);
         } else {
-            intrinsic(c, &inner, depth + 1);
+            intrinsic(pg, c, &inner, depth + 1);
         }
         inner.max = inner.line > inner.max ? inner.line : inner.max;
         const style_t *st   = c->style;
@@ -1193,13 +1299,20 @@ static void flex_row_span(node_t *n, span_t *s, int depth)
     }
 }
 
-static void intrinsic_width(node_t *n, int *minw, int *maxw)
+static void intrinsic_width(const page_t *pg, node_t *n, int *minw, int *maxw)
 {
     span_t s = { 0, 0, 0 };
+    if (n->tag == TAG_IMG || n->tag == TAG_SVG || n->tag == TAG_INPUT || n->tag == TAG_BUTTON ||
+        n->tag == TAG_SELECT || n->tag == TAG_TEXTAREA) {
+        const style_t *st   = n->style;
+        const int      edge = st->padding[1] + st->padding[3] + st->border[1] + st->border[3];
+        *minw = *maxw = replaced_width(pg, n) + edge;
+        return;
+    }
     if (flex_row(n->style)) {
-        flex_row_span(n, &s, 0);
+        flex_row_span(pg, n, &s, 0);
     } else {
-        intrinsic(n, &s, 0);
+        intrinsic(pg, n, &s, 0);
     }
     s.max            = s.line > s.max ? s.line : s.max;
     const style_t *st = n->style;
@@ -1314,7 +1427,7 @@ static int flex_in(lctx_t *x, node_t *n, fitem_t *items, int left, int top, int 
             int            avail = width, at = left;
             if (st->align_items != AI_STRETCH && is->width == LEN_AUTO && is->width_pct < 0) {
                 int mn, mx;
-                intrinsic_width(f->n, &mn, &mx);
+                intrinsic_width(x->p, f->n, &mn, &mx);
                 avail = mx + f->ml + f->mr < width ? mx + f->ml + f->mr : width;
                 at    = st->align_items == AI_CENTER ? left + (width - avail) / 2
                         : st->align_items == AI_END  ? left + width - avail
@@ -1331,7 +1444,7 @@ static int flex_in(lctx_t *x, node_t *n, fitem_t *items, int left, int top, int 
         fitem_t       *f  = &items[i];
         const style_t *is = f->n->style;
         int            mn, mx;
-        intrinsic_width(f->n, &mn, &mx);
+        intrinsic_width(x->p, f->n, &mn, &mx);
         int b = is->basis != LEN_AUTO       ? is->basis
                 : is->basis_pct >= 0        ? width * is->basis_pct / 100
                 : is->width != LEN_AUTO     ? is->width
@@ -1554,7 +1667,7 @@ static int table(lctx_t *x, node_t *tbl, int left, int top, int width)
             int span = number_attr(cell, "colspan", 1);
             span     = span < 1 ? 1 : span > COLS_MAX - c ? COLS_MAX - c : span;
             span_t s = { 0, 0, 0 };
-            intrinsic(cell, &s, 0);
+            intrinsic(p, cell, &s, 0);
             s.max          = s.line > s.max ? s.line : s.max;
             const int edge = cell->style->padding[1] + cell->style->padding[3] + cell->style->border[1] + cell->style->border[3];
             s.min += edge;
