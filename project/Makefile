@@ -288,11 +288,17 @@ USER_LINK     = $(subst kernel/link.ld,userland/user.ld,$(KERNEL_LINK))
 USER_LIB_OBJ := $(BUILD)/userland/lib/crt0.asm.o $(patsubst userland/lib/%.c,$(BUILD)/user/lib/%.o,$(wildcard userland/lib/*.c))
 USER_PROGS   := $(basename $(notdir $(wildcard userland/bin/*.c)))
 USER_BINS    := $(USER_PROGS:%=$(BUILD)/userroot/bin/%)
-# The programs cc can compile on nyrf itself, their source in /usr/src.
-CC_SOURCES   := hello primes guess words dirtree snake sysinfo sysbench fault fstest
-CC_SRC_FILES := $(CC_SOURCES:%=$(BUILD)/userroot/usr/src/%.c)
+# The programs cc can compile on nyrf itself, their source in /usr/src -
+# cc's own among them, with its parts in /usr/src/cc.
+CC_SOURCES   := hello primes guess words dirtree snake sysinfo sysbench fault fstest calc mandel cc c make as
+CC_SRC_FILES := $(CC_SOURCES:%=$(BUILD)/userroot/usr/src/%.c) \
+                $(patsubst userland/bin/cc/%,$(BUILD)/userroot/usr/src/cc/%,$(wildcard userland/bin/cc/*))
 
 $(BUILD)/userroot/usr/src/%.c: userland/bin/%.c
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(BUILD)/userroot/usr/src/cc/%: userland/bin/cc/%
 	@mkdir -p $(dir $@)
 	cp $< $@
 

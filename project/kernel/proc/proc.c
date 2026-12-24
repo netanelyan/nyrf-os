@@ -266,7 +266,14 @@ int proc_is_program(const char *path)
 {
     vfs_node_t *n;
     uint8_t     head[64];
-    if (vfs_lookup(path, NULL, &n) != VFS_OK || n->type != VFS_FILE || vfs_read(n, 0, head, sizeof(head)) != 64) {
+    if (vfs_lookup(path, NULL, &n) != VFS_OK || n->type != VFS_FILE) {
+        return 0;
+    }
+    const int64_t got = vfs_read(n, 0, head, sizeof(head));
+    if (got >= 2 && head[0] == '#' && head[1] == '!') {
+        return 1; /* a script: its interpreter is found when it is started */
+    }
+    if (got != 64) {
         return 0;
     }
     const ehdr_t *h = (const ehdr_t *)head;
@@ -422,13 +429,86 @@ static void proc_exit(proc_t *p, int status)
 }
 
 static proc_t *spawn(proc_t *parent, const char *path, int argc, char **argv, const char *cwd, char *err, size_t errcap,
-                     int detached)
+                     int detached, int depth);
+
+/* A file that starts "#!interpreter [argument]" is run as the interpreter,
+ * with the argument if there is one, then the script's own path, then the
+ * arguments it was given: #!/bin/cc -run makes a C file a program. An
+ * interpreter without a '/' is in /bin; one that is itself a script is
+ * followed, a few deep. */
+static proc_t *spawn_script(proc_t *parent, const char *path, const char *data, uint64_t len, int argc, char **argv,
+                            const char *cwd, char *err, size_t errcap, int detached, int depth)
+{
+    char line[128];
+    int  n = 0;
+    for (uint64_t i = 2; i < len && data[i] != '\n' && n + 1 < (int)sizeof(line); i++) {
+        line[n++] = data[i] == '\t' || data[i] == '\r' ? ' ' : data[i];
+    }
+    line[n]     = '\0';
+    char *interp = line;
+    while (*interp == ' ') {
+        interp++;
+    }
+    char *arg = interp;
+    while (*arg != '\0' && *arg != ' ') {
+        arg++;
+    }
+    if (*arg != '\0') {
+        *arg++ = '\0';
+    }
+    while (*arg == ' ') {
+        arg++;
+    }
+    for (char *e = arg + strlen(arg); e > arg && e[-1] == ' '; e--) {
+        e[-1] = '\0';
+    }
+    if (interp[0] == '\0') {
+        ksnprintf(err, errcap, "a script that does not say what runs it (#!)");
+        return NULL;
+    }
+    if (depth >= 4) {
+        ksnprintf(err, errcap, "scripts that run scripts, too deep");
+        return NULL;
+    }
+    char ipath[VFS_PATH_MAX];
+    if (strchr(interp, '/') == NULL) {
+        ksnprintf(ipath, sizeof(ipath), "/bin/%s", interp);
+    } else if (vfs_absolute(interp, cwd, ipath, sizeof(ipath)) != VFS_OK) {
+        ksnprintf(err, errcap, "its interpreter %s cannot be found", interp);
+        return NULL;
+    }
+    char *nargv[ARGS_MAX];
+    int   k    = 0;
+    nargv[k++] = interp;
+    if (arg[0] != '\0') {
+        nargv[k++] = arg;
+    }
+    nargv[k++] = (char *)path;
+    for (int i = 1; i < argc && k < ARGS_MAX; i++) {
+        nargv[k++] = argv[i];
+    }
+    proc_t *p = spawn(parent, ipath, k, nargv, cwd, err, errcap, detached, depth + 1);
+    if (p == NULL && err[0] != '\0' && strncmp(err, "its interpreter", 15) != 0) {
+        char inner[96];
+        ksnprintf(inner, sizeof(inner), "%s", err);
+        ksnprintf(err, errcap, "its interpreter %s: %s", ipath, inner);
+    }
+    return p;
+}
+
+static proc_t *spawn(proc_t *parent, const char *path, int argc, char **argv, const char *cwd, char *err, size_t errcap,
+                     int detached, int depth)
 {
     char    *data;
     uint64_t len;
     if (vfs_read_file(path, NULL, &data, &len) != VFS_OK) {
         ksnprintf(err, errcap, "cannot be read");
         return NULL;
+    }
+    if (len >= 2 && data[0] == '#' && data[1] == '!') {
+        proc_t *p = spawn_script(parent, path, data, len, argc, argv, cwd, err, errcap, detached, depth);
+        kfree(data);
+        return p;
     }
     if (!elf_ok((const uint8_t *)data, len)) {
         kfree(data);
@@ -491,12 +571,12 @@ static proc_t *spawn(proc_t *parent, const char *path, int argc, char **argv, co
 
 proc_t *proc_spawn(const char *path, int argc, char **argv, const char *cwd, char *err, size_t errcap)
 {
-    return spawn(NULL, path, argc, argv, cwd, err, errcap, 0);
+    return spawn(NULL, path, argc, argv, cwd, err, errcap, 0, 0);
 }
 
 int proc_spawn_detached(const char *path, int argc, char **argv, const char *cwd, char *err, size_t errcap)
 {
-    const proc_t *p = spawn(NULL, path, argc, argv, cwd, err, errcap, 1);
+    const proc_t *p = spawn(NULL, path, argc, argv, cwd, err, errcap, 1, 0);
     return p != NULL ? p->pid : -1;
 }
 
@@ -981,7 +1061,7 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
             argv[argc++] = path;
         }
         char          err[96] = "";
-        const proc_t *k       = spawn(p, abs, argc, argv, p->cwd, err, sizeof(err), 0);
+        const proc_t *k       = spawn(p, abs, argc, argv, p->cwd, err, sizeof(err), 0, 0);
         return k != NULL ? k->pid : -2;
     }
     case SYS_WAIT: {
