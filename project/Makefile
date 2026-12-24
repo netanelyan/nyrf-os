@@ -291,7 +291,6 @@ $(BUILD)/userroot/bin/%: $(BUILD)/user/bin/%.o $(USER_LIB_OBJ) userland/user.ld
 	@mkdir -p $(dir $@)
 	$(USER_LINK) -o $@ $(USER_LIB_OBJ) $<
 
-<<<<<<< HEAD
 $(BUILD)/userroot/bin/python: $(call LANG_OBJ,python) $(USER_LIB_OBJ) userland/user.ld
 	@mkdir -p $(dir $@)
 	$(USER_LINK) -o $@ $(USER_LIB_OBJ) $(call LANG_OBJ,python)
@@ -300,10 +299,6 @@ $(BUILD)/userroot/bin/lua: $(call LANG_OBJ,lua) $(USER_LIB_OBJ) userland/user.ld
 	@mkdir -p $(dir $@)
 	$(USER_LINK) -o $@ $(USER_LIB_OBJ) $(call LANG_OBJ,lua)
 
--include $(patsubst %.o,%.d,$(call LANG_OBJ,python) $(call LANG_OBJ,lua))
-
-$(INITRD): $(ROOTFS_FILES) $(USER_BINS) $(CC_SRC_FILES)
-=======
 # Programs of more than one file: each directory userland/apps/<name>/ is
 # one program, /bin/<name>, made of every .c in it (a game, an
 # interpreter). Its headers are its own; it gets the same libc.
@@ -322,7 +317,6 @@ $(foreach a,$(USER_APPS),$(eval $(call USER_APP_RULE,$(a))))
 -include $(shell find $(BUILD)/user -name '*.d' 2>/dev/null)
 
 $(INITRD): $(ROOTFS_FILES) $(USER_BINS) $(USER_APP_BINS) $(CC_SRC_FILES)
->>>>>>> main
 	@mkdir -p $(BUILD) $(BUILD)/userroot
 	tar --format=ustar --owner=0 --group=0 -cf $@ -C rootfs . -C $(abspath $(BUILD)/userroot) .
 
