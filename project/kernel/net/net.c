@@ -16,6 +16,7 @@
 #include <kernel/serial.h>
 #include <kernel/string.h>
 #include <kernel/timer.h>
+#include <kernel/wifi.h>
 
 #define ETH_ARP 0x0806
 #define ETH_IP  0x0800
@@ -971,13 +972,17 @@ static void forget(void)
     net_wake();
 }
 
-/* Which card to use, with the lock held: the first with a link; else the
- * one in use; else the first there is. */
+/* Which card to use, with the lock held: the first with a link that is not
+ * Wi-Fi - a cable, or a phone, is a network someone plugged in on purpose -
+ * then Wi-Fi with a link; else the one in use; else the first there is. */
 static void choose(void)
 {
     nic_t *best = NULL;
-    for (int i = 0; i < ncards && best == NULL; i++) {
-        best = cards[i]->link(cards[i]) ? cards[i] : NULL;
+    for (int wifi = 0; wifi < 2 && best == NULL; wifi++) {
+        for (int i = 0; i < ncards && best == NULL; i++) {
+            const int is_wifi = strcmp(cards[i]->driver, "wifi") == 0;
+            best              = is_wifi == wifi && cards[i]->link(cards[i]) ? cards[i] : NULL;
+        }
     }
     const int link = best != NULL;
     if (best == NULL) {
@@ -1125,6 +1130,7 @@ void net_init_cards(int rtl8168)
     if (!found) {
         serial_puts("[net]   no network card on PCI (USB ones are looked for as they come)\n");
     }
+    wifi_init(rtl8168); /* a radio's card attaches once its station is up */
 }
 
 void net_info(net_info_t *out)
