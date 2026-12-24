@@ -608,6 +608,8 @@ static Type *typeof_spec(Token **rest, Token *t)
 }
 
 static Type *declarator(Token **rest, Token *t, Type *ty);
+static int   param_depth; /* reading a function's parameters */
+static int   param_outer; /* the next [ ] is a parameter's outermost: it can be of any size */
 
 static Type *func_params(Token **rest, Token *t, Type *ret)
 {
@@ -624,6 +626,10 @@ static Type *func_params(Token **rest, Token *t, Type *ret)
     int cap   = 8;
     f->params = xalloc(sizeof(Type *) * (size_t)cap);
     f->pnames = xalloc(sizeof(Token *) * (size_t)cap);
+    /* The parameters in a scope of their own while the list is read, so a
+     * later one can name an earlier: int f(int n, int a[n]). */
+    enter_scope();
+    param_depth++;
     while (!equal(t, ")")) {
         if (f->nparams > 0) {
             t = skip(t, ",");
@@ -645,7 +651,9 @@ static Type *func_params(Token **rest, Token *t, Type *ret)
             if (b == NULL) {
                 error_tok(t, "__auto_type is not allowed here");
             }
-            pt = declarator(&t, t, b);
+            param_outer = 1;
+            pt          = declarator(&t, t, b);
+            param_outer = 0;
         }
         Token *name = pt->name;
         if (pt->kind == TY_ARRAY) {
@@ -665,7 +673,16 @@ static Type *func_params(Token **rest, Token *t, Type *ret)
         }
         f->pnames[f->nparams]   = name;
         f->params[f->nparams++] = pt;
+        if (name != NULL) {
+            Obj *p      = new_obj(tok_name(name), pt);
+            p->is_local = 1;
+            p->is_param = 1;
+            p->used     = 1;
+            push_scope(p->name)->var = p;
+        }
     }
+    param_depth--;
+    leave_scope();
     *rest = skip(t, ")");
     return f;
 }
@@ -700,8 +717,16 @@ static Type *array_dims(Token **rest, Token *t, Type *ty)
     Node  *e  = conditional(&t, t);
     add_type(e);
     if (!is_const_expr(e)) {
+        if (param_depth > 0 && param_outer) {
+            /* int a[n] as a parameter is a pointer: its size goes unused */
+            t  = skip(t, "]");
+            param_outer = 0;
+            ty = type_suffix(rest, t, ty);
+            return array_of(ty, -1);
+        }
         error_tok(at, "an array's size must be a constant (cc has no variable-length arrays)");
     }
+    param_outer = 0;
     const long len = eval(e);
     if (len < 0) {
         error_tok(at, "an array of negative size");
@@ -738,6 +763,7 @@ static Type *declarator(Token **rest, Token *t, Type *ty)
     t = pointers(t, &ty);
     if (equal(t, "(") && !is_typename(t->next) && !equal(t->next, ")")) {
         /* ( declarator ) suffix: the inside applies to what the suffix makes. */
+        param_outer  = 0; /* (*m)[n]: the [n] is what m points at, which must have a size */
         Token *start = t;
         Type   dummy = { 0 };
         dummy.kind   = TY_INT;
@@ -2725,6 +2751,9 @@ static Node *primary(Token **rest, Token *t)
         *rest  = t->next;
         return new_var_node(s, t);
     }
+    if (equal(t, "_Generic")) {
+        return generic_selection(rest, t->next);
+    }
     if (t->kind != TK_IDENT || is_keyword(t)) {
         if (t->kind == TK_EOF) {
             error_tok(t, "an expression was expected at the end of the input");
@@ -2736,9 +2765,6 @@ static Node *primary(Token **rest, Token *t)
         if (b != NULL) {
             return b;
         }
-    }
-    if (equal(t, "_Generic")) {
-        return generic_selection(rest, t->next);
     }
     VarScope *v = find_var(t);
     if (v != NULL && v->is_enum) {

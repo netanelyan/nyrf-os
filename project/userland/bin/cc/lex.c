@@ -494,7 +494,7 @@ static Token *read_number(char *p, Token *like)
     if (q == p && digits != suf) {
         /* An integer's type: the first of its list that holds it (6.4.4.1). */
         if (big) {
-            warn_tok(t, "an integer constant too large for any type: its low 64 bits are used");
+            WARN(W_MISC, t, "an integer constant too large for any type: its low 64 bits are used");
         }
         Type *ty;
         if (base == 10) {
@@ -535,7 +535,7 @@ static Token *read_number(char *p, Token *like)
         error_tok(t, "'%.*s' is not a number C has", t->len, t->loc);
     }
     if (overflow) {
-        warn_tok(t, "a floating constant too large for its type: it is infinity");
+        WARN(W_MISC, t, "a floating constant too large for its type: it is infinity");
     }
     t->fval = d;
     t->ty   = is_float ? ty_float : is_long ? ty_ldouble : ty_double;
@@ -589,7 +589,7 @@ static int read_escape(char **pp, Token *where)
     case 'e': return 27;
     case '\\': case '\'': case '"': case '?': return *p;
     default:
-        warn_tok(where, "an unknown escape sequence '\\%c'", *p);
+        WARN(W_MISC, where, "an unknown escape sequence '\\%c'", *p);
         return *p;
     }
 }

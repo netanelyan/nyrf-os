@@ -539,10 +539,12 @@ static Token *subst(Macro *m, Arg *args)
             Token *r  = t->next->next;
             int    ri = param_index(m, r);
             Token *rt = ri >= 0 ? args[ri].tok : r;
-            if (rt->kind == TK_EOF) {
-                cur = cur->next = copy_token(lhs);
-            } else if (equal(lhs, ",") && ri == m->nparams && m->variadic) {
+            if (equal(lhs, ",") && ri == m->nparams && m->variadic) {
                 /* , ## __VA_ARGS__: the comma only if there are arguments */
+                if (rt->kind == TK_EOF) {
+                    t = r;
+                    continue;
+                }
                 cur = cur->next = copy_token(lhs);
                 for (Token *b = rt; b->kind != TK_EOF; b = b->next) {
                     cur = cur->next = copy_token(b);
@@ -550,6 +552,8 @@ static Token *subst(Macro *m, Arg *args)
                 }
                 t = r;
                 continue;
+            } else if (rt->kind == TK_EOF) {
+                cur = cur->next = copy_token(lhs);
             } else {
                 cur = cur->next = paste(lhs, rt);
                 if (ri >= 0) {
@@ -1007,7 +1011,7 @@ static Token *preprocess2(Token *t)
             if (is_err) {
                 error_soft(what, "#error %s", b.p);
             } else {
-                warn_tok(what, "#warning %s", b.p);
+                WARN(W_MISC, what, "#warning %s", b.p);
             }
             buf_free(&b);
             continue;
