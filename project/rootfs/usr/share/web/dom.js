@@ -77,7 +77,11 @@
         return { capture: !!opts.capture, once: !!opts.once, passive: !!opts.passive, signal: opts.signal || null };
     }
 
+    /* Called bare - addEventListener('load', f) in strict code - they are the window's, as in a browser. */
     function addEventListener(type, fn, opts) {
+        if (this == null) {
+            return addEventListener.call(G, type, fn, opts);
+        }
         if (fn == null) {
             return;
         }
@@ -103,6 +107,9 @@
     }
 
     function removeEventListener(type, fn, opts) {
+        if (this == null) {
+            return removeEventListener.call(G, type, fn, opts);
+        }
         const all = this[LISTENERS];
         const list = all && all[String(type)];
         if (!list) {
@@ -260,7 +267,7 @@
     }
 
     function dispatchEvent(ev) {
-        return dispatch(this, ev);
+        return dispatch(this == null ? G : this, ev);
     }
 
     class EventTarget {
@@ -1266,6 +1273,172 @@
         return out;
     }
     hide(G, 'structuredClone', (v) => structuredClone(v));
+
+    /* Typed arrays, approximately, while the engine has none: Arrays underneath, whose elements are
+     * made the type's on the way in - the constructor, from, set, fill - though not on every plain
+     * assignment. Enough for the lookup tables and byte strings libraries build (Vue's compiler,
+     * TextEncoder); not for code that counts on a Uint8Array wrapping 256 to 0 as it is written. */
+    if (typeof G.Uint8Array === 'undefined') {
+        class ArrayBuffer {
+            constructor(n) {
+                hide(this, '_bytes', new Array(Math.max(0, Math.floor(Number(n) || 0))).fill(0));
+            }
+            get byteLength() { return this._bytes.length; }
+            slice(a, b) {
+                const r = new ArrayBuffer(0);
+                r._bytes = this._bytes.slice(a, b);
+                return r;
+            }
+            static isView(v) { return !!(v && v._typed); }
+        }
+        hide(G, 'ArrayBuffer', ArrayBuffer);
+        const fround = (v) => v; /* no float32 rounding: the value as a double */
+        const kinds = [['Int8Array', 1, (v) => (v << 24) >> 24], ['Uint8Array', 1, (v) => v & 255],
+                       ['Uint8ClampedArray', 1, (v) => (v < 0 ? 0 : v > 255 ? 255 : Math.round(v))],
+                       ['Int16Array', 2, (v) => (v << 16) >> 16], ['Uint16Array', 2, (v) => v & 65535],
+                       ['Int32Array', 4, (v) => v | 0], ['Uint32Array', 4, (v) => v >>> 0],
+                       ['Float32Array', 4, (v) => fround(Number(v))], ['Float64Array', 8, (v) => Number(v)]];
+        for (const [name, size, conv] of kinds) {
+            const cv = (x) => conv(name.startsWith('Float') ? Number(x) : Number(x) || 0);
+            const C = { [name]: class extends Array {
+                constructor(a, offset, length) {
+                    super();
+                    let src = null, n = 0;
+                    if (a === undefined || typeof a === 'number') {
+                        n = Math.max(0, Math.floor(Number(a) || 0));
+                    } else if (a instanceof ArrayBuffer) {
+                        const off = Math.floor(Number(offset) || 0);
+                        n = length !== undefined ? length : Math.floor((a.byteLength - off) / size);
+                        src = size === 1 ? a._bytes.slice(off, off + n) : null;
+                    } else {
+                        src = Array.from(a);
+                        n = src.length;
+                    }
+                    for (let i = 0; i < n; i++) {
+                        this[i] = src ? cv(src[i]) : 0;
+                    }
+                    hide(this, '_typed', true);
+                    hide(this, '_buffer', a instanceof ArrayBuffer ? a : null);
+                }
+                get buffer() {
+                    if (!this._buffer) {
+                        const b = new ArrayBuffer(0);
+                        b._bytes = size === 1 ? Array.from(this) : new Array(this.length * size).fill(0);
+                        this._buffer = b;
+                    }
+                    return this._buffer;
+                }
+                get byteLength() { return this.length * size; }
+                get byteOffset() { return 0; }
+                set(src, offset) {
+                    const off = Math.floor(Number(offset) || 0);
+                    const a = Array.from(src);
+                    if (off + a.length > this.length) {
+                        throw new RangeError('offset is out of bounds');
+                    }
+                    for (let i = 0; i < a.length; i++) {
+                        this[off + i] = cv(a[i]);
+                    }
+                }
+                fill(v, a, b) { return super.fill(cv(v), a, b); }
+                subarray(a, b) { return this.slice(a, b); }
+                toString() { return Array.prototype.join.call(this, ','); }
+                static get [Symbol.species]() { return C; }
+            } }[name];
+            C.BYTES_PER_ELEMENT = size;
+            hide(C.prototype, 'BYTES_PER_ELEMENT', size);
+            hide(G, name, C);
+        }
+        class DataView {
+            constructor(buffer, offset, length) {
+                this.buffer = buffer;
+                this.byteOffset = Math.floor(Number(offset) || 0);
+                this.byteLength = length !== undefined ? length : buffer.byteLength - this.byteOffset;
+            }
+            _get(at, n, little, signed) {
+                const b = this.buffer._bytes;
+                let v = 0;
+                for (let i = 0; i < n; i++) {
+                    v = v * 256 + b[this.byteOffset + at + (little ? n - 1 - i : i)];
+                }
+                return signed && v >= 2 ** (8 * n - 1) ? v - 2 ** (8 * n) : v;
+            }
+            _set(at, n, v, little) {
+                const b = this.buffer._bytes;
+                v = Number(v) < 0 ? Number(v) + 2 ** (8 * n) : Number(v);
+                for (let i = 0; i < n; i++) {
+                    b[this.byteOffset + at + (little ? i : n - 1 - i)] = Math.floor(v / 2 ** (8 * i)) & 255;
+                }
+            }
+            getUint8(i) { return this._get(i, 1, false, false); }
+            getInt8(i) { return this._get(i, 1, false, true); }
+            getUint16(i, l) { return this._get(i, 2, l, false); }
+            getInt16(i, l) { return this._get(i, 2, l, true); }
+            getUint32(i, l) { return this._get(i, 4, l, false); }
+            getInt32(i, l) { return this._get(i, 4, l, true); }
+            setUint8(i, v) { this._set(i, 1, v, false); }
+            setInt8(i, v) { this._set(i, 1, v, false); }
+            setUint16(i, v, l) { this._set(i, 2, v, l); }
+            setInt16(i, v, l) { this._set(i, 2, v, l); }
+            setUint32(i, v, l) { this._set(i, 4, v, l); }
+            setInt32(i, v, l) { this._set(i, 4, v, l); }
+        }
+        hide(G, 'DataView', DataView);
+    }
+
+    class TextEncoder {
+        get encoding() { return 'utf-8'; }
+        encode(s) {
+            const out = [];
+            for (const ch of String(s === undefined ? '' : s)) {
+                let c = ch.codePointAt(0);
+                if (c >= 0xD800 && c < 0xE000) {
+                    c = 0xFFFD;
+                }
+                if (c < 0x80) {
+                    out.push(c);
+                } else if (c < 0x800) {
+                    out.push(0xC0 | (c >> 6), 0x80 | (c & 63));
+                } else if (c < 0x10000) {
+                    out.push(0xE0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+                } else {
+                    out.push(0xF0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+                }
+            }
+            return new G.Uint8Array(out);
+        }
+    }
+    class TextDecoder {
+        constructor(label) { this.encoding = lower(label || 'utf-8'); this.fatal = false; this.ignoreBOM = false; }
+        decode(b) {
+            if (b == null) {
+                return '';
+            }
+            const a = b instanceof G.ArrayBuffer ? b._bytes : Array.from(b);
+            if (this.encoding !== 'utf-8' && this.encoding !== 'utf8') {
+                return String.fromCharCode(...a);
+            }
+            let s = '';
+            for (let i = 0; i < a.length;) {
+                const c = a[i];
+                let cp = 0xFFFD, n = 1;
+                if (c < 0x80) {
+                    cp = c;
+                } else if (c >= 0xC2 && c < 0xE0 && (a[i + 1] & 0xC0) === 0x80) {
+                    cp = ((c & 31) << 6) | (a[i + 1] & 63), n = 2;
+                } else if (c >= 0xE0 && c < 0xF0 && (a[i + 1] & 0xC0) === 0x80 && (a[i + 2] & 0xC0) === 0x80) {
+                    cp = ((c & 15) << 12) | ((a[i + 1] & 63) << 6) | (a[i + 2] & 63), n = 3;
+                } else if (c >= 0xF0 && c < 0xF5 && (a[i + 1] & 0xC0) === 0x80 && (a[i + 2] & 0xC0) === 0x80 && (a[i + 3] & 0xC0) === 0x80) {
+                    cp = ((c & 7) << 18) | ((a[i + 1] & 63) << 12) | ((a[i + 2] & 63) << 6) | (a[i + 3] & 63), n = 4;
+                }
+                s += String.fromCodePoint(cp);
+                i += n;
+            }
+            return s;
+        }
+    }
+    hide(G, 'TextEncoder', TextEncoder);
+    hide(G, 'TextDecoder', TextDecoder);
 
     const crypto = {
         getRandomValues(a) {
