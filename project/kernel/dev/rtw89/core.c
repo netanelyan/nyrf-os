@@ -525,6 +525,14 @@ out:
     rtw89_core_rx_flush_pending(rtwdev, desc_info, &phy_ppdu);
 }
 
+/* The frames still waiting for their PPDU's status go up without it:
+ * before a change of channel, so that they go up as received on the old
+ * one. */
+void rtw89_core_rx_flush_nyrf(struct rtw89_dev *rtwdev)
+{
+    rtw89_core_rx_flush_pending(rtwdev, NULL, NULL);
+}
+
 /* One packet off the receive ring, its receive descriptor parsed; data
  * and len are the packet after the descriptor. */
 void rtw89_core_rx_nyrf(struct rtw89_dev *rtwdev, struct rtw89_rx_desc_info *desc_info,

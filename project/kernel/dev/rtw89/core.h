@@ -866,6 +866,7 @@ void rtw89_btc_ntfy_wl_rfk(struct rtw89_dev *rtwdev, u8 phy_map, enum btc_wl_rfk
 /* core.c */
 int  rtw89_core_rx_init(struct rtw89_dev *rtwdev);
 void rtw89_core_rx_nyrf(struct rtw89_dev *rtwdev, struct rtw89_rx_desc_info *desc_info, u8 *data, u32 len);
+void rtw89_core_rx_flush_nyrf(struct rtw89_dev *rtwdev);
 void rtw89_core_query_rxdesc(struct rtw89_dev *rtwdev, struct rtw89_rx_desc_info *desc_info, u8 *data,
                              u32 data_offset);
 

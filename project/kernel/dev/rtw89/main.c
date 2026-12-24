@@ -918,6 +918,7 @@ static int op_set_channel(wifi_radio_t *r, int band, int channel)
     }
     /* what was received on the old channel goes up as received there */
     rtw89_pci_poll_rx(rtwdev, 128);
+    rtw89_core_rx_flush_nyrf(rtwdev);
     if (!have_bssid)
         scan_start(rtwdev);
     ret = set_channel(rtwdev, b, (u8)channel);
