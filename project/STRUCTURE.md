@@ -111,8 +111,15 @@ project/
     └── link.ld                   loaded at 0x100000, linked at
                                   0xFFFFFFFF80100000; section layout
 tools/                            check.py (the make check harness), bdf2c.py, homefs.py (reads home.img)
+tools/pixfont2c.py                pixel TrueType fonts into bitmaps (Last Ember's Tiny5 and Jersey 15)
 rootfs/                           the initrd: /etc/nyshrc, /home/root, the fonts
 userland/                         user programs: lib/ (crt0, libc), bin/ (into /bin)
+userland/apps/lastember/          Last Ember, the survival game (/bin/lastember): game.c the
+                                  simulation, world.c the island, data.c the balance tables,
+                                  render.c and sprites.c the drawing, canvas.c a small Canvas 2D,
+                                  pixel.c the pixel-art compositor, ui.c the HUD and menus,
+                                  audio.c the synthesiser, font.c the pixel fonts, main.c the
+                                  window, input and loop
 ```
 
 ## Read them in this order
