@@ -123,6 +123,13 @@ project/
     ├── web/html.c                HTML: tokenizer, tree building, entities
     ├── web/css.c                 CSS: selectors, cascade, var(), @media
     ├── web/layout.c              boxes, lines, lists, tables, images, fields
+    ├── web/script.c, script.h    pages' scripts: their task, the page lock, input and
+    │                             request rings, fetch tasks, the console (no SSE)
+    ├── web/dom.c                 the DOM for scripts, selectors, the script task's
+    │                             event loop (built with SSE)
+    ├── js/                       the JavaScript engine (built with SSE): js_parse.c,
+    │                             js_compile.c, js_vm.c, js_obj.c, js_rt.c (heap,
+    │                             collector), js_regexp.c, js_num.c, js_lib_*.c
     ├── gui/gui.c                 the compositor: damage, layers, the desktop task
     ├── gui/wm.c                  windows: focus, frames, drag, resize, snap, animation
     ├── gui/desktop.c             wallpapers, the top bar, the dock, toasts
@@ -159,11 +166,16 @@ tools/                            check.py (the make check harness), drive.py (a
                                   uninstall-windows.ps1, install-linux.sh; test/:
                                   host tests of the RTL8168 driver (a simulated
                                   chip), the HID parser and gestures, and the ACPI
-                                  search for I2C devices
+                                  search for I2C devices; webtest/: pages that prove
+                                  scripts run in Web; sse_check.py: only script.c
+                                  enters SSE code
 tools/pixfont2c.py                pixel TrueType fonts into bitmaps (Last Ember's Tiny5 and Jersey 15)
 packages/                         a directory a package: PKG, src/, files/, icon.png (make packages)
-rootfs/                           the initrd: /etc/nyshrc, /home/root, the fonts
-userland/                         user programs: lib/ (crt0, libc, math, gui), bin/ (into /bin),
+rootfs/                           the initrd: /etc/nyshrc, /home/root, the fonts;
+                                  /usr/share/web/dom.js (the browser's objects for
+                                  scripts), /usr/share/js-tests (js -t)
+userland/                         user programs: lib/ (crt0, libc, math, gui), bin/ (into /bin;
+                                  bin/js.c is the js command, on kernel/js/'s files),
                                   apps/<name>/ (a program of several files), include/gui.h (windows)
 userland/apps/lastember/          Last Ember, the survival game (/bin/lastember): game.c the
                                   simulation, world.c the island, data.c the balance tables,

@@ -98,6 +98,7 @@ static item_t *add(page_t *p, int kind)
     it->kind  = (uint8_t)kind;
     it->link  = -1;
     it->image = -1;
+    it->node  = p->layout_el; /* scripts: the element a click on it lands on */
     return it;
 }
 
@@ -431,7 +432,7 @@ static void text(lctx_t *x, flow_t *f, const style_t *s, const char *t)
             /* Tabs to the next of every eight columns: in a copy, in the arena. */
             if (e > p) {
                 if (memchr_simple(p, '\t', (size_t)(e - p))) {
-                    char  *buf = arena_alloc(&x->p->arena, (size_t)(e - p) * 8 + 1);
+                    char  *buf = arena_alloc(&x->p->layout_arena, (size_t)(e - p) * 8 + 1);
                     size_t o   = 0;
                     for (const char *c = p; c < e && buf != NULL; c++) {
                         if (*c == '\t') {
@@ -475,7 +476,7 @@ static void text(lctx_t *x, flow_t *f, const style_t *s, const char *t)
     }
     /* Normal text: every run of white space is one space. */
     const size_t len = strlen(t);
-    char        *buf = arena_alloc(&x->p->arena, len + 1);
+    char        *buf = arena_alloc(&x->p->layout_arena, len + 1);
     if (buf == NULL) {
         return;
     }
@@ -737,8 +738,17 @@ static void flow(lctx_t *x, node_t *n, flow_t *f)
             finish_line(x, f, lh);
             break;
         }
-        case TAG_IMG: image(x, f, ch); break;
-        case TAG_INPUT: case TAG_BUTTON: case TAG_SELECT: case TAG_TEXTAREA: field(x, f, ch); break;
+        case TAG_IMG: case TAG_INPUT: case TAG_BUTTON: case TAG_SELECT: case TAG_TEXTAREA: {
+            node_t *outer = x->p->layout_el;
+            x->p->layout_el = ch;
+            if (ch->tag == TAG_IMG) {
+                image(x, f, ch);
+            } else {
+                field(x, f, ch);
+            }
+            x->p->layout_el = outer;
+            break;
+        }
         case TAG_WBR: break;
         default: {
             const int saved = x->link;
@@ -780,7 +790,10 @@ static void flow(lctx_t *x, node_t *n, flow_t *f)
                 begin_item(f, x);
                 f->x += lead;
             }
+            node_t *outer = x->p->layout_el;
+            x->p->layout_el = ch;
             flow(x, ch, f);
+            x->p->layout_el = outer;
             if (trail > 0 && trail < 200 && f->any) {
                 f->x += trail;
             }
@@ -829,7 +842,7 @@ static void marker(lctx_t *x, const style_t *s, int content_left, int first_item
         }
     }
     if (s->list == LS_DECIMAL || s->list == LS_ALPHA || s->list == LS_ROMAN) {
-        char *buf = arena_alloc(&p->arena, 16);
+        char *buf = arena_alloc(&p->layout_arena, 16);
         if (buf == NULL) {
             return;
         }
@@ -899,6 +912,8 @@ static int layout_block(void *xv, node_t *n, int left, int top, int avail, int l
         x->depth--;
         return 0;
     }
+    node_t *outer_el = p->layout_el;
+    p->layout_el     = n;
     const int ml = st->margin[3] == LEN_AUTO ? 0 : st->margin[3];
     const int mr = st->margin[1] == LEN_AUTO ? 0 : st->margin[1];
     int       w  = avail - ml - mr;
@@ -1012,6 +1027,10 @@ static int layout_block(void *xv, node_t *n, int left, int top, int avail, int l
             p->bg = st->bg;
         }
     }
+    /* Scripts: where this block is, for getBoundingClientRect (dom.c). */
+    n->bx = box_left, n->by = top, n->bw = w, n->bh = h;
+    n->bgen       = p->layout_gen;
+    p->layout_el  = outer_el;
     x->depth--;
     return h;
 }
@@ -1650,6 +1669,10 @@ static int table(lctx_t *x, node_t *tbl, int left, int top, int width)
 
 void layout_page(page_t *p, int width)
 {
+    /* The last layout's text goes with it: nothing points into it once its items are replaced. */
+    arena_free(&p->layout_arena);
+    p->layout_gen++;
+    p->layout_el = NULL;
     p->nitems = 0;
     p->nlinks = 0;
     p->bg     = 0;

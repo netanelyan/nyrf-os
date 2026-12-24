@@ -71,6 +71,9 @@ void sched_init(void);
  * name is kept as a pointer, so pass a literal. Returns the task's id, which
  * is never 0 (main's), or -1 if memory ran out. */
 int sched_create(const char *name, task_entry_t entry, void *arg, uint32_t priority);
+/* The same with a stack of stack_size bytes (at least the usual 64 KiB):
+ * for a task that runs something deep, like a page's scripts. */
+int sched_create_sized(const char *name, task_entry_t entry, void *arg, uint32_t priority, uint32_t stack_size);
 
 /* Goes to the back of the queue for the caller's own priority. */
 void sched_yield(void);
@@ -142,6 +145,12 @@ void sched_exit(void) __attribute__((noreturn));
  * CPUs. 0 if there was no memory. */
 void sched_fpu_boot(void);
 int  sched_fpu_init(void);
+/* A kernel task's own x87 and SSE registers, loaded whenever it runs, for
+ * the code compiled with SSE (the JavaScript engine): 0 if no memory. See
+ * the FPU section of sched.c for why it is safe. sched_fpu_mine() says
+ * whether the calling task has them, for the checks before that code. */
+int  sched_fpu_kernel(void);
+int  sched_fpu_mine(void);
 
 /* For a task that has to do something every so many ticks, like a frame of a
  * game. sched_set_period() makes now the start of the first period. Each

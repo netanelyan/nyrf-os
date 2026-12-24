@@ -1,0 +1,8 @@
+{"planets": [
+  {"name": "Mercury", "moons": 0, "day": 4222.6},
+  {"name": "Venus", "moons": 0, "day": 2802},
+  {"name": "Earth", "moons": 1, "day": 24},
+  {"name": "Mars", "moons": 2, "day": 24.7},
+  {"name": "Jupiter", "moons": 95, "day": 9.9},
+  {"name": "Saturn", "moons": 146, "day": 10.7}
+]}

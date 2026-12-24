@@ -1,0 +1,34 @@
+async returns promise: true
+sync after main(): "first line"
+awaited value: 42
+caught async throw: "async boom"
+throws returns rejected promise: "rejected: async boom"
+await non-promise: "5strnull"
+await thenable: "thenable"
+async arrow: 42
+async expression arrow: "expr"
+async method: {"id":7,"calls":1}
+async method again: {"id":8,"calls":2}
+object async method: "obj method function"
+await in for-of (sequential): [3,1,2]
+parallel with Promise.all: [30,10,20]
+await in classic for: 10
+await in while: 3
+async map callback: [1,4,9]
+async reduce sequential: [1,2,3]
+await Promise.all rejection: "RangeError"
+allSettled with async fns: "rejected,fulfilled"
+async finally ran: "yes"
+try/catch/finally in async: "caught inner"
+finally with await keeps return: "try"
+nested async: "deep"
+rethrow: "wrapped: async boom"
+return promise is unwrapped: "returned promise"
+timeout wins: "timeout"
+value wins: "fast"
+retry: "succeeded on 3"
+retry exhausted: "fail 2"
+pool results: [1,2,3,4,5,6,7]
+pool max concurrency: 3
+async function name and type: "asyncArrow [object AsyncFunction]"
+main: "main done"

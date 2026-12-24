@@ -9,7 +9,9 @@
  * and a new task is started by building the frame it would have had if it had
  * been interrupted just before its first instruction.
  *
- * No floating point state is saved, because the kernel is compiled without it.
+ * Floating point: see the FPU section below. The kernel is compiled without
+ * it, but programs have it, and so do the few kernel tasks that run the
+ * JavaScript engine.
  */
 
 #include <kernel/idt.h>
@@ -65,6 +67,8 @@ typedef struct task {
     const char        *name;
     void              *fpu;        /* a program's x87 and SSE registers, FXSAVE's 512 bytes; NULL for the kernel's own */
     int                fpu_cpu;    /* the CPU whose registers hold them now, or -1 */
+    uint8_t            kfpu;       /* a kernel task with registers of its own: loaded whenever it runs */
+    uint32_t           stack_size;
 
     /* Blocking. A task waiting with a timeout is on its wait queue through
      * wnext and in the wheel through next at the same time; whichever comes
@@ -346,7 +350,38 @@ void sched_tick(void)
  * a CPU's hold the state of the last program that ran on it, for as long as
  * no other program does. A program's are saved when it leaves a CPU, and
  * loaded when it comes to one unless that CPU's still hold its latest:
- * a system call's trip to CPU 0 and back costs one FXSAVE. */
+ * a system call's trip to CPU 0 and back costs one FXSAVE.
+ *
+ * Kernel tasks with registers. The JavaScript engine (kernel/js/) and the
+ * DOM (kernel/web/dom.c) are the one part of the kernel compiled with SSE,
+ * since a script's numbers are doubles; the task that runs a page's scripts
+ * calls sched_fpu_kernel() before it touches them, and from then on is
+ * treated as a program would be, except that its registers are loaded
+ * whenever it is switched to, not only on the way to ring 3 (kfpu). Why
+ * that is safe, path by path:
+ *
+ *   - fpu_holder[cpu] is whose state the registers hold. Every switch on
+ *     CPU 0 starts with fpu_leave(prev): if prev is the holder, its
+ *     registers are saved. So whenever a task without registers runs, the
+ *     registers are the holder's, saved; nothing it does can change them,
+ *     because nothing it runs is compiled with SSE.
+ *   - The tick, or any interrupt, arriving while a kfpu task is in the
+ *     middle of SSE code: the interrupt path - isr.asm, the handlers, the
+ *     scheduler - is general-regs-only, so the vector registers are still
+ *     the task's when sched_switch() saves them in fpu_leave().
+ *   - A program in a system call on CPU 0 while workers run: its state is
+ *     not loaded (the condition below), and its kernel side uses none. If
+ *     a kfpu task ran in between, the holder is that task, so the program's
+ *     return to ring 3 - here (sched_to_user) or on a worker - finds the
+ *     holder is not itself and loads its own.
+ *   - Workers run only programs; kernel tasks, kfpu ones included, run on
+ *     CPU 0 alone, so fpu_holder[0] is the only entry they ever take.
+ *   - Interrupt handlers never call into the engine: its entry points live
+ *     on the script task, and kernel/web/script.c checks sched_fpu_mine()
+ *     before each, halting if a task without registers ever gets there.
+ *
+ * The cost when no script runs is the kfpu test below; when one does, a
+ * switch to or from its task is an FXSAVE and an FXRSTOR, 512 bytes each. */
 
 static task_t *fpu_holder[SMP_MAX_CPUS];
 
@@ -364,6 +399,25 @@ static void fpu_enter(task_t *t, int cpu)
         fpu_holder[cpu] = t;
         t->fpu_cpu      = cpu;
     }
+}
+
+int sched_fpu_kernel(void)
+{
+    if (current->fpu == NULL && !sched_fpu_init()) {
+        return 0;
+    }
+    /* The registers are this task's from now on: loaded at once (whoever
+     * held them was saved when it last left), and at every switch back. */
+    const uint64_t flags = irq_save();
+    current->kfpu = 1;
+    fpu_enter(current, 0);
+    irq_restore(flags);
+    return 1;
+}
+
+int sched_fpu_mine(void)
+{
+    return current != NULL && current->kfpu && current->fpu != NULL && fpu_holder[0] == current;
 }
 
 int sched_fpu_init(void)
@@ -416,7 +470,7 @@ interrupt_frame_t *sched_switch(interrupt_frame_t *frame)
          * workers, one on CPU 0 is in the kernel, and goes back to ring 3 on
          * a worker (sched_to_user). */
         fpu_leave(prev, 0);
-        if (sched_workers == 0 || (current->frame->cs & 3) == 3) {
+        if (sched_workers == 0 || (current->frame->cs & 3) == 3 || current->kfpu) {
             fpu_enter(current, 0);
         }
         if (prev == idle_task) {
@@ -635,12 +689,19 @@ static void task_start(task_entry_t entry, void *arg)
 
 int sched_create(const char *name, task_entry_t entry, void *arg, uint32_t priority)
 {
+    return sched_create_sized(name, entry, arg, priority, STACK_SIZE);
+}
+
+int sched_create_sized(const char *name, task_entry_t entry, void *arg, uint32_t priority, uint32_t stack_size)
+{
     if (priority >= SCHED_PRIORITIES) {
         sched_fatal("no such priority", name);
     }
+    /* 16 bytes short of whole pages, as STACK_SIZE is, for the heap's header. */
+    const uint32_t size = stack_size <= STACK_SIZE + 16 ? STACK_SIZE : stack_size - 16;
 
     task_t  *t     = kzalloc(sizeof(task_t));
-    uint8_t *stack = kmalloc(STACK_SIZE);
+    uint8_t *stack = kmalloc(size);
     if (t == NULL || stack == NULL) {
         kfree(t);
         kfree(stack);
@@ -650,12 +711,12 @@ int sched_create(const char *name, task_entry_t entry, void *arg, uint32_t prior
     /* Every word marked, so that sched_snapshot() can tell how deep the
      * stack has ever been used: the first word from the bottom that still
      * holds the mark is the high-water line. */
-    memset(stack, (int)(STACK_FILL & 0xFF), STACK_SIZE);
+    memset(stack, (int)(STACK_FILL & 0xFF), size);
 
     /* System V expects RSP to be 8 below a multiple of 16 on entry to a
      * function, where a call would have left it after pushing the return
      * address. That slot stays zero: task_start never returns. */
-    const uint64_t     top = (uint64_t)(uintptr_t)(stack + STACK_SIZE) & ~15ULL;
+    const uint64_t     top = (uint64_t)(uintptr_t)(stack + size) & ~15ULL;
     t->stack_top             = top;
     interrupt_frame_t *f   = (interrupt_frame_t *)(uintptr_t)(top - 16) - 1;
 
@@ -676,6 +737,7 @@ int sched_create(const char *name, task_entry_t entry, void *arg, uint32_t prior
     t->frame        = f;
     t->priority     = priority;
     t->stack        = stack;
+    t->stack_size   = size;
     t->name         = name;
     t->created_tick = timer_ticks();
 
@@ -1254,10 +1316,10 @@ static uint32_t stack_used(const task_t *t)
     }
     const uint64_t *w = (const uint64_t *)t->stack;
     uint32_t        i = 0;
-    while (i < STACK_SIZE / 8 && w[i] == STACK_FILL) {
+    while (i < t->stack_size / 8 && w[i] == STACK_FILL) {
         i++;
     }
-    return (uint32_t)(STACK_SIZE - i * 8);
+    return (uint32_t)(t->stack_size - i * 8);
 }
 
 int sched_snapshot(task_info_t *out, int max)

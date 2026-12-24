@@ -1,0 +1,98 @@
+7 % 3: 1
+-7 % 3: -1
+7 % -3: 1
+5.5 % 2: 1.5
+-7 % 7 is -0: true
+5 % 0: NaN
+Infinity % 2: NaN
+2 % Infinity: 2
+2 ** 10: 1024
+2 ** -1: 0.5
+2 ** 3 ** 2: 512
+(2 ** 3) ** 2: 64
+(-2) ** 3: -8
+-(2 ** 2): -4
+NaN ** 0: 1
+10 / 4: 2.5
+1 / 0: Infinity
+-1 / 0: -Infinity
+0 / 0: NaN
+0 * -1 is -0: true
++'42': 42
++'': 0
++' 12 ': 12
++'1e3': 1000
++'0x1F': 31
++'abc': NaN
++true: 1
++null: 0
++undefined: NaN
++[]: 0
++[5]: 5
++[1,2]: NaN
+-'5': -5
+- -3: 3
+x++: 5
+after x++: 6
+++x: 7
+x--: 7
+--x: 5
+o.n++: 1
+++o.n: 3
+o.n: 3
+o[key] += 10: 13
+array element ops: "9,21,60"
+arr2[idx++] += 100: "101,2,3 idx=1"
+string ++: 6
+typeof after ++: "number"
+undefined++: NaN
+null++: 1
+1 + 2 * 3: 7
+(1 + 2) * 3: 9
+10 - 2 - 3: 5
+2 * 3 % 4: 2
+100 / 10 / 5: 2
+1 < 2 < 3: true
+3 > 2 > 1: false
+!1 + 1: 1
+typeof 1 + 2: "number2"
+1 + - + + + - + 1: 2
+1 - -1: 2
+2 + 3 + '4' + 5: "545"
+'1' + 2 + 3: "123"
+1 + 2 + '3': "33"
+'3' - 1: 2
+'3' * '4': 12
+'10' / '4': 2.5
+'a' * 1: NaN
+[] + []: ""
+[] + {}: "[object Object]"
+[1,2] + [3]: "1,23"
+({}) + 'x': "[object Object]x"
+null + 1: 1
+undefined + 1: NaN
+true + true: 2
+'a' + null: "anull"
+'a' + undefined: "aundefined"
+1.5 + '1': "1.51"
+valueOf used by +: 43
+toString used by concat: "v=T"
+valueOf beats toString in +: "1"
+template uses toString: "2"
+array in concat: "list: 1,2,3,,,4"
+'10' < '9': true
+'10' < 9: false
+'abc' < 'abd': true
+'abc' < 'ab': false
+'B' < 'a': true
+null >= 0: true
+null > 0: false
+null == 0: false
+undefined >= 0: false
+NaN < 1: false
+NaN >= 1: false
+[2] > 1: true
+'a' < 1: false
+true > false: true
+Infinity > 1e308: true
+-Infinity < -1e308: true

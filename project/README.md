@@ -855,6 +855,39 @@ At 1246x612, the window the desktop gives it, a day frame is 6-8 ms of work
 and a night with a camp and a pack of wolves 12-14 ms, of which 3-6 ms is
 the kernel copying the frame into the window, so it holds 60 frames a
 second on an otherwise quiet machine.
+### js: JavaScript on nyrf
+
+[`kernel/js/`](kernel/js/) is a JavaScript engine of our own, freestanding:
+the same files build into the kernel (for Web) and into `/bin/js`, and
+reach the outside world only through a small host interface
+([`include/kernel/js.h`](include/kernel/js.h)) - memory, clocks, the time
+zone, printing, random bits. A lexer that knows when a `/` starts a
+regular expression; a recursive-descent parser to a tree; a resolver that
+puts each variable in a slot, or in a box when a closure captures it; a
+compiler to a stack bytecode whose stack depth it checks on every path;
+and a VM whose calls from JavaScript to JavaScript do not recurse in C, so
+deep recursion is a RangeError, not a crash. Values are NaN-boxed in 64
+bits. Each realm has a heap of its own, collected by mark and sweep at
+safe points, and freed whole with the realm.
+
+The language is ES5 with most of what came after: `let` and `const`,
+arrows, classes (fields, private names, static blocks, getters, `super`),
+destructuring, default, rest and spread, template literals, `for-of`,
+iterators and generators, `async`/`await` and async generators, `?.`,
+`??`, `**`, symbols, `Map`, `Set`, `WeakMap`, promises with microtasks,
+`JSON`, `Date` with the time zone, `Math`, a backtracking regular
+expression engine of its own (named groups, lookbehind, `u`, `y`, `s`),
+and errors with stacks and line numbers. Numbers print as the shortest
+string that reads back (Grisu2, with an exact fallback). A budget and an
+interrupt hook stop a script that will not end.
+
+`js file.js` runs a script, `js -e 'code'` some code, and `js` alone is a
+REPL. `js -t` runs [`/usr/share/js-tests/`](rootfs/usr/share/js-tests/):
+44 files, 2539 checks whose expected output came from Node, under virtual
+time. 2536 pass, on the host and on nyrf (in under half a second); the three that fail
+are one Grisu2 tie and two places where a regular expression without `u`
+should see an astral character as two units. jQuery, React, lodash, d3,
+three.js, Babel and the TypeScript compiler (3 MB) all parse.
 
 ### Every CPU
 
@@ -1198,10 +1231,99 @@ page in `~/.config/bookmarks`, and the start page shows what is kept.
 
 It depends on no one's service. The start page is its own, and searches go
 to DuckDuckGo's plain-HTML edition, which needs no script and keeps no
-history. There is no JavaScript, no cookie store, and nothing is written
-about where it has been. Pages built for script engines (single-page apps)
-show what their HTML has, which is often little. Wikipedia, Hacker News,
-DuckDuckGo, Lobsters, text-only news sites and documentation read well.
+history. There is no cookie store, and nothing is written about where it
+has been. Wikipedia, Hacker News, DuckDuckGo, Lobsters, text-only news
+sites and documentation read well.
+
+### Scripts
+
+Pages' scripts run on nyrf's own JavaScript engine (below, under
+Programs), inside the kernel, on a task of the page's own. The pieces:
+
+- **The task** ([`kernel/web/script.c`](kernel/web/script.c)): a page with
+  a script (or an `on...` attribute) gets "web-js", at the shell's
+  priority, with a 512 KiB stack and x87/SSE registers of its own. It runs
+  the page's scripts while the page loads, after its styles and before its
+  first layout, so the first thing drawn is what the scripts made. Then it
+  lives on as the page's event loop, asleep until there is input, a timer,
+  an answer to a request, or the page is let go.
+- **The lock.** The desktop and the script task share the page. The
+  desktop holds a lock on it while it draws it, handles input and ticks;
+  the script task holds it while scripts run. The engine calls back every
+  thousand or so steps, and if the desktop is waiting, the lock is handed
+  over and taken back, so the desktop waits for one step of a script,
+  never for a whole one; a script that runs 8 s without returning is
+  stopped. Clicks, keys and the scripts' requests (go there, submit this,
+  scroll) cross in two rings, and `fetch()` goes out on a plain kernel
+  task, so no request blocks the page. Letting a page go - a new address,
+  a closed tab - never waits: the task stops the script even mid-loop,
+  frees the realm, waits for its requests, and frees the page.
+- **The DOM** ([`kernel/web/dom.c`](kernel/web/dom.c)): the tree the HTML
+  parser built, as scripts see it. The same node is always the same
+  object. Node, Element, Text and the document with what pages use of
+  them; attributes; inserting, removing and cloning; `innerHTML` and
+  `outerHTML` through the same parser; `innerText`; a selector engine of
+  its own for `querySelector`, `matches` and `closest` (every combinator,
+  attributes, `:nth-child`, `:not`, `:is`, `:has`, `:checked` and more);
+  `style` and `dataset` as objects whose every property is the element's;
+  form fields; where a box was laid out (`getBoundingClientRect`,
+  `offsetWidth`); `getComputedStyle`. Scripts run in document order, the
+  deferred ones last; `<script src>` is fetched while the page loads, and
+  scripts added later run when they arrive. After a change the page is
+  styled and laid out again, at most once a frame, and `<noscript>` is
+  hidden.
+- **The browser's objects** ([`rootfs/usr/share/web/dom.js`](rootfs/usr/share/web/dom.js)),
+  in JavaScript, run in each page's realm first: events (capture, target,
+  bubble, `once`, `passive`, `on...` attributes and properties), what a
+  click or a key does once the handlers have let it (follow the link,
+  validate and submit the form, toggle the box, Enter in a field), timers
+  and `requestAnimationFrame`, `fetch`, `XMLHttpRequest`, `URL`,
+  `location` and `history`, `localStorage` (kept per origin in
+  `~/.config/web/storage/`) and `sessionStorage`, cookies, `navigator`,
+  `matchMedia`, the observers, `MessageChannel`, `atob`,
+  `structuredClone`, `TextEncoder`.
+
+F12 shows the page's console over the bottom of the page; every line also
+goes to the serial log as `[web] console.log: ...`. Scripts can be turned
+off in `~/.config/web/scripts`: a line `off` for every page, or `off
+example.com` for a site and its subdomains.
+
+**Floating point in the kernel.** The rest of the kernel is built with
+`-mgeneral-regs-only`, so it never touches x87 or SSE registers, and the
+scheduler saves them only for programs. JavaScript numbers are doubles, so
+`kernel/js/*.c` and `dom.c` alone are built with SSE. A task that calls
+`sched_fpu_kernel()` gets a save area and is marked: its registers are then
+loaded whenever it is switched to, not only on the way back to ring 3. The
+argument, path by path, is in the comment above the FPU section of
+[`kernel/sched/sched.c`](kernel/sched/sched.c): kernel tasks run only on
+CPU 0, where the registers belong to one task at a time; a tick in the
+middle of SSE code switches through `sched_switch`, which saves them first;
+interrupt handlers are general-registers-only, so they cannot disturb
+them; and the one door into SSE code, `dom_main`, is only called by
+`script.c` after it has made sure of the registers.
+[`tools/sse_check.py`](tools/sse_check.py) checks that last part on the
+objects: of all the kernel's objects, only `script.c` calls into SSE code,
+and only through `dom_main`.
+
+**What it was tried on.** [`tools/webtest/`](tools/webtest/), served from the
+host and opened at `http://10.0.2.2:8811/` with `drive.py --net`: a
+counter, a todo list kept in localStorage, tabs, a form whose validation
+blocks posting, `fetch()` and `XMLHttpRequest`, a `setInterval` clock and a
+`requestAnimationFrame` animation (56 frames a second), each clicked
+through with screenshots before and after; `selftest.html` runs 56 checks
+of the DOM, events, timers and requests, and all 56 pass. React 18 and
+jQuery 3.7, loaded from cdnjs, render and handle clicks. On Wikipedia the
+scripts run (its contents list folds as it does in a browser, and it keeps
+its settings in localStorage); with `off wikipedia.org` the page is as it
+was. Hacker News and example.com run clean. DuckDuckGo's own page runs
+until it needs its module scripts, and then sends the browser to its HTML
+edition itself.
+
+What is missing: `Proxy` and `with` (so Vue 3, which compiles templates
+with both, does not start), module scripts, real typed arrays (an
+approximation in dom.js serves the tables libraries build), pictures that
+scripts add after load, canvas and media, and Shadow DOM. Layout after a
+change is the whole page's, which is what an animation costs.
 
 ## The desktop
 
@@ -1692,6 +1814,10 @@ a calibration error that a 10 ms window cannot.
 | `kernel/arch/x86_64/smp.c`, `ap_boot.asm` | the other CPUs: started, and given programs |
 | `userland/` | the C library and the programs in `/bin` |
 | `kernel/web/html.c`, `css.c`, `layout.c` | the web engine: tree, styles, boxes |
+| `kernel/web/script.c`, `dom.c` | pages' scripts: their task, the lock and the rings; the DOM |
+| `rootfs/usr/share/web/dom.js` | the browser's objects for scripts: events, timers, fetch, location, storage |
+| `kernel/js/*.c`, `include/kernel/js.h` | the JavaScript engine: parser, compiler, VM, collector, built-ins |
+| `userland/bin/js.c` | `js`: scripts, a REPL, and the test runner |
 | `kernel/net/*.c`, `kernel/lib/crypto.c`, `pubkey.c` | the network stack and its cards (e1000, RTL8168), TLS 1.3 and 1.2, certificates |
 | `kernel/gui/gui.c`, `wm.c`, `desktop.c` | the compositor; windows; wallpaper, top bar, dock, toasts |
 | `kernel/gui/launcher.c`, `icons.c`, `widgets.c` | the launcher; icons; the pieces apps share |

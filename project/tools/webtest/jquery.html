@@ -1,0 +1,26 @@
+<!doctype html>
+<html><head><title>jQuery</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.7.1/jquery.min.js"></script>
+<style>
+body { font-family: sans-serif; margin: 0; padding: 30px; color: #20232b }
+.box { padding: 14px; margin: 8px 0; background: #e4e6ec; width: 400px }
+.box.hot { background: #ffd54f }
+</style></head>
+<body>
+<h1>jQuery, from cdnjs</h1>
+<p id="v">jQuery has not run.</p>
+<div class="box">One</div><div class="box">Two</div><div class="box">Three</div>
+<p><button id="go">Warm them up</button> <button id="more">Add a box</button> <button id="get">$.getJSON</button></p>
+<p id="out"></p>
+<script>
+$(function () {
+    $('#v').text('jQuery ' + $.fn.jquery + ' ready, ' + $('.box').length + ' boxes');
+    $('#go').on('click', function () {
+        $('.box').toggleClass('hot').each(function (i) { $(this).text($(this).text().split(' ')[0] + ' #' + (i + 1)); });
+    });
+    $('#more').click(() => $('<div class="box">').text('New ' + ($('.box').length + 1)).insertBefore($('p').last().prev()));
+    $(document).on('click', '.box', function () { $('#out').text('clicked ' + $(this).text()); });
+    $('#get').on('click', () => $.getJSON('data.json', d => $('#out').text(d.planets.map(p => p.name).join(', '))));
+});
+</script>
+</body></html>

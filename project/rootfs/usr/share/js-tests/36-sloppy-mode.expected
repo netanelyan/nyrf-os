@@ -1,0 +1,55 @@
+function declared in if block, used after: "undefined -> function -> declared in if"
+function in untaken if block: "undefined"
+function declared in loop body: "loop fn,loop fn function"
+var redeclaration: 2
+var redeclaration without init keeps value: 2
+later function declaration wins: "second"
+var assignment overrides function: "string"
+function hoisting beats var hoisting: "function"
+assignment to undeclared creates global: "created"
+implicit global on globalThis: "created"
+implicit global is deletable: true
+after delete: "undefined"
+implicit global from nested function: 3
+strict mode forbids implicit globals: "ReferenceError"
+var stays local, undeclared leaks: "2 undefined"
+sloppy plain call this === globalThis: true
+sloppy call(null) this === globalThis: true
+sloppy call(undefined) this === globalThis: true
+strict call(null) this: null
+sloppy primitive this is boxed: "object true"
+var self = this pattern: "self"
+typeof new String('a'): "object"
+new String('a') == 'a': true
+new Number(5) + 1: 6
+new Boolean(false) in if: "truthy"
+String wrapper length: 5
+Number wrapper toFixed: "3.14"
+wrapper instanceof: "true false"
+arguments.callee: "function"
+arguments.callee recursion: 120
+duplicate parameter names: 2
+Array.prototype.slice.call(arguments): "2+3"
+assignment to NaN ignored: "number"
+assignment to undefined ignored: "undefined"
+write to non-writable ignored: 1
+delete unqualified var: false
+feature detection typeof: "fallback"
+eval JSON-ish: 2
+escape: "a%20b+c/%E9"
+unescape: "A B"
+new Array(n).join: "ababab"
+old-style string padding: "007"
+parseInt without radix (decimal): 17
+substr negative: "de"
+prototype object literal pattern: "<btn/>"
+instanceof with replaced prototype: true
+revealing module pattern: 2
+namespace pattern: "namespaced"
+for-in with hasOwnProperty guard: "own"
+var in for loop function scope: 3
+callbacks with var in loop share binding: 6
+var hoisting in function: 5
+function expression hoisting: "TypeError"
+octal-free numeric strings: "755 31"
+with-free global lookup: "function"

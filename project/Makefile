@@ -99,6 +99,14 @@ EFI_CFLAGS := $(COMMON_CFLAGS) -fshort-wchar
 KERNEL_CFLAGS := $(COMMON_CFLAGS) -fno-pic -fno-pie -mgeneral-regs-only \
                  -mcmodel=kernel $(KERNEL_CFLAGS_EXTRA)
 
+# The one exception: the JavaScript engine (kernel/js/) and the DOM (dom.c),
+# whose numbers are doubles. They are compiled with SSE2 and run only on the
+# tasks that have FPU state of their own - a page's script task - which the
+# scheduler saves and loads for them (sched_fpu_kernel(), kernel/sched/sched.c).
+# Nothing else may call into them: no other code in the kernel is allowed
+# to touch the vector registers.
+KERNEL_JS_CFLAGS := $(filter-out -mgeneral-regs-only,$(KERNEL_CFLAGS)) -msse2 -mfpmath=sse -fno-math-errno
+
 # Globbed, so a new .c or .asm anywhere in the tree needs no edit here.
 #
 # serial.c lives under kernel/dev but is compiled into both halves: it is the
@@ -215,6 +223,15 @@ $(BUILD)/%.k.o: %.c
 	@mkdir -p $(dir $@)
 	$(KERNEL_CC) $(KERNEL_CFLAGS) -MMD -MP -c $< -o $@
 
+# SSE for these alone (see KERNEL_JS_CFLAGS): a more specific pattern wins.
+$(BUILD)/kernel/js/%.k.o: kernel/js/%.c
+	@mkdir -p $(dir $@)
+	$(KERNEL_CC) $(KERNEL_JS_CFLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/kernel/web/dom.k.o: kernel/web/dom.c
+	@mkdir -p $(dir $@)
+	$(KERNEL_CC) $(KERNEL_JS_CFLAGS) -MMD -MP -c $< -o $@
+
 # Every object also depends on the headers it included, as the compiler
 # wrote them down (-MMD): change a structure in a header, and everything that
 # uses it is rebuilt, instead of linking objects that disagree on its layout.
@@ -303,6 +320,23 @@ $(foreach a,$(USER_APPS),$(eval $(call USER_APP_RULE,$(a))))
 
 # The headers each user object included, as the compiler wrote them down.
 -include $(shell find $(BUILD)/user -name '*.d' 2>/dev/null)
+
+# js: the JavaScript engine's own sources (kernel/js/), compiled again as
+# part of a program - they name nothing of the kernel's.
+JS_ENGINE_SRC := $(wildcard kernel/js/*.c)
+JS_USER_OBJ   := $(JS_ENGINE_SRC:kernel/js/%.c=$(BUILD)/user/js/%.o)
+
+$(BUILD)/user/js/%.o: kernel/js/%.c
+	@mkdir -p $(dir $@)
+	$(KERNEL_CC) $(USER_CFLAGS) -Iinclude -MMD -MP -c $< -o $@
+
+$(BUILD)/user/bin/js.o: userland/bin/js.c userland/include/nyrf.h include/kernel/js.h
+	@mkdir -p $(dir $@)
+	$(KERNEL_CC) $(USER_CFLAGS) -Iinclude -MMD -MP -c $< -o $@
+
+$(BUILD)/userroot/bin/js: $(BUILD)/user/bin/js.o $(JS_USER_OBJ) $(USER_LIB_OBJ) userland/user.ld
+	@mkdir -p $(dir $@)
+	$(USER_LINK) -o $@ $(USER_LIB_OBJ) $(BUILD)/user/bin/js.o $(JS_USER_OBJ)
 
 $(INITRD): $(ROOTFS_FILES) $(USER_BINS) $(USER_APP_BINS) $(CC_SRC_FILES)
 	@mkdir -p $(BUILD) $(BUILD)/userroot

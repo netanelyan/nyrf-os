@@ -1,0 +1,95 @@
+<!doctype html>
+<html><head><title>DOM self-test</title>
+<style>
+body { font-family: sans-serif; margin: 0; padding: 24px; color: #20232b }
+.pass { color: #118833 } .fail { color: #cc2222; font-weight: 700 }
+#sum { font-size: 24px; font-weight: 700 }
+</style></head>
+<body>
+<h1>DOM self-test</h1>
+<p id="sum">running</p>
+<div id="fixture"><p class="a b" id="p1" data-user-id="7">One <b>two</b> three</p><ul><li>x</li><li class="sel">y</li><li>z</li></ul>
+<form id="f" name="f"><input name="q" value="hello"><input type="checkbox" name="c" checked><select name="s"><option value="1">One</option><option value="2" selected>Two</option></select></form></div>
+<ol id="out"></ol>
+<script>
+const results = [];
+function t(name, fn) {
+    let ok = false, why = '';
+    try { ok = fn() === true; if (!ok) why = 'false'; } catch (e) { why = String(e); }
+    results.push([name, ok, why]);
+}
+const $ = s => document.querySelector(s);
+t('getElementById', () => document.getElementById('p1').tagName === 'P');
+t('querySelector class', () => $('.a.b') === document.getElementById('p1'));
+t('querySelectorAll count', () => document.querySelectorAll('#fixture li').length === 3);
+t(':nth-child', () => $('li:nth-child(2)').className === 'sel');
+t('combinators', () => $('#fixture > ul > li + li').textContent === 'y');
+t('attribute selector', () => $('[data-user-id="7"]').id === 'p1');
+t(':not', () => document.querySelectorAll('li:not(.sel)').length === 2);
+t('textContent', () => $('#p1').textContent === 'One two three');
+t('innerHTML get', () => $('#p1').innerHTML === 'One <b>two</b> three');
+t('innerHTML set', () => { const d = document.createElement('div'); d.innerHTML = '<i>a</i><i>b</i>'; return d.children.length === 2 && d.lastChild.textContent === 'b'; });
+t('outerHTML', () => $('li.sel').outerHTML === '<li class="sel">y</li>');
+t('dataset', () => $('#p1').dataset.userId === '7');
+t('dataset set', () => { const p = $('#p1'); p.dataset.fooBar = 'x'; return p.getAttribute('data-foo-bar') === 'x'; });
+t('classList', () => { const p = $('#p1'); p.classList.add('c'); p.classList.remove('a'); return p.className === 'b c' && p.classList.contains('c'); });
+t('style', () => { const p = $('#p1'); p.style.backgroundColor = 'red'; p.style.marginTop = '3px'; return p.getAttribute('style').includes('background-color: red') && p.style.marginTop === '3px'; });
+t('createElement/appendChild', () => { const u = $('ul'); const li = document.createElement('li'); li.textContent = 'w'; u.appendChild(li); return u.lastElementChild === li && li.parentNode === u; });
+t('insertBefore', () => { const u = $('ul'); const li = document.createElement('li'); u.insertBefore(li, u.firstChild); return u.firstElementChild === li; });
+t('removeChild', () => { const u = $('ul'); const n = u.children.length; u.removeChild(u.firstElementChild); return u.children.length === n - 1; });
+t('remove/append/prepend', () => { const d = document.createElement('div'); d.append('a', document.createElement('span')); d.prepend('z'); d.lastChild.remove(); return d.textContent === 'za'; });
+t('cloneNode', () => { const c = $('#p1').cloneNode(true); return c !== $('#p1') && c.innerHTML === $('#p1').innerHTML; });
+t('same wrapper', () => document.getElementById('p1') === $('#p1'));
+t('form fields', () => document.forms.length === 1 && $('#f').q.value === 'hello' && $('#f').c.checked === true && $('#f').s.value === '2');
+t('value set', () => { const q = $('#f').q; q.value = 'bye'; return q.value === 'bye'; });
+t('selectedIndex', () => $('#f').s.selectedIndex === 1);
+t('FormData', () => new FormData($('#f')).get('q') === 'bye');
+t('events bubble', () => { let seen = ''; const p = $('#p1'); document.body.addEventListener('ping', () => seen += 'body'); p.addEventListener('ping', () => seen += 'p'); p.dispatchEvent(new Event('ping', { bubbles: true })); return seen === 'pbody'; });
+t('capture first', () => { let seen = ''; const b = $('#p1 b'); document.addEventListener('pong', () => seen += 'C', true); b.addEventListener('pong', () => seen += 'T'); b.dispatchEvent(new CustomEvent('pong', { bubbles: true, detail: 1 })); return seen === 'CT'; });
+t('stopPropagation', () => { let seen = 0; const p = $('#p1'); document.body.addEventListener('zap', () => seen++); p.addEventListener('zap', e => e.stopPropagation()); p.dispatchEvent(new Event('zap', { bubbles: true })); return seen === 0; });
+t('preventDefault', () => { const e = new Event('x', { cancelable: true }); $('#p1').addEventListener('x', ev => ev.preventDefault()); return $('#p1').dispatchEvent(e) === false && e.defaultPrevented; });
+t('once', () => { let n = 0; const p = $('#p1'); p.addEventListener('o', () => n++, { once: true }); p.dispatchEvent(new Event('o')); p.dispatchEvent(new Event('o')); return n === 1; });
+t('onclick property', () => { let n = 0; const p = $('#p1'); p.onclick = () => n++; p.click(); return n === 1; });
+t('onclick attribute', () => { const d = document.createElement('div'); d.setAttribute('onclick', 'this.title = "clicked"'); d.click(); return d.title === 'clicked'; });
+t('checkbox click', () => { const c = $('#f').c; const was = c.checked; c.click(); return c.checked === !was; });
+t('getBoundingClientRect', () => { const r = $('h1').getBoundingClientRect(); return r.width > 100 && r.height > 10; });
+t('offsetWidth', () => document.body.offsetWidth > 300);
+t('getComputedStyle', () => getComputedStyle($('.pass') || $('#sum')).fontWeight === '700');
+t('localStorage', () => { localStorage.setItem('k', 'v'); return localStorage.getItem('k') === 'v' && localStorage.length >= 1; });
+t('URL', () => { const u = new URL('../a/b?x=1#h', 'https://e.com/p/q/r'); return u.href === 'https://e.com/p/a/b?x=1#h' && u.searchParams.get('x') === '1'; });
+t('URLSearchParams', () => new URLSearchParams({ a: '1 2', b: 'x&y' }).toString() === 'a=1+2&b=x%26y');
+t('location', () => location.href === document.URL && location.pathname.endsWith('selftest.html'));
+t('JSON round trip', () => JSON.stringify(JSON.parse('{"a":[1,2,{"b":null}]}')) === '{"a":[1,2,{"b":null}]}');
+t('atob/btoa', () => btoa('nyrf') === 'bnlyZg==' && atob('bnlyZg==') === 'nyrf');
+t('instanceof', () => $('#p1') instanceof HTMLElement && $('#p1') instanceof Node && document instanceof Document);
+t('nodeType', () => document.nodeType === 9 && $('#p1').nodeType === 1 && $('#p1').firstChild.nodeType === 3);
+t('closest/matches', () => $('#p1 b').closest('#fixture').id === 'fixture' && $('#p1').matches('p.b'));
+t('insertAdjacentHTML', () => { const p = $('#p1'); p.insertAdjacentHTML('beforeend', '<em>!</em>'); return p.lastElementChild.tagName === 'EM'; });
+t('readyState', () => document.readyState === 'loading');
+const pending = [];
+pending.push(new Promise(r => setTimeout(() => r(['setTimeout', true]), 10)));
+pending.push(new Promise(r => requestAnimationFrame(ts => r(['requestAnimationFrame', typeof ts === 'number']))));
+pending.push(new Promise(r => document.addEventListener('DOMContentLoaded', () => r(['DOMContentLoaded', document.readyState === 'interactive']))));
+pending.push(fetch('data.json').then(r => r.json()).then(j => ['fetch json', j.planets.length === 6]).catch(e => ['fetch json', false, String(e)]));
+pending.push(new Promise(r => { const x = new XMLHttpRequest(); x.open('GET', 'data.json'); x.onload = () => r(['XMLHttpRequest', x.status === 200 && JSON.parse(x.responseText).planets[2].name === 'Earth']); x.onerror = () => r(['XMLHttpRequest', false]); x.send(); }));
+pending.push(fetch('missing.json').then(r => ['fetch 404', r.status === 404 && !r.ok]).catch(e => ['fetch 404', false, String(e)]));
+pending.push((async () => { await null; return ['async/await microtask', true]; })());
+pending.push(new Promise(r => { const s = document.createElement('script'); s.src = 'dyn.js'; s.onload = () => r(['script inserted later', window.dynLoaded === 42]); s.onerror = () => r(['script inserted later', false, 'error event']); document.head.appendChild(s); }));
+pending.push(new Promise(r => setTimeout(() => { const t = document.createElement('div'); t.innerHTML = '<span onclick="window.inl = 7">x</span>'; t.firstChild.click(); r(['inline handler from innerHTML', window.inl === 7]); }, 0)));
+Promise.all(pending).then(more => {
+    for (const [name, ok, why] of more) results.push([name, ok, why || '']);
+    const out = document.getElementById('out');
+    let pass = 0;
+    for (const [name, ok, why] of results) {
+        if (ok) pass++;
+        const li = document.createElement('li');
+        li.className = ok ? 'pass' : 'fail';
+        li.textContent = (ok ? 'pass ' : 'FAIL ') + name + (ok ? '' : ': ' + why);
+        out.appendChild(li);
+        if (!ok) console.error('selftest FAIL', name, why);
+    }
+    document.getElementById('sum').textContent = `${pass} of ${results.length} passed`;
+    console.log(`DOM self-test: ${pass}/${results.length} passed`);
+});
+</script>
+</body></html>

@@ -1,0 +1,27 @@
+size: 10 height: 4
+inorder: 20 30 35 40 45 50 60 65 70 80
+preorder: 50 30 20 40 35 45 70 60 65 80
+postorder: 20 35 45 40 30 65 60 80 70 50
+level order: 50 30 70 20 40 60 80 35 45 65
+structure: ((20 30 (35 40 45)) 50 ((- 60 65) 70 80))
+min/max: 20/80
+find 45: 45, find 99: undefined
+delete leaf 20: true -> ((- 30 (35 40 45)) 50 ((- 60 65) 70 80))
+delete one-child 30 subtree root: true -> ((35 40 45) 50 ((- 60 65) 70 80))
+delete root 50: true -> ((35 40 45) 60 (65 70 80))
+delete missing: false size=7
+inorder after deletes: 35 40 45 60 65 70 80
+word tree inorder: brown,dog,fox,jumps,lazy,over,quick,the
+duplicate key keeps last value: 6 size=8
+custom comparator: 9,7,5,3,1
+degenerate height: 200
+balanced height for 255 keys: 8 sum=32640
+balanced root and level 2: 128,64,192
+trie 'car': car,card,care,cart
+trie 'do': do,dog,dot
+trie 'x': []
+trie unicode: été
+bfs A->F: A->C->G->F
+dfs from A: A,B,D,C,G,F,E
+topological sort: core,util,lib,app
+cycle detected: cycle at a

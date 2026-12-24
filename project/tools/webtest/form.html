@@ -1,0 +1,41 @@
+<!doctype html>
+<html><head><title>Sign up</title>
+<style>
+body { font-family: sans-serif; margin: 0; padding: 30px; background: #ffffff; color: #20232b }
+label { display: block; margin-top: 12px; font-weight: 700 }
+input { font-size: 16px; width: 280px }
+.err { color: #cc2222; font-size: 14px }
+.ok { color: #118833; font-size: 20px; font-weight: 700 }
+</style></head>
+<body>
+<h1>Sign up</h1>
+<form id="f" action="/never" method="post">
+  <label for="email">E-mail</label>
+  <input id="email" name="email" placeholder="you@example.com">
+  <div class="err" id="email-err"></div>
+  <label for="pw">Password (8 or more)</label>
+  <input id="pw" name="pw" type="password">
+  <div class="err" id="pw-err"></div>
+  <label><input type="checkbox" id="terms" name="terms"> I agree</label>
+  <div class="err" id="terms-err"></div>
+  <p><button type="submit" id="go">Sign up</button></p>
+</form>
+<p id="result"></p>
+<script>
+const f = document.getElementById('f');
+f.addEventListener('submit', e => {
+    e.preventDefault();
+    let ok = true;
+    const set = (id, msg) => { document.getElementById(id).textContent = msg; if (msg) ok = false; };
+    const email = f.email.value;
+    set('email-err', /^[^@\s]+@[^@\s]+\.[a-z]+$/i.test(email) ? '' : 'That is not an e-mail address.');
+    set('pw-err', f.pw.value.length >= 8 ? '' : 'The password is too short (' + f.pw.value.length + ').');
+    set('terms-err', document.getElementById('terms').checked ? '' : 'Please agree first.');
+    const r = document.getElementById('result');
+    r.className = ok ? 'ok' : 'err';
+    r.textContent = ok ? 'Welcome, ' + email + '! (Nothing was sent.)' : 'Not sent: fix the fields above.';
+    console.log('submit prevented; valid:', ok);
+});
+document.getElementById('terms').addEventListener('change', e => console.log('terms', e.target.checked));
+</script>
+</body></html>

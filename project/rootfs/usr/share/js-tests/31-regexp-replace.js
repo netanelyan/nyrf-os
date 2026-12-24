@@ -1,0 +1,57 @@
+// String.prototype.replace / replaceAll with RegExp: patterns, callbacks, empty matches
+function show(label, v) { console.log(label + ": " + (typeof v === "string" ? JSON.stringify(v) : String(v))); }
+
+show("replace first match", "a-b-c".replace(/-/, "+"));
+show("replace global", "a-b-c".replace(/-/g, "+"));
+show("$1 $2 swap", "John Smith".replace(/(\w+)\s(\w+)/, "$2 $1"));
+show("$& whole match", "abc".replace(/b/, "[$&]"));
+show("$` prefix", "abc".replace(/b/, "[$`]"));
+show("$' suffix", "abc".replace(/b/, "[$']"));
+show("$$ literal", "abc".replace(/b/, "$$"));
+show("$<name>", "2024-03-15".replace(/(?<y>\d+)-(?<m>\d+)-(?<d>\d+)/, "$<d>/$<m>/$<y>"));
+show("$0 is literal", "abc".replace(/b/, "$0"));
+show("$3 out of range literal", "abc".replace(/(b)/, "$3"));
+show("$10 with one group", "abc".replace(/(b)/, "$10"));
+show("$01", "abc".replace(/(b)/, "$01"));
+show("unmatched group empty", "ac".replace(/a(b)?c/, "[$1]"));
+show("callback args", "x1y22".replace(/(\d+)/g, (match, p1, offset, str) => "<" + match + "," + p1 + "," + offset + "," + str.length + ">"));
+show("callback with named groups", "a=1, b=2".replace(/(?<k>\w)=(?<v>\d)/g, (...args) => { const groups = args[args.length - 1]; return groups.v + "=" + groups.k; }));
+show("callback return coerced", "abc".replace(/b/, () => 42));
+show("callback undefined return", "abc".replace(/b/, () => undefined));
+show("callback not re-expanded", "abc".replace(/b/, () => "$&$&"));
+show("empty matches x*", "abc".replace(/x*/g, "-"));
+show("empty matches ^", "abc".replace(/^/g, ">"));
+show("empty matches $", "abc".replace(/$/g, "<"));
+show("empty matches \\b", "hi there".replace(/\b/g, "|"));
+show("empty match lookahead", "1234567".replace(/(?=(\d{3})+$)/g, ","));
+show("thousands separator", String(1234567.891).replace(/\B(?=(\d{3})+(?!\d))/g, ","));
+show("empty regexp global", "abc".replace(/(?:)/g, "."));
+show("unicode empty matches", "a😀b".replace(/(?:)/gu, "|"));
+show("non-unicode empty matches split pair", "a😀b".replace(/(?:)/g, "|").length);
+show("case insensitive global", "Apple apple APPLE".replace(/apple/gi, "pear"));
+show("multiline replace", "one\ntwo\nthree".replace(/^/gm, "> "));
+show("replaceAll regexp global", "a.b.c".replaceAll(/\./g, "/"));
+try { "abc".replaceAll(/b/, "x"); } catch (e) { show("replaceAll non-global", e.name); }
+show("replaceAll string with $", "a-b".replaceAll("-", "$&$&"));
+show("lastIndex ignored and reset by global replace", (() => { const re = /a/g; re.lastIndex = 2; const out = "aaa".replace(re, "b"); return out + " " + re.lastIndex; })());
+show("sticky replace", "aab".replace(/a/y, "x") + " " + "baa".replace(/a/y, "x"));
+show("camelCase to kebab", "backgroundColorRed".replace(/[A-Z]/g, c => "-" + c.toLowerCase()));
+show("kebab to camelCase", "background-color-red".replace(/-(\w)/g, (_, c) => c.toUpperCase()));
+show("capitalize words", "the quick brown fox".replace(/\b\w/g, c => c.toUpperCase()));
+show("trim via replace", "   padded   ".replace(/^\s+|\s+$/g, ""));
+show("collapse whitespace", "a   b \t\n c".replace(/\s+/g, " "));
+show("escape html", "<a href='x'>&</a>".replace(/[<>&']/g, c => "&#" + c.charCodeAt(0) + ";"));
+show("strip non-digits", "(555) 123-4567".replace(/\D/g, ""));
+show("format phone", "5551234567".replace(/(\d{3})(\d{3})(\d{4})/, "($1) $2-$3"));
+show("reverse words", "one two three".replace(/(\w+) (\w+) (\w+)/, "$3 $2 $1"));
+show("nested groups numbering", "abcd".replace(/((a)(b))((c)d)/, "$1|$2|$3|$4|$5"));
+show("replace with lookbehind", "price 10 cost 20".replace(/(?<=price )\d+/, "99"));
+show("counting matches via replace", (() => { let n = 0; "a1b22c333".replace(/\d+/g, () => n++); return n; })());
+show("replace on number coerced", String(12345).replace(/3/, "-"));
+const tpl = "Hello {name}, you have {count} new {item}s. {missing}";
+const data = { name: "Ann", count: 3, item: "message" };
+show("template substitution", tpl.replace(/\{(\w+)\}/g, (m0, k) => k in data ? String(data[k]) : m0));
+show("split + join alternative", "a,b;c d".split(/[,; ]/).join("|"));
+show("Symbol.replace exists", typeof RegExp.prototype[Symbol.replace]);
+show("replace special in replacement for string pattern", "x".replace("x", "$'$`$&"));
+show("global replace with captured empty", "aXbXc".replace(/X()/g, "[$1]"));

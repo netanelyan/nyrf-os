@@ -1,0 +1,76 @@
+finally overrides return: "finally"
+finally overrides throw: "finally wins"
+finally after return: "ret try,finally"
+return value captured before finally: 1
+nested try order: "inner try | inner catch inner | inner finally | outer catch rethrown | outer finally"
+finally with continue: "0,f0,f1,2,f2"
+finally with break: "finally on break"
+catch without binding: "ok"
+catch param scope: "outer"
+Error: name=Error message=msg toString=Error: msg instanceof Error=true own=true
+TypeError: name=TypeError message=msg toString=TypeError: msg instanceof Error=true own=true
+RangeError: name=RangeError message=msg toString=RangeError: msg instanceof Error=true own=true
+SyntaxError: name=SyntaxError message=msg toString=SyntaxError: msg instanceof Error=true own=true
+ReferenceError: name=ReferenceError message=msg toString=ReferenceError: msg instanceof Error=true own=true
+EvalError: name=EvalError message=msg toString=EvalError: msg instanceof Error=true own=true
+URIError: name=URIError message=msg toString=URIError: msg instanceof Error=true own=true
+AggregateError: "AggregateError multiple 2 true"
+Error without new: "no new true"
+TypeError without new: "TypeError"
+empty message: "\"\" Error"
+message coerced: "42 string"
+error toString with empty name: "m"
+error toString custom name: "Custom: m"
+Error.prototype.toString on plain object: "N: M"
+message is own, name inherited: "true false"
+error cause: "root"
+no cause property by default: false
+TypeError prototype chain: true
+Object.prototype.toString: "[object Error]"
+custom error: "NotFound 404 page not found client=true"
+custom chain: "true true true false"
+ES5-style error: "LegacyError: old style true"
+thrown string: "string"
+thrown number: 42
+thrown object: null
+thrown undefined: "undefined"
+thrown object: {"code":1}
+thrown object: [1,2]
+thrown boolean: true
+null property: "TypeError instanceof=true"
+undefined property: "TypeError instanceof=true"
+set property of null: "TypeError instanceof=true"
+call undefined: "TypeError instanceof=true"
+call non-function property: "TypeError instanceof=true"
+call number: "TypeError instanceof=true"
+undeclared variable: "ReferenceError instanceof=true"
+new on arrow: "TypeError instanceof=true"
+new on non-constructor: "TypeError instanceof=true"
+invalid array length: "RangeError instanceof=true"
+invalid array length 2^32: "RangeError instanceof=true"
+JSON.parse bad: "SyntaxError instanceof=true"
+JSON.parse trailing comma: "SyntaxError instanceof=true"
+JSON.parse empty: "SyntaxError instanceof=true"
+toFixed range: "RangeError instanceof=true"
+repeat infinity: "RangeError instanceof=true"
+BigInt-free symbol to number: "TypeError instanceof=true"
+symbol to string implicit: "TypeError instanceof=true"
+in on primitive: "TypeError instanceof=true"
+instanceof non-callable: "TypeError instanceof=true"
+const assignment: "TypeError instanceof=true"
+TDZ: "ReferenceError instanceof=true"
+decodeURIComponent malformed: "URIError instanceof=true"
+new Function syntax: "SyntaxError instanceof=true"
+indirect eval syntax: "SyntaxError instanceof=true"
+Object.defineProperty on primitive: "TypeError instanceof=true"
+frozen strict write: "TypeError instanceof=true"
+cyclic JSON.stringify: "TypeError instanceof=true"
+reduce empty: "TypeError instanceof=true"
+class call without new: "TypeError instanceof=true"
+this before super(): "ReferenceError instanceof=true"
+Symbol constructor with new: "TypeError instanceof=true"
+Map without new: "TypeError instanceof=true"
+getter throws: "RangeError instanceof=true"
+indirect eval works: 3
+error in finally replaces: "second"
+throw in catch goes to finally first: "catch,finally,outer 2"

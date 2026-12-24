@@ -1,0 +1,55 @@
+default sort numbers (lexicographic): [1,10,100,2,25,9]
+numeric sort asc: [1,2,9,10,25,100]
+numeric sort desc: [100,25,10,9,2,1]
+sort strings: ["Apple","Cherry","apple","apple2","banana"]
+sort with undefined: [1,2,3,null,null]
+sort holes go last: "[1,3,null] len=3 has2=false"
+sort mixed: [0,1,"a","b",null,true]
+sort returns same array: true
+sort empty: []
+sort single: [1]
+sort negative numbers default: [-1,-10,-2,5]
+sort by string length: ["a","bb","ccc","dddd"]
+stable sort by age: "Bob,Dee,Gus,Jon,Ann,Cid,Fay,Ivy,Lou,Eve,Hal,Kim"
+stable sort desc: "Kim,Eve,Hal,Ann,Cid,Fay,Ivy,Lou,Bob,Dee,Gus,Jon"
+multi-key sort: "Jon,Gus,Dee,Bob,Lou,Ivy,Fay,Cid,Ann,Hal,Eve,Kim"
+stability 200 items: true
+sorted keys ok: true
+sort words: "brown dog fox jumps lazy over quick the the"
+sort words by last char: "the the dog quick brown over jumps fox lazy"
+1000 numbers sorted: true
+1000 numbers min/max: "1 999"
+1000 numbers checksum: 407425
+sort bad comparator: "TypeError"
+flat(): [1,2,[3,[4]]]
+flat(2): [1,2,3,[4]]
+flat(Infinity): [1,2,3,4,5]
+flat(0): [1,[2]]
+flat removes holes: [1,2,3]
+flatMap: [1,10,2,20,3,30]
+flatMap one level only: [[1],[2]]
+flatMap filter-like: [2,4]
+flatMap split words: ["a","b","c"]
+fill(0): [0,0,0,0]
+fill(7, 1): [1,7,7,7]
+fill(7, 1, 3): [1,7,7,4]
+fill(7, -2): [1,2,7,7]
+fill shares object: "[{\"x\":1},{\"x\":1}]"
+copyWithin(0, 3): [4,5,3,4,5]
+copyWithin(1, 0, 2): [1,1,2,4,5]
+copyWithin(-2, 0): [1,2,3,1,2]
+copyWithin overlapping: [1,2,1,2,3]
+sort arrays by second elem: [[3,1],[2,2],[1,3]]
+unique via filter+indexOf: [3,1,2]
+unique via Set: [3,1,2]
+chunk: [[1,2],[3,4],[5]]
+zip: [[1,"a"],[2,"b"],[3,"c"]]
+range: [0,1,2,3,4]
+sum of squares: 385
+groupBy manual: {"0":[3,6],"1":[1,4],"2":[2,5]}
+Object.groupBy: {"odd":[1,3],"even":[2,4]}
+array equality by JSON: true
+max via apply: 7
+reverse string array: "cba"
+sort numeric strings numerically: ["9","10","100"]
+sort with three-way comparator: [1,2]

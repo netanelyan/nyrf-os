@@ -1,0 +1,18 @@
+sync section finished
+classic: script start script end promise1 microtask promise2 timeout
+async/await: start async1 start async2 promise executor end async1 end promise then setTimeout
+interleaved chains: a1 b1 a2 b2 a3 b3
+nested microtasks before timer: sync m1 m2 m3 T1
+microtasks between timers: t1 t1-micro t2 t2-micro
+timer order: d0 d10-a d10-b d20 d30
+resolve with promise: p1 p2 resolved-with-promise p3
+resolve with thenable: sync thenable.then called q1 thenable resolved q2 q3
+async return vs await: f1 body f2 body sync done f1 resolved f2 after await plain then f2 resolved
+async returning a promise: x1 x2 async-returned-promise x3 x4
+nested timers: outer sibling inner
+finally/catch order: finally other1 other2 other3 catch other4 then after catch
+await vs then: after await then1 then2
+multiple awaits interleave: A0 B0 sync A1 B1 A2 B2
+clearTimeout: kept timer ran
+promise executor is synchronous: before executor after micro
+all scenarios done
