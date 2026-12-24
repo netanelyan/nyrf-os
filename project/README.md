@@ -1806,8 +1806,12 @@ white on dark and black on light. Pictures, web pages, the game and the
 terminal's own themes keep their colours.
 
 **The apps:** Terminal, as many windows as wanted, each with its own
-shell (Super+Enter); Files (places, crumbs, a grid or a list, double
-click to open; new folders and files, renaming in place, a Trash; anything
+shell (Super+Enter); Files (the home folder's places - Home, Desktop,
+Documents, Downloads, Music, Pictures, Projects, Notes, Trash - and the
+computer's down the left as Facet rows, the path as chamfered crumbs, a
+grid or a list, a details strip along the foot for what is selected; double
+click to open; new folders and files, renaming in place, a Trash in
+`~/.Trash`; anything
 dragged onto a folder, a place or a crumb is moved there, or copied with
 Ctrl held, across filesystems too); Text, an editor with up to eight files
 as tabs (Ctrl+T, Ctrl+W, Ctrl+Tab), find (Ctrl+F: every match marked,
