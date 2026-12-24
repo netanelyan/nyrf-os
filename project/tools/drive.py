@@ -161,11 +161,11 @@ class Session:
             cmd += ["-nic", "user,model=%s,hostfwd=tcp::%d-:8080" % (a.nic, port)]
         else:
             cmd += ["-net", "none"]
-        if a.audio or a.speakers:
+        if getattr(a, "audio", False) or getattr(a, "speakers", False):
             # A sound card - recorded to a file, so a test never plays out of
             # the host's speakers unless it is asked to.
             wav = os.path.join(self.out, "audio.wav").replace("\\", "/")
-            backend = "dsound,id=snd0" if a.speakers else "wav,id=snd0,path=" + wav
+            backend = "dsound,id=snd0" if getattr(a, "speakers", False) else "wav,id=snd0,path=" + wav
             cmd += ["-audiodev", backend, "-device", "ich9-intel-hda",
                     "-device", "hda-output,audiodev=snd0"]
         cmd += ["-display", "none",
