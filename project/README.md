@@ -472,7 +472,57 @@ when a command is not a builtin: `hello`, or a path like `./a.out`.
   `sysbench` (what a system call costs), `fault [null|kernel|div|code]`,
   `calc [expression]` (doubles: `calc 2*pi*sqrt(2)`, or a line at a time),
   `mandel [x y zoom]` (the Mandelbrot set in colour, two pixels to a
-  character) and `fputest [copies [seconds]]`.
+  character), `fputest [copies [seconds]]` and `cc`.
+
+### cc: C, compiled on nyrf
+
+[`userland/bin/cc.c`](userland/bin/cc.c) is a C compiler that runs on nyrf
+and makes programs for it: `cc hello.c && ./hello`. It takes most of C89
+and some of C99, for integers and pointers:
+- char, short, int and long, each signed or unsigned;
+- pointers, arrays, structs, unions, enums, typedefs and function pointers;
+- every operator;
+- if, while, do, for, switch, goto, break and continue;
+- initialisers for arrays, structs and strings;
+- static locals, `//` comments, and declarations anywhere.
+
+It does not take floating point, bit-fields, structs passed or returned by
+value, or variable-length arrays. It works in five passes:
+- **Tokens.**
+- **The preprocessor.** `#include` from the file's own folder, then
+  `/usr/include`; `#define` with arguments, `#` and `##`, varargs macros; and
+  `#if` with `defined`. Each token carries the macros it came out of, so
+  none expands inside itself.
+- **A parser** builds a typed tree.
+- **Code.** The tree goes straight into x86-64 machine code. There is no
+  assembler: each instruction's bytes are written by cc. A value lives in
+  rax, and a binary operator's left side waits on the stack. Calls push
+  every argument as eight bytes, right to left, so a `va_list` is a pointer
+  that walks them.
+- **ELF.** Code, constants and data each go in a segment of their own
+  (execute, read, write), at 4 MiB. The entry is a stub that calls `main`
+  and passes its answer to `exit`.
+
+A program gets a C library of its own, compiled with it from
+[`/usr/lib/nyrf/libc.c`](rootfs/usr/lib/nyrf/libc.c) in the C cc takes. It
+has stdio (`printf` and its family, `FILE`s that are file descriptors,
+`fgets`), stdlib (`malloc`, `qsort`, `strtol`), string, ctype and nyrf's
+system calls, which are `__syscall(n, ...)`, compiled to `int 0x80`.
+Headers are in [`/usr/include`](rootfs/usr/include/). Errors name the file,
+the line and the token: `hello.c:6: error: ';' was expected (at '}')`.
+
+The sources of the integer programs in `/bin` are in `/usr/src`, and cc
+builds every one of them: `cc -o primes /usr/src/primes.c` gives the same
+148933 primes. It takes 5 ms to compile, and the result runs in 20 ms,
+against 5 ms for clang's `-O2` (cc does not optimise). A program that works
+C's corners, [`/usr/src/cctest.c`](rootfs/usr/src/cctest.c), was built by
+gcc on Linux and by cc on nyrf, and both print the same 26 lines. They
+cover integer widths, signedness, shifts, the preprocessor, `qsort` with
+function pointers, structs, unions, 2-D arrays, recursion, statics,
+varargs, `switch`, `goto` and the heap. A compile costs 2 to 9 ms. That
+needed the programs' `malloc` rebuilt: it walked every block ever made, so
+cc's hundred thousand small allocations took 1.5 s. It now carves blocks
+from 64 KiB chunks and searches only the freed ones.
 
 ### Every CPU
 

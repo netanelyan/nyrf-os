@@ -84,6 +84,36 @@ char *strcpy(char *d, const char *s)
     return r;
 }
 
+char *strrchr(const char *s, int c)
+{
+    const char *last = NULL;
+    for (;; s++) {
+        if (*s == (char)c) {
+            last = s;
+        }
+        if (*s == '\0') {
+            return (char *)last;
+        }
+    }
+}
+
+char *strstr(const char *s, const char *needle)
+{
+    const size_t n = strlen(needle);
+    for (; *s != '\0'; s++) {
+        if (strncmp(s, needle, n) == 0) {
+            return (char *)s;
+        }
+    }
+    return n == 0 ? (char *)s : NULL;
+}
+
+char *strcat(char *d, const char *s)
+{
+    strcpy(d + strlen(d), s);
+    return d;
+}
+
 char *strncpy(char *d, const char *s, size_t n)
 {
     size_t i = 0;
@@ -175,50 +205,65 @@ int atoi(const char *s)
     return (int)atol(s);
 }
 
-/* -- memory: first fit over a list of blocks, grown by sbrk -- */
+/* -- memory: blocks carved in turn from chunks that sbrk gives, 64 KiB at
+ * least; a freed block goes on a list, which malloc looks through first.
+ * Neither costs more as the heap grows: a program that makes a hundred
+ * thousand small things (cc's tokens) makes them as fast as the first. -- */
 
 typedef struct block {
     size_t        size; /* of the space after the header */
-    int           free;
-    struct block *next;
+    struct block *next; /* while it is free: the next free one */
 } block_t;
 
-static block_t *heap;
+static block_t *free_list;
+static char    *arena, *arena_end;
+
+static block_t *carve(size_t n)
+{
+    const size_t need = sizeof(block_t) + n;
+    if (arena == NULL || (size_t)(arena_end - arena) < need) {
+        const size_t chunk = need > 65536 ? (need + 4095) & ~(size_t)4095 : 65536;
+        char        *c     = sbrk((long)chunk);
+        if ((long)c < 0 || c == NULL) {
+            return NULL;
+        }
+        if (c != arena_end) {
+            /* Not after the last chunk: start in this one, its first 16 bytes aligned. */
+            arena = (char *)(((uintptr_t)c + 15) & ~(uintptr_t)15);
+        }
+        arena_end = c + chunk;
+        if ((size_t)(arena_end - arena) < need) {
+            return NULL;
+        }
+    }
+    block_t *b = (block_t *)arena;
+    arena += need;
+    b->size = n;
+    b->next = NULL;
+    return b;
+}
 
 void *malloc(size_t n)
 {
     n = (n + 15) & ~(size_t)15;
-    for (block_t *b = heap; b != NULL; b = b->next) {
-        if (b->free && b->size >= n) {
-            if (b->size >= n + sizeof(block_t) + 32) { /* split */
-                block_t *rest = (block_t *)((char *)(b + 1) + n);
-                rest->size    = b->size - n - sizeof(block_t);
-                rest->free    = 1;
-                rest->next    = b->next;
-                b->next       = rest;
-                b->size       = n;
-            }
-            b->free = 0;
-            return b + 1;
+    for (block_t **pp = &free_list; *pp != NULL; pp = &(*pp)->next) {
+        block_t *b = *pp;
+        if (b->size < n) {
+            continue;
         }
-    }
-    block_t *b = sbrk((long)(sizeof(block_t) + n));
-    if ((long)b < 0) {
-        return NULL;
-    }
-    b->size = n;
-    b->free = 0;
-    b->next = NULL;
-    if (heap == NULL) {
-        heap = b;
-    } else {
-        block_t *t = heap;
-        while (t->next != NULL) {
-            t = t->next;
+        *pp = b->next;
+        if (b->size >= n + sizeof(block_t) + 64) {
+            /* The rest of it back on the list. */
+            block_t *rest = (block_t *)((char *)(b + 1) + n);
+            rest->size    = b->size - n - sizeof(block_t);
+            rest->next    = free_list;
+            free_list     = rest;
+            b->size       = n;
         }
-        t->next = b;
+        return b + 1;
     }
-    return b + 1;
+    block_t *b = carve(n);
+    return b != NULL ? b + 1 : NULL;
 }
 
 void free(void *p)
@@ -227,15 +272,8 @@ void free(void *p)
         return;
     }
     block_t *b = (block_t *)p - 1;
-    b->free    = 1;
-    /* Neighbours that are free too become one. */
-    for (block_t *t = heap; t != NULL; t = t->next) {
-        while (t->free && t->next != NULL && t->next->free &&
-               (char *)(t + 1) + t->size == (char *)t->next) {
-            t->size += sizeof(block_t) + t->next->size;
-            t->next = t->next->next;
-        }
-    }
+    b->next    = free_list;
+    free_list  = b;
 }
 
 void *calloc(size_t n, size_t size)
@@ -497,12 +535,23 @@ int vsnprintf(char *buf, size_t cap, const char *f, va_list ap)
             sign = *f == '+' ? '+' : *f == ' ' && sign == 0 ? ' ' : sign;
             f++;
         }
+        if (*f == '*') { /* the width from the arguments */
+            width = va_arg(ap, int);
+            if (width < 0) {
+                left = 1, width = -width;
+            }
+            f++;
+        }
         while (*f >= '0' && *f <= '9') {
             width = width * 10 + (*f++ - '0');
         }
         int prec = -1;
         if (*f == '.') {
             f++, prec = 0;
+            if (*f == '*') {
+                prec = va_arg(ap, int);
+                f++;
+            }
             while (*f >= '0' && *f <= '9') {
                 prec = prec * 10 + (*f++ - '0');
             }

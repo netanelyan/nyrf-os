@@ -244,6 +244,13 @@ USER_LINK     = $(subst kernel/link.ld,userland/user.ld,$(KERNEL_LINK))
 USER_LIB_OBJ := $(BUILD)/userland/lib/crt0.asm.o $(BUILD)/user/lib/libc.o $(BUILD)/user/lib/math.o
 USER_PROGS   := $(basename $(notdir $(wildcard userland/bin/*.c)))
 USER_BINS    := $(USER_PROGS:%=$(BUILD)/userroot/bin/%)
+# The programs cc can compile on nyrf itself, their source in /usr/src.
+CC_SOURCES   := hello primes guess words dirtree snake sysinfo sysbench fault
+CC_SRC_FILES := $(CC_SOURCES:%=$(BUILD)/userroot/usr/src/%.c)
+
+$(BUILD)/userroot/usr/src/%.c: userland/bin/%.c
+	@mkdir -p $(dir $@)
+	cp $< $@
 
 $(BUILD)/user/%.o: userland/%.c userland/include/nyrf.h
 	@mkdir -p $(dir $@)
@@ -253,7 +260,7 @@ $(BUILD)/userroot/bin/%: $(BUILD)/user/bin/%.o $(USER_LIB_OBJ) userland/user.ld
 	@mkdir -p $(dir $@)
 	$(USER_LINK) -o $@ $(USER_LIB_OBJ) $<
 
-$(INITRD): $(ROOTFS_FILES) $(USER_BINS)
+$(INITRD): $(ROOTFS_FILES) $(USER_BINS) $(CC_SRC_FILES)
 	@mkdir -p $(BUILD) $(BUILD)/userroot
 	tar --format=ustar --owner=0 --group=0 -cf $@ -C rootfs . -C $(abspath $(BUILD)/userroot) .
 
