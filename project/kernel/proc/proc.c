@@ -841,24 +841,28 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
         if (a >= FD_MAX || !p->fd[a].used) {
             return -9;
         }
+        /* A page at a time: on a disk, each piece the filesystem is given
+         * writes its table and the file's entry as well as the data, so
+         * the bigger the piece, the fewer of those. */
         uint64_t done = 0;
         while (done < c) {
-            const size_t k = c - done < sizeof(buf) ? (size_t)(c - done) : sizeof(buf);
-            char         chunk[512];
-            const size_t kk = k < sizeof(chunk) ? k : sizeof(chunk);
-            if (!copy_in(p->space, chunk, b + done, kk)) {
-                return -14;
+            const size_t kk = c - done < sizeof(buf) ? (size_t)(c - done) : sizeof(buf);
+            if (!copy_in(p->space, buf, b + done, kk)) {
+                return done > 0 ? (int64_t)done : -14;
             }
             if (p->fd[a].node == NULL && p->detached && p->sink == NULL) {
-                serial_write(chunk, kk);
+                serial_write(buf, kk);
             } else if (p->fd[a].node == NULL) {
-                say(p, chunk, kk); /* the terminal, or a captured run's sink */
+                say(p, buf, kk); /* the terminal, or a captured run's sink */
             } else {
-                const int64_t w = vfs_write(p->fd[a].node, p->fd[a].off, chunk, kk);
+                const int64_t w = vfs_write(p->fd[a].node, p->fd[a].off, buf, kk);
                 if (w < 0) {
-                    return w;
+                    return done > 0 ? (int64_t)done : w; /* what was written, as write(2) says it */
                 }
                 p->fd[a].off += (uint64_t)w;
+                if ((size_t)w < kk) {
+                    return (int64_t)(done + (uint64_t)w); /* the disk is full */
+                }
             }
             done += kk;
         }

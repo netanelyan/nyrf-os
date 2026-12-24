@@ -188,17 +188,28 @@ static int copy_tree(vfs_node_t *from, vfs_node_t *to, int depth, uint8_t *buf, 
     return copied;
 }
 
+/* A size as MiB to a tenth, in integers: "23.6". */
+static void mib(uint64_t bytes, char *out, size_t cap)
+{
+    const uint64_t tenths = (bytes * 10 + 512 * 1024) / (1024 * 1024);
+    ksnprintf(out, cap, "%lu.%lu", tenths / 10, tenths % 10);
+}
+
 static void describe(void)
 {
+    /* Both sizes in one unit: a full disk reads as all of it used, not as
+     * a figure in KiB above a total rounded down to MiB. */
     uint64_t total, free;
+    char     used_s[24], total_s[24];
     fat32_usage(root, &total, &free);
+    mib(total - free, used_s, sizeof(used_s));
+    mib(total, total_s, sizeof(total_s));
     if (part >= 0) {
         const part_t *p = part_get(part);
-        ksnprintf(status, sizeof(status), "nyrf-home (disk %d, partition %d), FAT32: %lu KiB used of %lu MiB", p->disk,
-                  p->index, (total - free) / 1024, total / (1024 * 1024));
+        ksnprintf(status, sizeof(status), "nyrf-home (disk %d, partition %d), FAT32: %s MiB used of %s MiB", p->disk,
+                  p->index, used_s, total_s);
     } else {
-        ksnprintf(status, sizeof(status), "disk %d, FAT32: %lu KiB used of %lu MiB", disk, (total - free) / 1024,
-                  total / (1024 * 1024));
+        ksnprintf(status, sizeof(status), "disk %d, FAT32: %s MiB used of %s MiB", disk, used_s, total_s);
     }
 }
 

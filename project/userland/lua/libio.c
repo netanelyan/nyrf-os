@@ -22,19 +22,34 @@ typedef struct {
     size_t rpos, rlen;
     char  *wbuf;
     size_t wlen;
+    int    werr; /* a write that failed since it was last asked: its errno */
 } LFile;
 
 static Table *file_meta;
 
 /* -- buffered input and output -- */
 
+/* A write to the file itself, its failure kept for the next write, flush
+ * or close to answer with - as C's stdio does, so a full disk is reported
+ * instead of the script writing on into nothing. */
+static void put_fd(LFile *f, const char *s, size_t n)
+{
+    const long w = plat_write(f->fd, s, n);
+    if (w != (long)n && f->werr == 0) {
+        f->werr = w < 0 ? (int)-w : 28; /* a short write: the disk is full */
+    }
+}
+
 static void flush_w(LFile *f)
 {
     if (f->wlen > 0) {
-        plat_write(f->fd, f->wbuf, f->wlen);
+        put_fd(f, f->wbuf, f->wlen);
         f->wlen = 0;
     }
 }
+
+/* nil, why, errno - or 0 for none: the answer of a write that failed. */
+static int write_failed(lua_State *L, LFile *f);
 
 static void f_putn(LFile *f, const char *s, size_t n)
 {
@@ -53,7 +68,7 @@ static void f_putn(LFile *f, const char *s, size_t n)
     if (f->wlen + n > WBUF) {
         flush_w(f);
         if (n > WBUF) {
-            plat_write(f->fd, s, n);
+            put_fd(f, s, n);
             return;
         }
     }
@@ -190,6 +205,19 @@ static int fail(lua_State *L, const char *what, int err)
     }
     lua_push(L, vnil());
     lua_pushfstr(L, "%s: %s", what, errtext(err));
+    lua_push(L, vint(err));
+    return 3;
+}
+
+static int write_failed(lua_State *L, LFile *f)
+{
+    if (f->werr == 0) {
+        return 0;
+    }
+    const int err = f->werr;
+    f->werr       = 0;
+    lua_push(L, vnil());
+    lua_pushfstr(L, "%s", errtext(err));
     lua_push(L, vint(err));
     return 3;
 }
@@ -365,6 +393,10 @@ static int g_write(lua_State *L, LFile *f, int first, const Value *self)
             f_putn(f, s->s, s->len);
         }
     }
+    const int failed = write_failed(L, f);
+    if (failed) {
+        return failed;
+    }
     lua_push(L, *self);
     return 1;
 }
@@ -393,6 +425,10 @@ static int close_file(lua_State *L, LFile *f)
     flush_w(f);
     plat_close(f->fd);
     f->closed = 1;
+    const int failed = write_failed(L, f);
+    if (failed) {
+        return failed;
+    }
     lua_push(L, vbool(1));
     return 1;
 }
@@ -413,6 +449,10 @@ static int f_flush(lua_State *L)
         out_flush();
     }
     flush_w(f);
+    const int failed = write_failed(L, f);
+    if (failed) {
+        return failed;
+    }
     lua_push(L, *ARG(L, 1));
     return 1;
 }
