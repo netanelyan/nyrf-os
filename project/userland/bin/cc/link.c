@@ -106,7 +106,7 @@ static void mark_live(Obj *g)
     }
 }
 
-static void mark_live_name(const char *name)
+__attribute__((unused)) static void mark_live_name(const char *name)
 {
     mark_live(find_global(name));
 }
