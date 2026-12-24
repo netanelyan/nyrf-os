@@ -1132,7 +1132,7 @@ void ai_inline_draw_zone(view_t *v, canvas_t *c, zone_t *z, rect_t r)
         /* working: three diamonds, lit in turn */
         const int k = (int)((code_now() / 200) % 3);
         for (int i = 0; i < 3; i++) {
-            gfx_diamond(c, box.x + box.w - 44 + i * 12, box.y + 46, 4, gfx_rgba(UI_FACET2, i == k ? 255 : 70));
+            code_dot(c, box.x + box.w - 44 + i * 12, box.y + 46, 4, gfx_rgba(UI_FACET2, i == k ? 255 : 70));
         }
         code_redraw();
     }

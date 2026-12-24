@@ -1410,7 +1410,7 @@ void quick_draw(canvas_t *c)
                 col = kind_color(it->b < 0 ? 0 : (q->mode == QUICK_WSYMBOL ? it->score : it->b));
             }
             if (it->icon == IC_FOLDER) {
-                gfx_diamond_stroke(c, x + 8, rr.y + rr.h / 2, 4, GFX_RGB(T->fg2));
+                code_ring(c, x + 8, rr.y + rr.h / 2, 4, GFX_RGB(T->fg2));
             } else {
                 icon(c, it->icon, x + 8, rr.y + rr.h / 2, 16, GFX_RGB(col));
             }

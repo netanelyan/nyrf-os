@@ -3,8 +3,8 @@
  * It is drawn as nyrf's Claude app is (DESIGN.md 6): Claude's turns are
  * not boxed, each under a small spark in facet-2 - the second accent, which
  * in Code means Claude and nothing else - the person's turns are ink-3
- * cards with their corners cut, and the composer is a field docked at the
- * bottom with a diamond to send.
+ * cards with rounded corners, and the composer is a field docked at the
+ * bottom with an arrow in a circle to send.
  *
  * A message goes with what it is about: the file in front (a chip, on or
  * off), the selection if there is one, the problems cc found, and any file
@@ -1164,7 +1164,7 @@ static void draw_empty(canvas_t *c, rect_t r)
         "Ctrl+K in the editor to edit in place",
     };
     for (int i = 0; i < 4; i++) {
-        gfx_diamond_stroke(c, x + 10, y + i * 24 - 4, 3, GFX_RGB(UI_FACET2));
+        code_ring(c, x + 10, y + i * 24 - 4, 3, GFX_RGB(UI_FACET2));
         text_draw_ex(c, face_regular, 12, x + 28, y + i * 24, GFX_RGB(T->fg2), tips[i], 0, r.w - 2 * PAD - 28);
     }
 }
@@ -1226,9 +1226,9 @@ void chat_draw(canvas_t *c, rect_t r)
         gfx_chamfer(c, b.x, b.y, b.w, b.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(ch.with_file ? T->tab_active : T->bar));
         gfx_chamfer_stroke(c, b.x, b.y, b.w, b.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(ch.with_file ? UI_FACET2 : T->border));
         if (ch.with_file) {
-            gfx_diamond(c, b.x + 11, b.y + 10, 3, GFX_RGB(UI_FACET2));
+            code_dot(c, b.x + 11, b.y + 10, 3, GFX_RGB(UI_FACET2));
         } else {
-            gfx_diamond_stroke(c, b.x + 11, b.y + 10, 3, GFX_RGB(T->fg3));
+            code_ring(c, b.x + 11, b.y + 10, 3, GFX_RGB(T->fg3));
         }
         text_draw(c, face_regular, 12, b.x + 22, b.y + 14, GFX_RGB(ch.with_file ? T->fg : T->fg3), chip);
         hit_add(b, H_CHAT_CHIP, 0, 0, CURSOR_ARROW);
@@ -1248,15 +1248,14 @@ void chat_draw(canvas_t *c, rect_t r)
     field_draw(&ch.in, c, fr, C->focus == F_CHAT);
     hit_add(fr, H_CHAT_INPUT, 0, 0, CURSOR_TEXT);
     /* send, or stop */
-    /* the diamond that sends: filled once there is something to send */
+    /* the arrow that sends, in a circle: bright once there is something to send */
     const rect_t sb = rect_make(fr.x + fr.w - 30, fr.y + fr.h - 28, 24, 24);
     const int    shv = hit_hover(H_CHAT_SEND, 0, 0);
     if (job != NULL) {
-        gfx_chamfer(c, sb.x + 6, sb.y + 6, 12, 12, 2, CORNERS_ALL, GFX_RGB(T->error));
-    } else if (ch.in.n > 0) {
-        gfx_diamond(c, sb.x + 12, sb.y + 12, shv ? 9 : 8, GFX_RGB(UI_FACET2));
+        gfx_circle(c, FX(sb.x + 12), FX(sb.y + 12), FX(11), GFX_RGB(shv ? T->fg2 : T->fg3));
+        gfx_rrect(c, sb.x + 8, sb.y + 8, 8, 8, 2, GFX_RGB(T->bar));
     } else {
-        gfx_diamond_stroke(c, sb.x + 12, sb.y + 12, 8, GFX_RGB(shv ? T->fg2 : T->fg3));
+        icon(c, IC_SEND, sb.x + 12, sb.y + 12, 22, GFX_RGB(ch.in.n > 0 ? UI_FACET2 : shv ? T->fg2 : T->fg3));
     }
     hit_add(sb, H_CHAT_SEND, 0, 0, CURSOR_ARROW);
     /* the model */
@@ -1297,7 +1296,7 @@ void chat_draw(canvas_t *c, rect_t r)
             if (m->error) {
                 gfx_chamfer(&bc, x - 8, y, mwid + 16, h - 4, FACET_CARD, CORNERS_ALL, gfx_rgba(T->error, 36));
                 gfx_fill(&bc, x - 8, y + FACET_CARD, 2, h - 4 - 2 * FACET_CARD, GFX_RGB(T->error));
-                gfx_diamond(&bc, x + 8, y + 14, 5, GFX_RGB(T->error));
+                code_dot(&bc, x + 8, y + 14, 5, GFX_RGB(T->error));
                 text_draw(&bc, face_bold, UI_SIZE, x + 22, y + 19, GFX_RGB(T->fg), "Claude could not answer");
                 md(&bc, x + 22, y + 30, mwid - 30, m->text != NULL ? m->text : "", 0, i);
             } else if (m->role == CLAUDE_USER) {
@@ -1319,7 +1318,7 @@ void chat_draw(canvas_t *c, rect_t r)
                     /* thinking: three dots that move */
                     const int k = (int)((code_now() / 300) % 3);
                     for (int d = 0; d < 3; d++) {
-                        gfx_diamond(&bc, x + 8 + d * 12, y + 40, 4, gfx_rgba(UI_FACET2, d == k ? 255 : 80));
+                        code_dot(&bc, x + 8 + d * 12, y + 40, 4, gfx_rgba(UI_FACET2, d == k ? 255 : 80));
                     }
                     code_redraw();
                 } else {

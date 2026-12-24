@@ -1,21 +1,25 @@
-/* Code's glyphs: every small mark it draws, made from Facet's two shapes
- * (DESIGN.md) - the chamfered rectangle and the diamond - and a few
- * strokes, instead of another editor's icon font.
+/* Code's glyphs: every small mark it draws, as line pictures in the manner
+ * of the rest of nyrf's macOS-like desktop - SF Symbols' way: round ends
+ * and joins, rounded rectangles, circles - instead of another editor's
+ * icon font.
  *
  * A glyph is asked for by the IC_ name it always had (code.h), so the
- * parts did not change how they ask; what they get is nyrf's own: a
- * diamond for a problem (filled for an error, outlined for a warning), an
- * octagon with a diamond in it for settings, a page with a cut corner for
- * a file, the facet spark - eight thin diamonds - for Claude, and the kinds
- * of symbols as small chamfered tags with a letter (f a function, S a
- * struct, T a type, # a macro, v a variable, m a member) rather than
- * pictures.
+ * parts did not change how they ask: a folder for the files, a magnifying
+ * glass for find, a play triangle for run, a terminal's prompt for the
+ * console, a gear for settings, the four-pointed sparkle for Claude; a
+ * problem is a filled circle with a cross cut out of it (an error) or a
+ * rounded triangle with an exclamation mark (a warning), and passing is a
+ * circle with a tick. The kinds of symbols are small rounded tags with a
+ * letter (f a function, S a struct, T a type, # a macro, v a variable, m a
+ * member) rather than pictures. code_dot and code_ring are the dots that
+ * stand for state - unsaved, chosen, a bullet.
  *
- * Each glyph is drawn once per size, in white, into a small surface; its
- * alpha becomes a coverage mask that is kept, and drawing it is then one
- * masked fill in whatever colour the caller wants. The design grid is 32
- * half-units across whatever the size, so a 16 pixel glyph has its lines
- * on whole pixels. */
+ * Each glyph is drawn once per size, in white, into a small surface; marks
+ * cut out of a filled shape are erased from it there, through the
+ * rasteriser's coverage. Its alpha becomes a coverage mask that is kept,
+ * and drawing the glyph is then one masked fill in whatever colour the
+ * caller wants. The design grid is 32 half-units across whatever the size,
+ * so a 16 pixel glyph has its lines on whole pixels. */
 
 #include "code.h"
 
@@ -31,130 +35,200 @@ static cached_t cache[CACHE_MAX];
 static int      ncache;
 
 typedef struct {
-    canvas_t c;
-    int      s;     /* pixels across */
-    int32_t  w;     /* stroke width, 24.8 */
+    canvas_t   c;
+    surface_t *surf;
+    int        s; /* pixels across */
+    int32_t    w; /* stroke width, 24.8 */
 } gl_t;
 
 #define WHITE 0xFFFFFFFFu
 
-/* Half-units of the 32 grid: as 24.8 for paths, as pixels for fills. */
+static int32_t buf[512][4];
+
+/* Half-units of the 32 grid, as 24.8. */
 static int32_t U(const gl_t *g, int v)
 {
     return (int32_t)v * g->s * 8;
 }
 
-static int H(const gl_t *g, int v)
+/* Taken out of what is drawn so far: the path's coverage, from the alpha. */
+static void erase(gl_t *g, const path_t *p)
 {
-    return (v * g->s + 16) / 32;
+    int      x, y, w, h;
+    uint8_t *cov = path_coverage(p, &x, &y, &w, &h);
+    if (cov == NULL) {
+        return;
+    }
+    for (int j = 0; j < h; j++) {
+        for (int i = 0; i < w; i++) {
+            const int px = x + i, py = y + j;
+            if (px < 0 || py < 0 || px >= g->surf->w || py >= g->surf->h) {
+                continue;
+            }
+            uint32_t *d = &g->surf->px[py * g->surf->stride + px];
+            const uint32_t a = (*d >> 24) * (255u - cov[j * w + i]) / 255u;
+            *d               = (a << 24) | (*d & 0x00FFFFFFu);
+        }
+    }
+    kfree(cov);
+}
+
+static void fill(gl_t *g, const path_t *p, int cut)
+{
+    if (cut) {
+        erase(g, p);
+    } else {
+        path_fill(&g->c, p, WHITE);
+    }
+}
+
+/* A line, round at both ends. */
+static void seg(gl_t *g, int x0, int y0, int x1, int y1, int32_t w, int cut)
+{
+    path_t p;
+    path_init(&p, buf, 512);
+    path_stroke(&p, U(g, x0), U(g, y0), U(g, x1), U(g, y1), w);
+    fill(g, &p, cut);
 }
 
 static void line(gl_t *g, int x0, int y0, int x1, int y1)
 {
-    int32_t buf[96][4];
-    path_t  p;
-    path_init(&p, buf, 96);
-    path_stroke(&p, U(g, x0), U(g, y0), U(g, x1), U(g, y1), g->w);
-    path_fill(&g->c, &p, WHITE);
+    seg(g, x0, y0, x1, y1, g->w, 0);
 }
 
-static void poly(gl_t *g, const int *pt, int n)
+/* Lines through n points, joined round. */
+static void lines(gl_t *g, const int *pt, int n)
 {
-    int32_t buf[32][4];
-    path_t  p;
-    path_init(&p, buf, 32);
+    for (int i = 0; i + 1 < n; i++) {
+        line(g, pt[2 * i], pt[2 * i + 1], pt[2 * i + 2], pt[2 * i + 3]);
+    }
+}
+
+static void disc(gl_t *g, int cx, int cy, int r, int cut)
+{
+    path_t p;
+    path_init(&p, buf, 512);
+    path_circle(&p, U(g, cx), U(g, cy), U(g, r));
+    fill(g, &p, cut);
+}
+
+static void ring(gl_t *g, int cx, int cy, int r)
+{
+    path_t p;
+    path_init(&p, buf, 512);
+    path_circle(&p, U(g, cx), U(g, cy), U(g, r) + g->w / 2);
+    path_circle(&p, U(g, cx), U(g, cy), U(g, r) - g->w / 2);
+    path_fill_evenodd(&g->c, &p, WHITE);
+}
+
+/* A rounded rectangle, filled (or cut out), its corners r. */
+static void rfill(gl_t *g, int x0, int y0, int x1, int y1, int r, int cut)
+{
+    path_t p;
+    path_init(&p, buf, 512);
+    path_rrect(&p, U(g, x0), U(g, y0), U(g, x1 - x0), U(g, y1 - y0), U(g, r));
+    fill(g, &p, cut);
+}
+
+/* Its outline, the line centred on the edge. */
+static void rbox(gl_t *g, int x0, int y0, int x1, int y1, int r)
+{
+    const int32_t h = g->w / 2, ri = U(g, r) - h;
+    path_t        p;
+    path_init(&p, buf, 512);
+    path_rrect(&p, U(g, x0) - h, U(g, y0) - h, U(g, x1 - x0) + g->w, U(g, y1 - y0) + g->w, U(g, r) + h);
+    path_rrect(&p, U(g, x0) + h, U(g, y0) + h, U(g, x1 - x0) - g->w, U(g, y1 - y0) - g->w, ri > 0 ? ri : 0);
+    path_fill_evenodd(&g->c, &p, WHITE);
+}
+
+static void poly(gl_t *g, const int *pt, int n, int cut)
+{
+    path_t p;
+    path_init(&p, buf, 512);
     path_move(&p, U(g, pt[0]), U(g, pt[1]));
     for (int i = 1; i < n; i++) {
         path_line(&p, U(g, pt[2 * i]), U(g, pt[2 * i + 1]));
     }
     path_close(&p);
+    fill(g, &p, cut);
+}
+
+/* A filled polygon with its corners rounded: the shape, and a thick line
+ * round its edge. */
+static void soft_poly(gl_t *g, const int *pt, int n, int32_t round)
+{
+    poly(g, pt, n, 0);
+    for (int i = 0; i < n; i++) {
+        const int k = (i + 1) % n;
+        seg(g, pt[2 * i], pt[2 * i + 1], pt[2 * k], pt[2 * k + 1], round, 0);
+    }
+}
+
+/* An arc of radius r about (cx, cy), from a0 to a1 in 1024ths of a turn,
+ * clockwise on the screen. */
+static void arc(gl_t *g, int cx, int cy, int r, int a0, int a1)
+{
+    const int steps = 18;
+    int32_t   px = 0, py = 0;
+    for (int k = 0; k <= steps; k++) {
+        const int     a = a0 + (a1 - a0) * k / steps;
+        const int32_t x = U(g, cx) + (int32_t)((int64_t)U(g, r) * gfx_cos(a) / 16384);
+        const int32_t y = U(g, cy) + (int32_t)((int64_t)U(g, r) * gfx_sin(a) / 16384);
+        if (k > 0) {
+            path_t p;
+            path_init(&p, buf, 512);
+            path_stroke(&p, px, py, x, y, g->w);
+            path_fill(&g->c, &p, WHITE);
+        }
+        px = x, py = y;
+    }
+}
+
+/* The sparkle, Claude's mark: four points, the sides curving in. */
+static void sparkle(gl_t *g, int cx, int cy, int r)
+{
+    const int32_t x = U(g, cx), y = U(g, cy), R = U(g, r), k = U(g, r) / 7;
+    path_t        p;
+    path_init(&p, buf, 512);
+    path_move(&p, x, y - R);
+    path_quad(&p, x + k, y - k, x + R, y);
+    path_quad(&p, x + k, y + k, x, y + R);
+    path_quad(&p, x - k, y + k, x - R, y);
+    path_quad(&p, x - k, y - k, x, y - R);
+    path_close(&p);
     path_fill(&g->c, &p, WHITE);
 }
 
-static int thick(const gl_t *g)
+/* A page: a rounded rectangle, lines of text on it when it has some. */
+static void page(gl_t *g, int lines_of)
 {
-    return g->s >= 22 ? 2 : 1;
-}
-
-static void hbar(gl_t *g, int x0, int x1, int y)
-{
-    gfx_fill(&g->c, H(g, x0), H(g, y) - thick(g) / 2, H(g, x1) - H(g, x0), thick(g), WHITE);
-}
-
-static void vbar(gl_t *g, int x, int y0, int y1)
-{
-    gfx_fill(&g->c, H(g, x) - thick(g) / 2, H(g, y0), thick(g), H(g, y1) - H(g, y0), WHITE);
-}
-
-static void box(gl_t *g, int x0, int y0, int x1, int y1, int cut, int corners)
-{
-    const int x = H(g, x0), y = H(g, y0), w = H(g, x1) - x, h = H(g, y1) - y;
-    const int k = (cut * g->s + 16) / 32;
-    gfx_chamfer_stroke(&g->c, x, y, w, h, k < 1 ? 1 : k, corners, WHITE);
-    if (thick(g) > 1) {
-        gfx_chamfer_stroke(&g->c, x + 1, y + 1, w - 2, h - 2, k > 1 ? k - 1 : 1, corners, WHITE);
+    rbox(g, 8, 4, 24, 28, 4);
+    if (lines_of) {
+        line(g, 12, 12, 20, 12);
+        line(g, 12, 17, 20, 17);
+        line(g, 12, 22, 17, 22);
     }
 }
 
-static void fillbox(gl_t *g, int x0, int y0, int x1, int y1, int cut, int corners, uint32_t a)
+/* A folder: its tab and body as one outline, or filled (open). */
+static void folder(gl_t *g, int filled)
 {
-    const int x = H(g, x0), y = H(g, y0);
-    const int k = (cut * g->s + 16) / 32;
-    gfx_chamfer(&g->c, x, y, H(g, x1) - x, H(g, y1) - y, k < 1 ? 1 : k, corners, gfx_rgba(0xFFFFFF, a));
-}
-
-static void diamond(gl_t *g, int cx, int cy, int r, int filled)
-{
-    const int px = H(g, cx), py = H(g, cy), pr = (r * g->s + 16) / 32;
-    if (filled) {
-        gfx_diamond(&g->c, px, py, pr < 1 ? 1 : pr, WHITE);
-    } else {
-        gfx_diamond_stroke(&g->c, px, py, pr < 2 ? 2 : pr, WHITE);
-        if (thick(g) > 1) {
-            gfx_diamond_stroke(&g->c, px, py, pr - 1, WHITE);
-        }
+    rfill(g, 3, 6, 14, 13, 3, 0);
+    rfill(g, 3, 9, 29, 27, 4, 0);
+    if (!filled) {
+        const int i = g->s >= 22 ? 3 : 2;
+        rfill(g, 3 + i, 13 + i - 1, 29 - i, 27 - i, 2, 1);
     }
 }
 
-/* The facet spark (DESIGN.md: Claude's mark): four long thin diamonds, the
- * cross upright and the other two turned 45 degrees and a little shorter. */
-static void spark(gl_t *g)
-{
-    const int32_t c = U(g, 16);
-    const int32_t L = U(g, 15), Wd = U(g, 3), R2 = U(g, 11), W2 = U(g, 2);
-    int32_t       buf[24][4];
-    for (int k = 0; k < 4; k++) {
-        /* the arm's axis (ax, ay) and its normal (nx, ny), unit 256 */
-        static const int32_t dir[4][2] = { { 0, 256 }, { 256, 0 }, { 181, 181 }, { 181, -181 } };
-        const int32_t ax = dir[k][0], ay = dir[k][1];
-        const int32_t len = k < 2 ? L : R2, wid = k < 2 ? Wd : W2;
-        path_t p;
-        path_init(&p, buf, 24);
-        path_move(&p, c + ax * len / 256, c + ay * len / 256);
-        path_line(&p, c - ay * wid / 256, c + ax * wid / 256);
-        path_line(&p, c - ax * len / 256, c - ay * len / 256);
-        path_line(&p, c + ay * wid / 256, c - ax * wid / 256);
-        path_close(&p);
-        path_fill(&g->c, &p, WHITE);
-    }
-}
-
-/* A page: a rectangle with its top-right corner cut. */
-static void page(gl_t *g, int lines)
-{
-    box(g, 8, 4, 25, 28, 7, CORNER_TR);
-    if (lines) {
-        hbar(g, 12, 20, 14);
-        hbar(g, 12, 21, 18);
-        hbar(g, 12, 17, 22);
-    }
-}
-
-/* A symbol's tag: a chamfered square, faintly filled, and its letter. */
+/* A symbol's tag: a rounded square, faintly filled, and its letter. */
 static void tag(gl_t *g, const char *letter)
 {
-    fillbox(g, 3, 3, 29, 29, 5, CORNERS_ALL, 60);
-    box(g, 3, 3, 29, 29, 5, CORNERS_ALL);
+    path_t p;
+    path_init(&p, buf, 512);
+    path_rrect(&p, U(g, 3), U(g, 3), U(g, 26), U(g, 26), U(g, 7));
+    path_fill(&g->c, &p, gfx_rgba(0xFFFFFF, 60));
+    rbox(g, 3, 3, 29, 29, 7);
     const int fs = g->s * 10 / 16 < 8 ? 8 : g->s * 10 / 16;
     const int tw = text_width(face_bold, fs, letter);
     text_metrics_t m;
@@ -175,113 +249,255 @@ static void letters(gl_t *g, const char *s, int under)
     }
 }
 
-static void folder(gl_t *g, int open)
-{
-    fillbox(g, 4, 7, 14, 11, 2, CORNER_TR, 255);
-    if (open) {
-        fillbox(g, 4, 10, 28, 26, 3, CORNER_BR, 255);
-    } else {
-        box(g, 4, 10, 28, 26, 3, CORNER_BR);
-    }
-}
-
 static void plus(gl_t *g, int cx, int cy, int r)
 {
-    hbar(g, cx - r, cx + r, cy);
-    vbar(g, cx, cy - r, cy + r);
+    line(g, cx - r, cy, cx + r, cy);
+    line(g, cx, cy - r, cx, cy + r);
+}
+
+/* The arrow round a circle, clockwise, its head at the top. */
+static void clockwise(gl_t *g)
+{
+    arc(g, 16, 17, 10, -85, 760);
+    static const int head[] = { 13, 3, 17, 7, 13, 11 };
+    lines(g, head, 3);
 }
 
 static void draw(gl_t *g, uint32_t cp)
 {
+    const int32_t bold = g->w * 3 / 2;
     switch (cp) {
-    case IC_CHEVRON_R: line(g, 13, 10, 19, 16); line(g, 19, 16, 13, 22); break;
-    case IC_CHEVRON_L: line(g, 19, 10, 13, 16); line(g, 13, 16, 19, 22); break;
-    case IC_CHEVRON_D: line(g, 10, 13, 16, 19); line(g, 16, 19, 22, 13); break;
-    case IC_CHEVRON_U: line(g, 10, 19, 16, 13); line(g, 16, 13, 22, 19); break;
-    case IC_CLOSE: line(g, 11, 11, 21, 21); line(g, 21, 11, 11, 21); break;
-    case IC_CLOSE_ALL: box(g, 5, 5, 27, 27, 5, CORNERS_ALL); line(g, 12, 12, 20, 20); line(g, 20, 12, 12, 20); break;
-    case IC_DOT: diamond(g, 16, 16, 6, 1); break;
-    case IC_ERROR: diamond(g, 16, 16, 11, 1); break;
-    case IC_WARNING: diamond(g, 16, 16, 11, 0); diamond(g, 16, 16, 4, 1); break;
-    case IC_INFO:
-    case IC_CIRCLE: diamond(g, 16, 16, 10, 0); break;
-    case IC_PASS: diamond(g, 16, 16, 12, 0); line(g, 11, 16, 15, 20); line(g, 15, 20, 21, 12); break;
-    case IC_CHECK: line(g, 8, 17, 13, 22); line(g, 13, 22, 24, 10); break;
-    case IC_GEAR: box(g, 6, 6, 26, 26, 6, CORNERS_ALL); diamond(g, 16, 16, 4, 1); break;
-    case IC_TERMINAL: line(g, 8, 10, 14, 16); line(g, 14, 16, 8, 22); hbar(g, 16, 25, 22); break;
-    case IC_SPLIT: box(g, 5, 7, 27, 25, 3, CORNERS_ALL); vbar(g, 16, 7, 25); break;
-    case IC_ELLIPSIS: diamond(g, 8, 16, 3, 1); diamond(g, 16, 16, 3, 1); diamond(g, 24, 16, 3, 1); break;
-    case IC_KEBAB: diamond(g, 16, 8, 3, 1); diamond(g, 16, 16, 3, 1); diamond(g, 16, 24, 3, 1); break;
+    case IC_CHEVRON_R: {
+        static const int pt[] = { 13, 9, 20, 16, 13, 23 };
+        lines(g, pt, 3);
+        break;
+    }
+    case IC_CHEVRON_L: {
+        static const int pt[] = { 19, 9, 12, 16, 19, 23 };
+        lines(g, pt, 3);
+        break;
+    }
+    case IC_CHEVRON_D: {
+        static const int pt[] = { 9, 13, 16, 20, 23, 13 };
+        lines(g, pt, 3);
+        break;
+    }
+    case IC_CHEVRON_U: {
+        static const int pt[] = { 9, 19, 16, 12, 23, 19 };
+        lines(g, pt, 3);
+        break;
+    }
+    case IC_CLOSE: line(g, 10, 10, 22, 22); line(g, 22, 10, 10, 22); break;
+    case IC_CLOSE_ALL: rbox(g, 5, 5, 27, 27, 6); line(g, 12, 12, 20, 20); line(g, 20, 12, 12, 20); break;
+    case IC_DOT: disc(g, 16, 16, 5, 0); break;
+    case IC_ERROR:
+        /* xmark.circle.fill */
+        disc(g, 16, 16, 13, 0);
+        seg(g, 11, 11, 21, 21, bold, 1);
+        seg(g, 21, 11, 11, 21, bold, 1);
+        break;
+    case IC_WARNING: {
+        /* exclamationmark.triangle.fill */
+        static const int tri[] = { 16, 5, 28, 26, 4, 26 };
+        soft_poly(g, tri, 3, g->w * 2);
+        seg(g, 16, 12, 16, 18, bold, 1);
+        disc(g, 16, 22, 2, 1);
+        break;
+    }
+    case IC_INFO: ring(g, 16, 16, 12); line(g, 16, 14, 16, 22); disc(g, 16, 10, 2, 0); break;
+    case IC_CIRCLE: ring(g, 16, 16, 10); break;
+    case IC_PASS: {
+        disc(g, 16, 16, 13, 0);
+        path_t p;
+        path_init(&p, buf, 512);
+        path_stroke(&p, U(g, 10), U(g, 16), U(g, 14), U(g, 20), bold);
+        erase(g, &p);
+        path_init(&p, buf, 512);
+        path_stroke(&p, U(g, 14), U(g, 20), U(g, 22), U(g, 12), bold);
+        erase(g, &p);
+        break;
+    }
+    case IC_CHECK: {
+        static const int pt[] = { 8, 17, 13, 22, 24, 10 };
+        lines(g, pt, 3);
+        break;
+    }
+    case IC_GEAR: {
+        /* gearshape: eight teeth round a ring, a hole in the middle */
+        for (int k = 0; k < 8; k++) {
+            const int     a  = k * 128;
+            const int32_t c  = U(g, 16);
+            const int32_t x0 = c + (int32_t)((int64_t)U(g, 8) * gfx_cos(a) / 16384);
+            const int32_t y0 = c + (int32_t)((int64_t)U(g, 8) * gfx_sin(a) / 16384);
+            const int32_t x1 = c + (int32_t)((int64_t)U(g, 13) * gfx_cos(a) / 16384);
+            const int32_t y1 = c + (int32_t)((int64_t)U(g, 13) * gfx_sin(a) / 16384);
+            path_t        p;
+            path_init(&p, buf, 512);
+            path_stroke(&p, x0, y0, x1, y1, U(g, 5));
+            path_fill(&g->c, &p, WHITE);
+        }
+        disc(g, 16, 16, 10, 0);
+        disc(g, 16, 16, 4, 1);
+        break;
+    }
+    case IC_TERMINAL: {
+        /* terminal: a window, a prompt and the cursor's line */
+        rbox(g, 3, 6, 29, 26, 5);
+        static const int pt[] = { 9, 12, 13, 16, 9, 20 };
+        lines(g, pt, 3);
+        line(g, 16, 20, 22, 20);
+        break;
+    }
+    case IC_SPLIT: rbox(g, 4, 7, 28, 25, 4); line(g, 16, 7, 16, 25); break;
+    case IC_ELLIPSIS: disc(g, 8, 16, 2, 0); disc(g, 16, 16, 2, 0); disc(g, 24, 16, 2, 0); break;
+    case IC_KEBAB: disc(g, 16, 8, 2, 0); disc(g, 16, 16, 2, 0); disc(g, 16, 24, 2, 0); break;
     case IC_FILE: page(g, 0); break;
     case IC_FILE_CODE:
     case IC_JSON:
     case IC_MARKDOWN:
     case IC_SYMFILE: page(g, 1); break;
-    case IC_FILES: box(g, 11, 3, 27, 23, 5, CORNER_TR); box(g, 5, 9, 21, 29, 5, CORNER_TR); break;
-    case IC_NEW_FILE: box(g, 6, 4, 21, 27, 6, CORNER_TR); plus(g, 24, 23, 5); break;
+    case IC_FILES: rbox(g, 11, 3, 26, 21, 4); rfill(g, 4, 9, 21, 29, 5, 1); rbox(g, 6, 11, 21, 29, 4); break;
+    case IC_NEW_FILE: rbox(g, 6, 4, 20, 27, 4); plus(g, 24, 23, 5); break;
     case IC_FOLDER: folder(g, 0); break;
     case IC_FOLDER_OPEN: folder(g, 1); break;
-    case IC_NEW_FOLDER: box(g, 3, 9, 23, 24, 3, CORNER_BR); fillbox(g, 3, 6, 11, 10, 2, CORNER_TR, 255); plus(g, 25, 24, 5); break;
+    case IC_NEW_FOLDER: folder(g, 0); disc(g, 25, 24, 7, 1); plus(g, 25, 24, 4); break;
     case IC_REFRESH:
-    case IC_SYNC: {
-        diamond(g, 16, 17, 10, 0);
-        static const int head[] = { 21, 4, 27, 11, 19, 12 };
-        poly(g, head, 3);
+    case IC_SYNC: clockwise(g); break;
+    case IC_COLLAPSE: rbox(g, 6, 6, 26, 26, 5); line(g, 11, 16, 21, 16); break;
+    case IC_MAXIMIZE: rbox(g, 6, 6, 26, 26, 5); break;
+    case IC_LAYOUT_SIDE: rbox(g, 4, 7, 28, 25, 4); line(g, 12, 7, 12, 25); break;
+    case IC_LAYOUT_RIGHT: rbox(g, 4, 7, 28, 25, 4); line(g, 20, 7, 20, 25); break;
+    case IC_LAYOUT_PANEL: rbox(g, 4, 7, 28, 25, 4); line(g, 4, 18, 28, 18); break;
+    case IC_SEARCH: ring(g, 14, 14, 8); seg(g, 20, 20, 26, 26, bold, 0); break;
+    case IC_REPLACE: {
+        line(g, 6, 16, 19, 16);
+        static const int head[] = { 15, 12, 19, 16, 15, 20 };
+        lines(g, head, 3);
+        line(g, 24, 9, 24, 24);
         break;
     }
-    case IC_COLLAPSE: box(g, 6, 6, 26, 26, 4, CORNERS_ALL); hbar(g, 11, 21, 16); break;
-    case IC_MAXIMIZE: box(g, 6, 6, 26, 26, 6, CORNER_TL | CORNER_BR); break;
-    case IC_LAYOUT_SIDE: box(g, 4, 7, 28, 25, 3, CORNERS_ALL); fillbox(g, 4, 7, 12, 25, 3, CORNER_TL | CORNER_BL, 255); break;
-    case IC_LAYOUT_RIGHT: box(g, 4, 7, 28, 25, 3, CORNERS_ALL); fillbox(g, 20, 7, 28, 25, 3, CORNER_TR | CORNER_BR, 255); break;
-    case IC_LAYOUT_PANEL: box(g, 4, 7, 28, 25, 3, CORNERS_ALL); fillbox(g, 4, 18, 28, 25, 3, CORNER_BL | CORNER_BR, 255); break;
-    case IC_SEARCH: diamond(g, 14, 14, 9, 0); line(g, 19, 19, 26, 26); break;
-    case IC_REPLACE:
-        line(g, 6, 16, 19, 16); line(g, 15, 12, 19, 16); line(g, 19, 16, 15, 20); vbar(g, 24, 9, 24); break;
-    case IC_REPLACE_ALL:
-        line(g, 4, 16, 15, 16); line(g, 11, 12, 15, 16); line(g, 15, 16, 11, 20); vbar(g, 20, 9, 24); vbar(g, 26, 9, 24);
+    case IC_REPLACE_ALL: {
+        line(g, 4, 16, 15, 16);
+        static const int head[] = { 11, 12, 15, 16, 11, 20 };
+        lines(g, head, 3);
+        line(g, 20, 9, 20, 24);
+        line(g, 26, 9, 26, 24);
         break;
+    }
     case IC_PRESERVE: letters(g, "AB", 0); break;
     case IC_CASE: letters(g, "Aa", 0); break;
     case IC_WORD: letters(g, "ab", 1); break;
     case IC_REGEX: letters(g, ".*", 0); break;
-    case IC_ARROW_UP: vbar(g, 16, 9, 26); line(g, 10, 14, 16, 8); line(g, 16, 8, 22, 14); break;
-    case IC_ARROW_DOWN: vbar(g, 16, 6, 23); line(g, 10, 18, 16, 24); line(g, 16, 24, 22, 18); break;
-    case IC_ARROW_RIGHT: hbar(g, 6, 23, 16); line(g, 18, 10, 24, 16); line(g, 24, 16, 18, 22); break;
+    case IC_ARROW_UP: {
+        line(g, 16, 8, 16, 25);
+        static const int head[] = { 10, 14, 16, 8, 22, 14 };
+        lines(g, head, 3);
+        break;
+    }
+    case IC_ARROW_DOWN: {
+        line(g, 16, 7, 16, 24);
+        static const int head[] = { 10, 18, 16, 24, 22, 18 };
+        lines(g, head, 3);
+        break;
+    }
+    case IC_ARROW_RIGHT: {
+        line(g, 7, 16, 24, 16);
+        static const int head[] = { 18, 10, 24, 16, 18, 22 };
+        lines(g, head, 3);
+        break;
+    }
     case IC_ADD: plus(g, 16, 16, 8); break;
-    case IC_MINUS: hbar(g, 8, 24, 16); break;
-    case IC_TRASH: hbar(g, 6, 26, 9); hbar(g, 12, 20, 5); box(g, 9, 11, 23, 27, 3, CORNER_BL | CORNER_BR); break;
+    case IC_MINUS: line(g, 8, 16, 24, 16); break;
+    case IC_TRASH: {
+        line(g, 6, 9, 26, 9);
+        static const int lid[] = { 12, 9, 13, 5, 19, 5, 20, 9 };
+        lines(g, lid, 4);
+        static const int body[] = { 8, 10, 9, 27, 23, 27, 24, 10 };
+        lines(g, body, 4);
+        line(g, 13, 14, 13, 22);
+        line(g, 19, 14, 19, 22);
+        break;
+    }
     case IC_EDIT: {
-        static const int pen[] = { 7, 25, 9, 19, 21, 7, 25, 11, 13, 23 };
-        poly(g, pen, 5);
+        /* pencil */
+        seg(g, 10, 22, 21, 11, U(g, 6), 0);
+        static const int tip[] = { 5, 27, 7, 20, 12, 25 };
+        poly(g, tip, 3, 0);
         break;
     }
     case IC_PLAY:
     case IC_RUN: {
-        static const int tri[] = { 10, 7, 25, 16, 10, 25 };
-        poly(g, tri, 3);
+        /* play.fill */
+        static const int tri[] = { 11, 7, 25, 16, 11, 25 };
+        soft_poly(g, tri, 3, g->w * 2);
         break;
     }
-    case IC_STOP: fillbox(g, 9, 9, 23, 23, 3, CORNERS_ALL, 255); break;
-    case IC_SEND: diamond(g, 16, 16, 11, 1); break;
+    case IC_STOP: rfill(g, 9, 9, 23, 23, 3, 0); break;
+    case IC_SEND: {
+        /* arrow.up.circle.fill */
+        disc(g, 16, 16, 14, 0);
+        seg(g, 16, 23, 16, 10, bold, 1);
+        seg(g, 11, 15, 16, 10, bold, 1);
+        seg(g, 21, 15, 16, 10, bold, 1);
+        break;
+    }
     case IC_SPARKLE:
-    case IC_COPILOT: spark(g); break;
-    case IC_WAND: line(g, 6, 26, 18, 14); diamond(g, 23, 9, 5, 1); break;
+    case IC_COPILOT: sparkle(g, 16, 16, 14); break;
+    case IC_WAND: seg(g, 6, 26, 18, 14, bold, 0); sparkle(g, 23, 9, 6); break;
     case IC_CHAT: {
-        box(g, 4, 5, 28, 22, 4, CORNER_TL | CORNER_BR);
-        static const int tail[] = { 8, 21, 8, 28, 15, 21 };
-        poly(g, tail, 3);
+        /* bubble.left */
+        rfill(g, 4, 5, 28, 23, 8, 0);
+        static const int tail[] = { 7, 19, 7, 28, 15, 21 };
+        poly(g, tail, 3, 0);
+        const int i = g->s >= 22 ? 3 : 2;
+        rfill(g, 4 + i, 5 + i, 28 - i, 23 - i, 6, 1);
         break;
     }
-    case IC_CLEAR_ALL: hbar(g, 6, 26, 9); hbar(g, 6, 21, 16); hbar(g, 6, 16, 23); break;
-    case IC_OUTPUT: box(g, 5, 5, 27, 27, 4, CORNERS_ALL); hbar(g, 10, 22, 12); hbar(g, 10, 19, 17); hbar(g, 10, 16, 22); break;
-    case IC_LIST_TREE: hbar(g, 6, 20, 8); hbar(g, 11, 26, 16); hbar(g, 11, 24, 24); vbar(g, 8, 8, 24); break;
-    case IC_LIGHTBULB: diamond(g, 16, 13, 9, 0); hbar(g, 13, 19, 26); break;
-    case IC_COPY: box(g, 5, 10, 20, 28, 4, CORNER_TR); box(g, 12, 4, 27, 21, 4, CORNER_TR); break;
-    case IC_INSERT: vbar(g, 16, 4, 19); line(g, 11, 15, 16, 20); line(g, 16, 20, 21, 15); hbar(g, 7, 25, 26); break;
-    case IC_DISCARD: hbar(g, 9, 25, 16); line(g, 14, 11, 9, 16); line(g, 9, 16, 14, 21); break;
-    case IC_HISTORY: diamond(g, 16, 16, 12, 0); vbar(g, 16, 10, 17); hbar(g, 16, 21, 16); break;
-    case IC_BELL: diamond(g, 16, 14, 9, 0); hbar(g, 12, 20, 27); break;
-    case IC_ACCOUNT: diamond(g, 16, 10, 6, 1); fillbox(g, 7, 19, 25, 28, 6, CORNER_TL | CORNER_TR, 255); break;
+    case IC_CLEAR_ALL: line(g, 6, 9, 26, 9); line(g, 6, 16, 21, 16); line(g, 6, 23, 16, 23); break;
+    case IC_OUTPUT: rbox(g, 5, 5, 27, 27, 5); line(g, 10, 12, 22, 12); line(g, 10, 17, 19, 17); line(g, 10, 22, 16, 22); break;
+    case IC_LIST_TREE:
+        disc(g, 7, 9, 2, 0);
+        line(g, 12, 9, 26, 9);
+        disc(g, 12, 16, 2, 0);
+        line(g, 17, 16, 26, 16);
+        disc(g, 12, 23, 2, 0);
+        line(g, 17, 23, 26, 23);
+        break;
+    case IC_LIGHTBULB: ring(g, 16, 13, 8); line(g, 13, 24, 19, 24); line(g, 14, 28, 18, 28); break;
+    case IC_COPY: rbox(g, 11, 4, 26, 21, 4); rfill(g, 3, 8, 23, 30, 6, 1); rbox(g, 6, 11, 21, 28, 4); break;
+    case IC_INSERT: {
+        line(g, 16, 4, 16, 19);
+        static const int head[] = { 11, 15, 16, 20, 21, 15 };
+        lines(g, head, 3);
+        line(g, 7, 26, 25, 26);
+        break;
+    }
+    case IC_DISCARD: {
+        line(g, 9, 16, 25, 16);
+        static const int head[] = { 14, 11, 9, 16, 14, 21 };
+        lines(g, head, 3);
+        break;
+    }
+    case IC_HISTORY: {
+        /* clock.arrow.circlepath, simply: a clock */
+        ring(g, 16, 16, 12);
+        static const int hands[] = { 16, 10, 16, 16, 21, 19 };
+        lines(g, hands, 3);
+        break;
+    }
+    case IC_BELL: {
+        static const int bell[] = { 9, 22, 10, 13, 13, 8, 19, 8, 22, 13, 23, 22 };
+        lines(g, bell, 6);
+        line(g, 6, 22, 26, 22);
+        line(g, 14, 26, 18, 26);
+        break;
+    }
+    case IC_ACCOUNT:
+        /* person.crop.circle */
+        ring(g, 16, 16, 13);
+        disc(g, 16, 12, 5, 0);
+        arc(g, 16, 29, 9, 597, 939);
+        break;
     /* The kinds of symbols, as tags. */
     case IC_METHOD: tag(g, "f"); break;
     case IC_STRUCT: tag(g, "S"); break;
@@ -298,8 +514,8 @@ static void draw(gl_t *g, uint32_t cp)
     case IC_SNIPPET: tag(g, "+"); break;
     case IC_TEXT: tag(g, "w"); break;
     case IC_NAMESPACE: tag(g, "n"); break;
-    case IC_MISC: diamond(g, 16, 16, 6, 0); break;
-    default: diamond(g, 16, 16, 8, 0); break;
+    case IC_MISC: ring(g, 16, 16, 6); break;
+    default: ring(g, 16, 16, 8); break;
     }
 }
 
@@ -309,7 +525,7 @@ static uint8_t *render(uint32_t cp, int size)
     if (s == NULL) {
         return NULL;
     }
-    gl_t g = { canvas_of(s), size, 0 };
+    gl_t g = { canvas_of(s), s, size, 0 };
     g.w    = size * 24 < FX(1) + 32 ? FX(1) + 32 : size * 24; /* 1.5 pixels at 16 */
     draw(&g, cp);
     uint8_t *mask = kmalloc((size_t)size * (size_t)size);
@@ -352,4 +568,24 @@ void icon(canvas_t *c, uint32_t cp, int cx, int cy, int size, uint32_t color)
     if (owned) {
         kfree(mask);
     }
+}
+
+/* -- dots ---------------------------------------------------------------------------------------- */
+
+/* Where Facet had a diamond of radius r, a dot - round, and of the same
+ * weight - and its outline: chosen, unsaved, a bullet, a step. */
+void code_dot(canvas_t *c, int cx, int cy, int r, uint32_t color)
+{
+    gfx_circle(c, FX(cx), FX(cy), FX(r) * 4 / 5 + 32, color);
+}
+
+void code_ring(canvas_t *c, int cx, int cy, int r, uint32_t color)
+{
+    int32_t rb[256][4];
+    path_t  p;
+    path_init(&p, rb, 256);
+    const int32_t R = FX(r) * 4 / 5 + 64;
+    path_circle(&p, FX(cx), FX(cy), R);
+    path_circle(&p, FX(cx), FX(cy), R - 330 > 64 ? R - 330 : 64);
+    path_fill_evenodd(c, &p, color);
 }

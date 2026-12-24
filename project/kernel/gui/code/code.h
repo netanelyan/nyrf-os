@@ -200,6 +200,9 @@ extern face_t *code_face;
 
 /* One glyph, size pixels, centred on (cx, cy). */
 void icon(canvas_t *c, uint32_t cp, int cx, int cy, int size, uint32_t color);
+/* A dot, and a ring: state - chosen, unsaved, a bullet - where r was a diamond's. */
+void code_dot(canvas_t *c, int cx, int cy, int r, uint32_t color);
+void code_ring(canvas_t *c, int cx, int cy, int r, uint32_t color);
 
 /* UI text: Inter at 13 for most of it, 11 for the capitals of headers. */
 #define UI_SIZE 13

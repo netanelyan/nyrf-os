@@ -3323,10 +3323,10 @@ static void draw_hover(view_t *v, canvas_t *c)
     if (diag_h > 0) {
         const uint32_t col = hov.diag_sev == SEV_ERROR ? T->error : hov.diag_sev == SEV_WARNING ? T->warning : T->info;
         if (hov.diag_sev == SEV_ERROR) {
-            gfx_diamond(&dc, r.x + 18, yy + 10, 5, GFX_RGB(col));
+            code_dot(&dc, r.x + 18, yy + 10, 5, GFX_RGB(col));
         } else {
-            gfx_diamond_stroke(&dc, r.x + 18, yy + 10, 5, GFX_RGB(col));
-            gfx_diamond_stroke(&dc, r.x + 18, yy + 10, 4, GFX_RGB(col));
+            code_ring(&dc, r.x + 18, yy + 10, 5, GFX_RGB(col));
+            code_ring(&dc, r.x + 18, yy + 10, 4, GFX_RGB(col));
         }
         const int dh = draw_wrapped(&dc, r.x + 32, yy, w - 50, hov.diag_msg, T->fg, 4, 0);
         text_draw(&dc, face_regular, 12, r.x + 32 + 0, yy + dh + 14, GFX_RGB(T->fg2), "cc");
