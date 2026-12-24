@@ -288,12 +288,16 @@ static int   is_typename(Token *t);
 static int   repl_mode;
 typedef struct ReplItem {
     struct ReplItem *next;
-    int              kind;   /* REPL_DECL a variable made global, REPL_TEXT text to keep */
+    int              kind;   /* REPL_DECL a variable made global, REPL_TEXT text to keep, REPL_RANGE a declaration's place */
     char            *name;
-    char            *text;
+    char            *text;   /* REPL_DECL: "int x;"; REPL_TEXT: the definition; REPL_RANGE: assignments in its place */
+    char            *start, *end; /* REPL_RANGE: where the declaration is in the entry's text */
 } ReplItem;
-enum { REPL_DECL, REPL_TEXT };
+enum { REPL_DECL, REPL_TEXT, REPL_RANGE };
 static ReplItem *repl_items;
+static int       repl_no_show_calls; /* c -e: a call's value is not shown (it printed what it meant to) */
+static Token    *repl_decl_start;    /* the declaration statement being read, in the REPL's entry */
+static const char *entry_symbol = "main"; /* what _start calls: the REPL's is its own */
 
 /* -- init.c -- */
 

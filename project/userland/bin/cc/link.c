@@ -190,7 +190,7 @@ static void put_str(Buf *b, const char *s)
     buf_add(b, s, n);
 }
 
-static int write_object(Object *o, const char *path)
+__attribute__((unused)) static int write_object(Object *o, const char *path)
 {
     Buf b = { 0 };
     buf_add(&b, OBJ_MAGIC, 8);
@@ -293,7 +293,7 @@ static char *get_str(Reader *r)
     return s;
 }
 
-static int is_object_file(const char *path)
+__attribute__((unused)) static int is_object_file(const char *path)
 {
     const int fd = open(path, O_READ);
     if (fd < 0) {
@@ -305,7 +305,7 @@ static int is_object_file(const char *path)
     return n == 8 && memcmp(m, OBJ_MAGIC, 8) == 0;
 }
 
-static Object *read_object(const char *path)
+__attribute__((unused)) static Object *read_object(const char *path)
 {
     long  len;
     char *d = read_file(path, &len);

@@ -90,6 +90,7 @@ static void cc_reset(void)
     pp_init();
 }
 
+#ifndef CC_LIBRARY /* the driver's own, from here to the next #endif: not the C shell's (c.c) */
 static void print_tokens(Token *t)
 {
     int   line = 0;
@@ -116,6 +117,8 @@ static void print_tokens(Token *t)
     }
     printf("\n");
 }
+
+#endif
 
 /* -D and -U, for each file. */
 static const char **cmd_defs;
@@ -157,6 +160,7 @@ static void compile_file(const char *path)
     parse(preprocess(t));
 }
 
+#ifndef CC_LIBRARY
 static int ends_with(const char *s, const char *suffix)
 {
     const size_t n = strlen(s), m = strlen(suffix);
@@ -188,6 +192,8 @@ static void usage(void)
            "options: -Wall -w -Werror -Dname[=value] -Uname -Idir -v\n");
 }
 
+#endif
+
 static void add_include_dir(const char *d)
 {
     char **g = malloc(sizeof(char *) * (size_t)(ninclude_dirs + 2));
@@ -199,6 +205,7 @@ static void add_include_dir(const char *d)
     include_dirs = g;
 }
 
+#ifndef CC_LIBRARY /* from here to the end: the driver, which the C shell has its own of */
 static long build_program(const char **srcs, int nsrcs, Object **objs, int nobjs, const char *out, int nostdlib)
 {
     for (int i = 0; i < nsrcs; i++) {
@@ -423,3 +430,4 @@ int main(int argc, char **argv)
     unlink(prog);
     return status;
 }
+#endif

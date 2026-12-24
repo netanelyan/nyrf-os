@@ -1284,7 +1284,7 @@ static void gen_entry(void)
     byte(0x48), byte(0x8D), byte(0x54), byte(0xFE), byte(0x08); /* lea rdx, [rsi + rdi*8 + 8] */
     byte(0x52), byte(0x56), byte(0x57);                         /* push rdx; push rsi; push rdi */
     byte(0xE8);
-    add_rel(cur_obj, SEC_TEXT, here(), "main", -4, R_REL32);
+    add_rel(cur_obj, SEC_TEXT, here(), entry_symbol, -4, R_REL32);
     e32(0);
     byte(0x50); /* push rax: main's answer, exit's argument */
     byte(0xE8);

@@ -913,7 +913,7 @@ static Type *struct_decl(Token **rest, Token *t, int is_union)
         Type *prev = map_get2(&scope->tags, tag->loc, tag->len);
         if (prev != NULL && prev->kind == TY_STRUCT && !prev->complete && prev->is_union == is_union) {
             ty = prev;
-        } else if (prev != NULL && prev->complete) {
+        } else if (prev != NULL && prev->complete && !repl_mode) {
             error_soft(tag, "%s %.*s is defined twice", is_union ? "union" : "struct", tag->len, tag->loc);
         }
     }
@@ -1716,11 +1716,12 @@ static Node *stmt(Token **rest, Token *t)
     if (equal(t, "__asm__") || equal(t, "asm") || equal(t, "__asm")) {
         error_tok(t, "inline assembly is not taken: cc has no assembler inside (see as)");
     }
-    Node *e = expr(&t, t);
+    Token *start = t;
+    Node  *e     = expr(&t, t);
     add_type(e);
     Node *n = new_unary(ND_EXPR_STMT, e, e->tok);
     if (is_effect_free(e) && !(repl_mode && in_repl_top)) {
-        UWARN(W_UNUSED_VALUE, e->tok, "a value worked out and not used");
+        UWARN(W_UNUSED_VALUE, start, "a value worked out and not used");
     }
     *rest = skip(t, ";");
     return n;
@@ -1770,6 +1771,20 @@ typedef struct {
 } StmtRecover;
 
 static Token *repl_top_decl(Token *t, Node **out);
+
+/* A function called for what it prints: the REPL shows nothing of what it returns. */
+static int is_output_function(const char *name)
+{
+    static const char *const names[] = { "printf", "fprintf", "dprintf", "puts", "fputs", "putchar", "fputc", "putc",
+                                         "fwrite", "fflush", "perror", "write", "vprintf", "vfprintf", "sprintf",
+                                         "snprintf", "fclose", "free", "srand", "memcpy", "memset", "strcpy", "strcat" };
+    for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (strcmp(name, names[i]) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
 
 static Node *compound_stmt(Token **rest, Token *t)
 {
@@ -1855,14 +1870,24 @@ static Node *compound_stmt(Token **rest, Token *t)
                 t = t->next;
                 continue;
             }
-            Node *d = declaration(&t, t, base, &a);
+            repl_decl_start = sr->start;
+            Node *d         = declaration(&t, t, base, &a);
+            repl_decl_start = NULL;
             sr->cur = sr->cur->next = d;
             continue;
         }
         if (repl_last_expr(t)) {
             Node *e = expr(&t, t);
             add_type(e);
-            sr->cur = sr->cur->next = new_unary(ND_EXPR_STMT, repl_show(e, e->tok), e->tok);
+            Node *u = e;
+            while (u->kind == ND_CAST) {
+                u = u->lhs;
+            }
+            if (u->kind == ND_CALL && u->lhs->kind == ND_VAR && is_output_function(u->lhs->var->src_name)) {
+                sr->cur = sr->cur->next = new_unary(ND_EXPR_STMT, e, e->tok);
+            } else {
+                sr->cur = sr->cur->next = new_unary(ND_EXPR_STMT, repl_show(e, e->tok), e->tok);
+            }
             continue;
         }
         Node *s = stmt(&t, t);
@@ -1885,6 +1910,8 @@ static void check_unused(Obj *v)
         UWARN(W_UNUSED, v->tok, "'%s' is never used", v->src_name);
     }
 }
+
+static char *repl_assign; /* the REPL's: the assignments one declaration makes, for :save */
 
 static Node *declaration(Token **rest, Token *t, Type *base, VarAttr *attr)
 {
@@ -1940,6 +1967,12 @@ static Node *declaration(Token **rest, Token *t, Type *base, VarAttr *attr)
             if (in_repl_top) {
                 char *name = tok_name(ty->name);
                 g          = find_global(name);
+                if (g != NULL && !g->is_func && !is_compatible(unqual(g->ty), unqual(ty))) {
+                    /* x again, of another type: a new x; the old is renamed for the code that still names it */
+                    g->name = format("%s.was%d", name, nanon++);
+                    map_put(&global_map, g->name, g);
+                    g = NULL;
+                }
                 if (g == NULL || g->is_func) {
                     g = new_obj(name, ty);
                     add_global(g);
@@ -1961,11 +1994,28 @@ static Node *declaration(Token **rest, Token *t, Type *base, VarAttr *attr)
                 g->align = attr->align;
             }
             note_ref(g);
-            if (in_repl_top && !attr->is_static) {
+            if (in_repl_top) {
                 /* its initialiser runs here, once, as assignments */
                 if (equal(t, "=")) {
-                    Node *init = lvar_initializer(&t, t->next, g);
+                    Token *eq   = t;
+                    Node  *init = lvar_initializer(&t, t->next, g);
                     cur = cur->next = new_unary(ND_EXPR_STMT, init, t);
+                    /* and, for :save, the same as an assignment to the global */
+                    Token *from = where(eq)->next, *to = where(t);
+                    if (from != NULL && to->loc > from->loc) {
+                        char *text = xstrndup(from->loc, (int)(to->loc - from->loc));
+                        char *tn   = type_decl(g->ty, "");
+                        char *a;
+                        if (g->ty->kind == TY_ARRAY) {
+                            a = text[0] == '{' ? format("memcpy(%s, (%s)%s, sizeof %s); ", g->name, tn, text, g->name)
+                                               : format("memcpy(%s, (%s){ %s }, sizeof %s); ", g->name, tn, text, g->name);
+                        } else if (text[0] == '{') {
+                            a = format("%s = (%s)%s; ", g->name, tn, text);
+                        } else {
+                            a = format("%s = %s; ", g->name, text);
+                        }
+                        repl_assign = repl_assign != NULL ? format("%s%s", repl_assign, a) : a;
+                    }
                 } else if (ty->kind == TY_ARRAY && ty->len < 0) {
                     error_tok(ty->name, "an array's size is needed");
                 }
@@ -2012,6 +2062,17 @@ static Node *declaration(Token **rest, Token *t, Type *base, VarAttr *attr)
         if (var->ty->kind == TY_ARRAY && var->ty->len < 0) {
             error_tok(ty->name, "an array's size is needed");
         }
+    }
+    if (in_repl_top && repl_decl_start != NULL) {
+        /* where this declaration is, and what :save writes in its place */
+        ReplItem *it = xalloc(sizeof(ReplItem));
+        it->kind     = REPL_RANGE;
+        it->start    = where(repl_decl_start)->loc;
+        it->end      = where(t)->loc + 1;
+        it->text     = repl_assign != NULL ? repl_assign : "";
+        it->next     = repl_items;
+        repl_items   = it;
+        repl_assign  = NULL;
     }
     Node *b = new_node(ND_BLOCK, t);
     b->body = head.next;
@@ -2695,7 +2756,7 @@ static int edit_distance(const char *a, int n, const char *b)
 static const char *nearest_name(Token *t)
 {
     const char *best = NULL;
-    int         bd   = t->len <= 3 ? 1 : t->len <= 6 ? 2 : 3;
+    int         bd   = (t->len <= 3 ? 1 : t->len <= 6 ? 2 : 3) + 1; /* within this many edits, less one */
     for (Scope *s = scope; s != NULL; s = s->next) {
         for (int i = 0; i < s->vars.cap; i++) {
             const char *k = s->vars.keys[i];
@@ -2705,11 +2766,20 @@ static const char *nearest_name(Token *t)
             }
             const int d = edit_distance(t->loc, t->len, k);
             if (d < bd || (d == bd && best != NULL && strcmp(k, best) < 0)) {
-                if (d < bd) {
-                    bd = d;
-                }
+                bd   = d;
                 best = k;
             }
+        }
+    }
+    /* a keyword mistyped: retrun, whiel */
+    static const char *const kws[] = { "return", "while", "for", "if", "else", "switch", "case", "break",
+                                       "continue", "sizeof", "struct", "typedef", "static", "default", "unsigned",
+                                       "double", "float", "char", "short", "long", "const", "void", "goto" };
+    for (unsigned i = 0; i < sizeof(kws) / sizeof(kws[0]); i++) {
+        const int d = edit_distance(t->loc, t->len, kws[i]);
+        if (d < bd) {
+            bd   = d;
+            best = kws[i];
         }
     }
     return best;
@@ -2784,7 +2854,12 @@ static Node *primary(Token **rest, Token *t)
     if (equal(t->next, "(")) {
         /* A call to a function never declared: C89's implicit int f(). */
         if (!is_system_tok(t) && (warnings & W_IMPLICIT)) {
-            warn_tok(t, "implicit declaration of function '%.*s' (a #include missing?)", t->len, t->loc);
+            const char *near = nearest_name(t);
+            if (near != NULL) {
+                warn_tok(t, "implicit declaration of function '%.*s' (did you mean '%s'?)", t->len, t->loc, near);
+            } else {
+                warn_tok(t, "implicit declaration of function '%.*s' (a #include missing?)", t->len, t->loc);
+            }
         }
         Type *ft         = func_type(ty_int);
         ft->unprototyped = 1;
@@ -2896,6 +2971,12 @@ static Node *builtin(Token **rest, Token *t)
         n->cond = k;
         n->ty   = pointer_to(ty_void);
         return n;
+    }
+    if (equal(t, "__builtin_repl_show")) {
+        t       = skip(t->next, "(");
+        Node *e = assign(&t, t);
+        *rest   = skip(t, ")");
+        return repl_show(e, e->tok);
     }
     if (equal(t, "__builtin_trap") || equal(t, "__builtin_unreachable")) {
         Node *n = new_node(ND_TRAP, t);
@@ -3197,6 +3278,7 @@ static Node *repl_call(const char *name, Node *args, Token *t)
     c->ty     = f->ty->ret;
     c->func_ty = f->ty;
     for (Node *a = args; a != NULL; a = a->next) {
+        add_type(a);
         c->nargs++;
     }
     return c;
@@ -3357,7 +3439,11 @@ static Token *repl_top_decl(Token *t, Node **out)
             }
             name = tok_name(dty->name);
         }
-    } else if (!consume(&t, t, ";")) {
+    } else if (consume(&t, t, ";")) {
+        if (base != NULL && base->kind == TY_STRUCT && base->tag != NULL) {
+            name = format("%s %s", base->is_union ? "union" : "struct", base->tag);
+        }
+    } else {
         for (;;) {
             Type *ty = declarator(&t, t, base);
             if (ty->kind != TY_FUNC) {
@@ -3389,6 +3475,14 @@ static Token *repl_top_decl(Token *t, Node **out)
     it->text   = xstrndup(start->loc, (int)(last->loc + last->len - start->loc));
     it->next   = repl_items;
     repl_items = it;
+    /* for :save, it is not a statement of main's */
+    ReplItem *r = xalloc(sizeof(ReplItem));
+    r->kind     = REPL_RANGE;
+    r->start    = start->loc;
+    r->end      = last->loc + last->len;
+    r->text     = "";
+    r->next     = repl_items;
+    repl_items  = r;
     return t;
 }
 
@@ -3450,7 +3544,8 @@ static Token *function(Type *ty, Token *t, VarAttr *attr, int *was_def)
         return t; /* a declaration only: the caller goes on with , or ; */
     }
     *was_def = 1;
-    if (f->is_definition) {
+    const int redefined = f->is_definition;
+    if (f->is_definition && !repl_mode) {
         error_soft(ty->name, "%s is defined twice", f->src_name);
         if (f->tok != NULL && f->tok != ty->name) {
             note_tok(f->tok, "the first definition is here");
@@ -3463,6 +3558,7 @@ static Token *function(Type *ty, Token *t, VarAttr *attr, int *was_def)
     f->tok           = ty->name;
     f->is_definition = 1;
     f->locals        = NULL;
+    f->nrefs         = 0;
     if (nfuncs == cap_funcs) {
         cap_funcs = cap_funcs ? cap_funcs * 2 : 256;
         Obj **g   = xalloc(sizeof(Obj *) * (size_t)cap_funcs);
@@ -3471,7 +3567,9 @@ static Token *function(Type *ty, Token *t, VarAttr *attr, int *was_def)
         }
         func_order = g;
     }
-    func_order[nfuncs++] = f;
+    if (!redefined) {
+        func_order[nfuncs++] = f; /* a REPL redefinition keeps the first one's place */
+    }
     fn     = f;
     locals = NULL;
     gotos = labels = NULL;
@@ -3486,8 +3584,12 @@ static Token *function(Type *ty, Token *t, VarAttr *attr, int *was_def)
         error_tok(ty->name, "a function cannot return '%s'", type_str(ty->ret));
     }
     declare_params(f, ty);
-    Token *open = t;
+    const int errors_before = nerrors;
+    Token    *open          = t;
+    /* the REPL's entry: its top block's names go to file scope */
+    in_repl_top = repl_mode && strcmp(f->src_name, "__repl_entry") == 0;
     f->body     = compound_stmt(&t, t->next);
+    in_repl_top = 0;
     add_type(f->body);
     f->locals = locals;
     resolve_gotos();
@@ -3500,8 +3602,21 @@ static Token *function(Type *ty, Token *t, VarAttr *attr, int *was_def)
         UWARN(W_RETURN, end, "the end of '%s' can be reached without returning its '%s'", f->src_name,
               type_str(ty->ret));
     }
-    for (Obj *v = f->locals; v != NULL; v = v->next) {
-        check_unused(v);
+    if (nerrors == errors_before) {
+        /* never used: in the order they were declared - and not after an
+         * error, whose skipped statements may have been the ones using them */
+        int n = 0;
+        for (Obj *v = f->locals; v != NULL; v = v->next) {
+            n++;
+        }
+        Obj **all = xalloc(sizeof(Obj *) * (size_t)(n + 1));
+        int   k   = n;
+        for (Obj *v = f->locals; v != NULL; v = v->next) {
+            all[--k] = v;
+        }
+        for (int i = 0; i < n; i++) {
+            check_unused(all[i]);
+        }
     }
     fn = NULL;
     return t;

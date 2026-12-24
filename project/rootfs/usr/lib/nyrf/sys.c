@@ -117,8 +117,16 @@ int atexit(void (*fn)(void))
 
 static void __flush_all(void);
 
+/* The C shell's: its entry's memory written out before anything else at exit (repl.c). */
+void (*__repl_save_hook)(void);
+
 void exit(int status)
 {
+    if (__repl_save_hook != NULL) {
+        void (*h)(void)  = __repl_save_hook;
+        __repl_save_hook = NULL;
+        h();
+    }
     if (!exiting) {
         exiting = 1;
         while (natexit > 0) {

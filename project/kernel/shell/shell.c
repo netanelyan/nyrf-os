@@ -1736,8 +1736,8 @@ int nysh_run_line(const char *line)
 
 static void default_aliases(void)
 {
-    /* The oh-my-zsh habit of short names for common things. */
-    alias_set("c", "clear");
+    /* The oh-my-zsh habit of short names for common things - but not c,
+     * which is the C shell (/bin/c); cls clears. */
     alias_set("h", "history");
     alias_set("ll", "ps");
     alias_set("la", "ps");
