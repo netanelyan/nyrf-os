@@ -428,7 +428,8 @@ when a command is not a builtin: `hello`, or a path like `./a.out`.
   segment asking to be both is refused.
 - **System calls** go through `int 0x80`: exit, write, read, open, close,
   getpid, time, sleep, uptime, sbrk, readdir, getcwd, yield, getkey,
-  sysinfo, spawn, wait, termsize and isatty. Every pointer a program passes is checked, page by page, against
+  sysinfo, spawn, wait, termsize, isatty, stat, unlink, mkdir, rename,
+  lseek and chdir, and the window and sound calls below. Every pointer a program passes is checked, page by page, against
   its own page tables before the kernel reads or writes through it. A call
   runs with interrupts on and may block like kernel code, and calls skip
   the interrupt handlers' timing.
@@ -472,7 +473,42 @@ when a command is not a builtin: `hello`, or a path like `./a.out`.
   `sysbench` (what a system call costs), `fault [null|kernel|div|code]`,
   `calc [expression]` (doubles: `calc 2*pi*sqrt(2)`, or a line at a time),
   `mandel [x y zoom]` (the Mandelbrot set in colour, two pixels to a
-  character), `fputest [copies [seconds]]` and `cc`.
+  character), `fputest [copies [seconds]]`, `fstest` (each file call,
+  tried and checked), `windemo` and `cc`.
+
+### Windows of their own
+
+A program can open a window on the desktop and draw it itself
+([`userwin.c`](kernel/gui/userwin.c), [`<gui.h>`](userland/include/gui.h)).
+`win_open()` maps a buffer the size of the screen into the program; it
+draws with plain stores, and `win_present()` shows a rectangle of it. The
+kernel copies those rows into the window's content a few at a time, with
+preemption held back and the window looked up again each time, so a window
+the person closed meanwhile is never written to. Opening, closing and
+titles go through the desktop's request queue, because only the desktop's
+task touches a window; events come back through a ring per window: keys
+pressed and released, the pointer, the wheel, a new size, focus, the close
+button. `key_held('w')` says what a game wants to know, and Shift, which
+sends no event of its own, is asked for with `win_mods()`. Text is drawn by
+the kernel into the program's pixels, in the desktop's TrueType font, and a
+program may have the sound card's stream, 48 kHz stereo, while the Music
+app does not. A buffer stays mapped for the program's life and is taken out
+of its page tables when it ends: unmapping it earlier could leave another
+CPU, where the program ran, a stale way to pages the kernel had reused.
+
+Programs the desktop can start are named by `.app` files - `name=`,
+`summary=`, `exec=`, `icon=` (a PNG), `category=` - in
+`/usr/share/applications` or `~/.local/share/applications`
+([`entries.c`](kernel/gui/entries.c)). The launcher lists them with their
+icons, `open <name>` starts one, and the dock shows a program's window with
+its own picture. A program started this way is the desktop's: it reads no
+keyboard queue (its window has the keys), Ctrl+C in a terminal does not
+reach it, its output goes to the serial log, and it frees itself when it
+ends. `windemo` tries all of it: a plasma drawn a pixel at a time at 60
+frames a second, text, a dot that follows the pointer, a chirp on a click.
+
+Programs of more than one file live in `userland/apps/<name>/`, every `.c`
+there linked into `/bin/<name>`.
 
 ### cc: C, compiled on nyrf
 
@@ -671,6 +707,30 @@ real network anyone who can reach the address could read and add files,
 so it runs only until `serve stop`. Tested from the host: listings, a
 76.8 KB binary upload that comes back byte for byte, `PUT`, and both
 escapes refused with 403.
+
+**Claude.** [`claude.c`](kernel/net/claude.c) asks Claude through
+Anthropic's Messages API: one POST with `"stream": true`, and the answer's
+server-sent events read as they arrive over TLS, the text handed on piece
+by piece. The reply's content blocks are rebuilt as JSON as they come - a
+thinking block and its signature included - because the next turn of a
+conversation has to send them back unchanged. Opus and Sonnet 5.5 are
+asked with the API's server-side fallback, so a request one model declines
+on safety grounds is answered by another; an account without that beta is
+told so in a 400, and the request is made again without it. A busy or
+overloaded API (429, 529, 5xx) is tried again a little later. It signs in
+with an API key from console.anthropic.com, kept in `~/.config/claude`: a
+claude.ai subscription has no way in for a program of our own. In the
+shell, `claude <question>` streams an answer into the terminal, and
+`claude key`, `model`, `effort` and `base` set what the apps share.
+`tools/mock_claude.py` stands in for the API in tests, the real one's
+events, chunking, errors and signatures included; against
+api.anthropic.com itself, a made-up key gets TLS 1.3, a verified chain and
+a clean `invalid x-api-key`.
+
+Underneath, `http_send()` takes any method, the caller's headers and a body
+of any type, and can hand a 2xx answer's body over as it arrives, chunked
+coding undone a byte at a time; the answer's headers stay readable, a
+`Set-Cookie` at a time.
 
 ## The web
 
@@ -1063,6 +1123,11 @@ a calibration error that a 10 ms window cannot.
 | `kernel/gui/gui.c`, `wm.c`, `desktop.c` | the compositor; windows; wallpaper, top bar, dock, toasts |
 | `kernel/gui/launcher.c`, `icons.c`, `widgets.c` | the launcher; icons; the pieces apps share |
 | `kernel/gui/app_*.c` | the apps, one file each |
+| `kernel/gui/apps.c` | every app, in one list |
+| `kernel/gui/userwin.c`, `entries.c` | programs' windows; the `.app` entries of programs the desktop can start |
+| `kernel/net/claude.c` | Claude, over the Messages API, streamed |
+| `userland/include/gui.h`, `userland/lib/gui.c` | a program's side of its window: events, drawing, text, sound |
+| `userland/apps/` | programs of more than one file |
 | `rootfs/` | what the initrd holds: start-up files, the home directory, fonts |
 | `kernel/shell/arith.c` | `$(( ))`: a precedence-climbing evaluator for 64-bit integers |
 | `kernel/lib/fmt.c`, `string.c` | a freestanding `vsnprintf`; `mem*` and `str*` |
@@ -1072,6 +1137,8 @@ a calibration error that a 10 ms window cannot.
 | `tools/check.py` | the test harness behind `make check` |
 | `tools/bdf2c.py` | generates `font.c` from BDF fonts |
 | `tools/homefs.py` | reads `home.img`, the FAT32 home disk, on the host |
+| `tools/drive.py` | boots the ESP under WHPX and drives a session: commands, keys, the pointer, screenshots |
+| `tools/mock_claude.py` | a stand-in for the Messages API, for tests |
 
 ## Building and running
 
@@ -1157,6 +1224,14 @@ the QEMU monitor on another, and uses the shell the way a person would:
 4. It checks the serial log for exceptions, fatal errors and stray interrupts.
 
 The tenth run also saves `build/screen.png`.
+
+**By hand, or by script.** [`tools/drive.py`](tools/drive.py) boots
+`build/esp` under WHPX and runs a list of steps: shell commands over COM1
+with their output read back by the OSC 133 marks, keys on the PS/2
+keyboard, the pointer moved and clicked through QMP, screenshots. It is
+how the desktop's apps are tried: `python tools/drive.py --net "cmd:open
+web" sleep:3000 shot:web`. Each session takes a free host port for the
+guest's 8080, so several run side by side.
 
 **Why under `-icount`.** Without it, the guest's clocks are the host's
 clocks, and a desktop OS delivers timer events to an emulator late whenever it

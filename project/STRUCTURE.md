@@ -105,14 +105,21 @@ project/
     ├── gui/app_web.c             Web: the browser
     ├── gui/app_*.c               Terminal, Files, Text, Viewer, Monitor,
     │                             Settings, Calculator, About, Comet
+    ├── gui/apps.c                every app, in one list: the launcher's and open's
+    ├── gui/userwin.c             programs' windows: their pixels, events, text, sound
+    ├── gui/entries.c             .app entries: programs the desktop can start
+    ├── net/claude.c              Claude over the Messages API, streamed
     ├── lib/string.c, fmt.c       mem*/str* and a freestanding vsnprintf
     ├── lib/zlib.c                inflate (raw, zlib, gzip), deflate, CRC-32, Adler-32
     ├── lib/crypto.c              SHA-2, HMAC, HKDF, X25519, ChaCha20-Poly1305, AES-GCM
     └── link.ld                   loaded at 0x100000, linked at
                                   0xFFFFFFFF80100000; section layout
-tools/                            check.py (the make check harness), bdf2c.py, homefs.py (reads home.img)
+tools/                            check.py (the make check harness), drive.py (a scripted session:
+                                  commands, keys, pointer, screenshots), mock_claude.py, bdf2c.py,
+                                  homefs.py (reads home.img)
 rootfs/                           the initrd: /etc/nyshrc, /home/root, the fonts
-userland/                         user programs: lib/ (crt0, libc), bin/ (into /bin)
+userland/                         user programs: lib/ (crt0, libc, math, gui), bin/ (into /bin),
+                                  apps/<name>/ (a program of several files), include/gui.h (windows)
 ```
 
 ## Read them in this order
