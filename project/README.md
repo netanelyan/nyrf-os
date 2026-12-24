@@ -784,7 +784,7 @@ interrupt hook stop a script that will not end.
 `js file.js` runs a script, `js -e 'code'` some code, and `js` alone is a
 REPL. `js -t` runs [`/usr/share/js-tests/`](rootfs/usr/share/js-tests/):
 44 files, 2539 checks whose expected output came from Node, under virtual
-time. 2536 pass, on the host and on nyrf (in 1.2 s); the three that fail
+time. 2536 pass, on the host and on nyrf (in under half a second); the three that fail
 are one Grisu2 tie and two places where a regular expression without `u`
 should see an astral character as two units. jQuery, React, lodash, d3,
 three.js, Babel and the TypeScript compiler (3 MB) all parse.
@@ -1210,8 +1210,8 @@ host and opened at `http://10.0.2.2:8811/` with `drive.py --net`: a
 counter, a todo list kept in localStorage, tabs, a form whose validation
 blocks posting, `fetch()` and `XMLHttpRequest`, a `setInterval` clock and a
 `requestAnimationFrame` animation (56 frames a second), each clicked
-through with screenshots before and after; `selftest.html` runs 54 checks
-of the DOM, events, timers and requests, and all 54 pass. React 18 and
+through with screenshots before and after; `selftest.html` runs 56 checks
+of the DOM, events, timers and requests, and all 56 pass. React 18 and
 jQuery 3.7, loaded from cdnjs, render and handle clicks. On Wikipedia the
 scripts run (its contents list folds as it does in a browser, and it keeps
 its settings in localStorage); with `off wikipedia.org` the page is as it

@@ -74,6 +74,8 @@ pending.push(fetch('data.json').then(r => r.json()).then(j => ['fetch json', j.p
 pending.push(new Promise(r => { const x = new XMLHttpRequest(); x.open('GET', 'data.json'); x.onload = () => r(['XMLHttpRequest', x.status === 200 && JSON.parse(x.responseText).planets[2].name === 'Earth']); x.onerror = () => r(['XMLHttpRequest', false]); x.send(); }));
 pending.push(fetch('missing.json').then(r => ['fetch 404', r.status === 404 && !r.ok]).catch(e => ['fetch 404', false, String(e)]));
 pending.push((async () => { await null; return ['async/await microtask', true]; })());
+pending.push(new Promise(r => { const s = document.createElement('script'); s.src = 'dyn.js'; s.onload = () => r(['script inserted later', window.dynLoaded === 42]); s.onerror = () => r(['script inserted later', false, 'error event']); document.head.appendChild(s); }));
+pending.push(new Promise(r => setTimeout(() => { const t = document.createElement('div'); t.innerHTML = '<span onclick="window.inl = 7">x</span>'; t.firstChild.click(); r(['inline handler from innerHTML', window.inl === 7]); }, 0)));
 Promise.all(pending).then(more => {
     for (const [name, ok, why] of more) results.push([name, ok, why || '']);
     const out = document.getElementById('out');

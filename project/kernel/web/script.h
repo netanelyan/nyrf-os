@@ -42,6 +42,7 @@ typedef struct sfetch {
     http_response_t r;
     int             failed;
     int             kind; /* dom.c's: fetch, XMLHttpRequest, a script, a picture */
+    void           *node; /* a script's element, for kind 1 */
 } sfetch_t;
 
 typedef struct script {

@@ -3130,8 +3130,7 @@ static void run_script_element(dom_t *d, node_t *n)
             ksnprintf(f->url, sizeof(f->url), "%s", url);
             f->id   = ++d->next_fetch;
             f->kind = 1;
-            /* The element: kept in the body pointer, which a script fetch has no use for. */
-            f->body = (char *)n;
+            f->node = n;
             if (script_fetch(d->s, f) < 0) {
                 kfree(f);
             }
@@ -3273,8 +3272,7 @@ static void deliver_fetch(dom_t *d, sfetch_t *f)
     js_rt *rt = d->rt;
     if (f->kind == 1) {
         /* A script added by a script: run it now it is here. */
-        node_t *n = (node_t *)f->body;
-        f->body   = NULL;
+        node_t *n = f->node;
         if (!f->failed && f->r.status >= 200 && f->r.status < 300 && f->r.body != NULL) {
             run_source(d, n, (const char *)f->r.body, f->r.len, f->url);
             script_event(d, n, "load");
