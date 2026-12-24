@@ -86,6 +86,11 @@ void input_set_foreground(volatile int *kill_flag);
 #define MOUSE_X(d)     ((int)((d) & 0x3FFF))
 #define MOUSE_Y(d)     ((int)(((d) >> 14) & 0x3FFF))
 #define MOUSE_WHEEL(d) (((int)((d) >> 28) ^ 8) - 8) /* -8..7; negative is up */
+/* A touchpad's sideways scroll rides in the high half of `pressed`, above
+ * the buttons: -8..7, positive to the right. Only while the desktop has
+ * the pointer; to anything else, pressed is the buttons alone. */
+#define MOUSE_BUTTONS(p) ((uint8_t)((p) & 0x0F))
+#define MOUSE_HWHEEL(p)  (((int)((p) >> 4) ^ 8) - 8)
 
 typedef struct {
     uint16_t key;
@@ -116,6 +121,8 @@ uint64_t input_dropped(void);
  * it: a pointer moved fast would otherwise fill the queue with positions
  * nobody will look at, and push keystrokes out. */
 void input_push_mouse(int x, int y, uint8_t buttons, int wheel, uint64_t tsc);
+/* The same with a sideways wheel too. */
+void input_push_mouse_wheels(int x, int y, uint8_t buttons, int wheel, int hwheel, uint64_t tsc);
 /* The position the last mouse event gave, from any device; -1, -1 before
  * the first. */
 void input_mouse_position(int *x, int *y);

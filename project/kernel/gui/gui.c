@@ -595,7 +595,7 @@ static int      last_click_x, last_click_y, click_count;
 static void mouse(const input_event_t *ev)
 {
     const int     x = MOUSE_X(ev->data) / scale, y = MOUSE_Y(ev->data) / scale, wheel = MOUSE_WHEEL(ev->data);
-    const uint8_t now = ev->pressed, down = now & (uint8_t)~held, up = held & (uint8_t)~now;
+    const uint8_t now = MOUSE_BUTTONS(ev->pressed), down = now & (uint8_t)~held, up = held & (uint8_t)~now;
     held              = now;
     if (x != mouse_x || y != mouse_y || cursor_hidden) {
         gui_damage_top(cursor_rect());
@@ -615,6 +615,9 @@ static void mouse(const input_event_t *ev)
     if (wm_dragging()) {
         wm_mouse(x, y, now, down, up, wheel, click_count);
         return;
+    }
+    if (MOUSE_HWHEEL(ev->pressed) != 0) {
+        wm_hwheel(x, y, now, MOUSE_HWHEEL(ev->pressed)); /* a touchpad's sideways scroll */
     }
     if (desktop_mouse(x, y, now, down, up, wheel)) {
         return;

@@ -38,6 +38,7 @@ typedef struct window window_t;
 #define GUI_FOCUS      6
 #define GUI_BLUR       7
 #define GUI_LEAVE      8 /* the pointer left the content */
+#define GUI_HWHEEL     9 /* a touchpad's sideways scroll: wheel is how far, positive to the right */
 
 typedef struct {
     int      type;

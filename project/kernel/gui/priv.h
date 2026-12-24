@@ -39,6 +39,7 @@ void wm_paint(canvas_t *c);
  * and for a press the click count. Returns 1 if it was the windows'. */
 int  wm_mouse(int x, int y, uint8_t buttons, uint8_t down, uint8_t up, int wheel, int clicks);
 int  wm_dragging(void);
+void wm_hwheel(int x, int y, uint8_t buttons, int n); /* sideways, to the content under the pointer */
 void wm_key(const input_event_t *ev);
 /* Animations, app timers, contents to draw again. Returns the milliseconds
  * until it next has something to do. */

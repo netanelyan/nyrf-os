@@ -803,6 +803,15 @@ static void move_drag(int x, int y)
     }
 }
 
+void wm_hwheel(int x, int y, uint8_t buttons, int n)
+{
+    int       part = 0, edges = 0;
+    window_t *w    = window_at(x, y, &part, &edges);
+    if (w != NULL && part == PART_CONTENT && drag.kind == DRAG_NONE) {
+        deliver(w, GUI_HWHEEL, x, y, buttons, 0, n, 0);
+    }
+}
+
 int wm_mouse(int x, int y, uint8_t buttons, uint8_t down, uint8_t up, int wheel, int clicks)
 {
     switch (drag.kind) {

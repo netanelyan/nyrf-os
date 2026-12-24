@@ -35,7 +35,7 @@ int ksnprintf(char *buf, size_t size, const char *fmt, ...)
 uint64_t cpu_irqoff_start, cpu_irqoff_max; /* irq_save()'s, never run here */
 int  term_printf(const char *fmt, ...) { (void)fmt; return 0; }
 void term_display_size(int *w, int *h) { *w = 1280, *h = 800; }
-void input_push_mouse(int x, int y, uint8_t b, int w, uint64_t tsc) { (void)x, (void)y, (void)b, (void)w, (void)tsc; }
+void input_push_mouse_wheels(int x, int y, uint8_t b, int w, int hw, uint64_t tsc) { (void)x, (void)y, (void)b, (void)w, (void)hw, (void)tsc; }
 void input_mouse_position(int *x, int *y) { *x = *y = -1; }
 const void *acpi_dsdt(void) { return NULL; }
 const void *acpi_find_table_nth(const char *s, int n) { (void)s, (void)n; return NULL; }

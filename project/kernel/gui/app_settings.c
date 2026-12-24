@@ -2,7 +2,7 @@
  *
  * Appearance - dark or light, the wallpaper and the accent colour;
  * Terminal - its theme, text size and prompt; Display - the screen's size;
- * System - the dock and the animations; Claude - the model and effort new
+ * System - the dock, the animations and the trackpad; Claude - the model and effort new
  * chats start with, and the API key. Everything applies at once but the
  * screen's size, which the boot loader sets as nyrf starts. The terminal's settings are carried out by the shell's
  * own task, at its next flush (term_request_theme), since the terminal is
@@ -16,6 +16,7 @@
 #include <kernel/font.h>
 #include <kernel/fmt.h>
 #include <kernel/heap.h>
+#include <kernel/hid.h>
 #include <kernel/nysh.h>
 #include <kernel/string.h>
 #include <kernel/terminal.h>
@@ -242,7 +243,16 @@ static void draw_system(canvas_t *c)
         text_draw(c, face_regular, 12, r.x + 16, r.y + 40, GFX_RGB(UI_TEXT3), sub[i]);
         ui_toggle(c, r.x + r.w - 54, r.y + 15, i == 0 ? ui_magnify : ui_animate);
     }
-    ui_section(c, SIDEBAR_W + 32, toggle_rect(2).y + 14, "SHORTCUTS");
+    /* The trackpad: two switches on one card. */
+    const rect_t tr = toggle_rect(2);
+    ui_card(c, tr);
+    text_draw(c, face_bold, 13, tr.x + 16, tr.y + 22, GFX_RGB(UI_TEXT), "Tap to click");
+    text_draw(c, face_regular, 12, tr.x + 16, tr.y + 40, GFX_RGB(UI_TEXT3), "A tap is a click; two, a right click.");
+    ui_toggle(c, tr.x + tr.w / 2 - 54, tr.y + 15, touchpad_prefs.tap);
+    text_draw(c, face_bold, 13, tr.x + tr.w / 2 + 16, tr.y + 22, GFX_RGB(UI_TEXT), "Natural scrolling");
+    text_draw(c, face_regular, 12, tr.x + tr.w / 2 + 16, tr.y + 40, GFX_RGB(UI_TEXT3), "The page follows the fingers.");
+    ui_toggle(c, tr.x + tr.w - 54, tr.y + 15, touchpad_prefs.natural);
+    ui_section(c, SIDEBAR_W + 32, toggle_rect(3).y + 14, "SHORTCUTS");
     static const char *const keys[][2] = {
         { "Super, or Ctrl+Space", "search for apps and files" },
         { "Super+Enter", "the terminal" },
@@ -253,7 +263,7 @@ static void draw_system(canvas_t *c)
         { "Alt+Tab", "the next window" },
     };
     for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
-        const int y = toggle_rect(2).y + 40 + (int)i * 22;
+        const int y = toggle_rect(3).y + 40 + (int)i * 22;
         text_draw(c, face_bold, 12, SIDEBAR_W + 32, y, GFX_RGB(UI_TEXT), keys[i][0]);
         text_draw(c, face_regular, 12, SIDEBAR_W + 200, y, GFX_RGB(UI_TEXT2), keys[i][1]);
     }
@@ -438,6 +448,13 @@ void settings_load(void)
                 term_set_theme(v); /* at boot: this task owns the terminal yet */
             } else if (strcmp(k, "font") == 0 && strcmp(v, term_font_name()) != 0) {
                 term_set_font(v);
+            } else if (strcmp(k, "tap") == 0) {
+                touchpad_prefs.tap = v[0] == '1';
+            } else if (strcmp(k, "natural") == 0) {
+                touchpad_prefs.natural = v[0] == '1';
+            } else if (strcmp(k, "tpspeed") == 0) {
+                const int n = v[0] == '1' && v[1] == '0' ? 10 : v[0] - '0';
+                touchpad_prefs.speed = n >= 1 && n <= 10 ? n : 5;
             } else if (strcmp(k, "prompt") == 0) {
                 for (int i = 0; i < prompt_theme_count; i++) {
                     nysh_prompt_theme = strcmp(v, prompt_themes[i].name) == 0 ? i : nysh_prompt_theme;
@@ -476,6 +493,9 @@ void settings_save(void)
         const size_t at = strlen(text);
         ksnprintf(text + at, sizeof(text) - at, "scale=2\n"); /* read by gui.c as the desktop starts */
     }
+    const size_t at = strlen(text); /* the trackpad's: kernel/dev/touchpad.c */
+    ksnprintf(text + at, sizeof(text) - at, "tap=%d\nnatural=%d\ntpspeed=%d\n", touchpad_prefs.tap, touchpad_prefs.natural,
+              touchpad_prefs.speed);
     vfs_mkdir_p(NYSH_HOME "/.config", NULL);
     vfs_write_file(SETTINGS_FILE, NULL, text, strlen(text), 0);
 }
@@ -628,6 +648,16 @@ static void s_event_inner(window_t *w, const gui_event_t *e)
                 gui_redraw(w);
                 return;
             }
+        }
+        const rect_t tr = toggle_rect(2);
+        if (rect_contains(tr, e->x, e->y)) {
+            if (e->x < tr.x + tr.w / 2) {
+                touchpad_prefs.tap = !touchpad_prefs.tap;
+            } else {
+                touchpad_prefs.natural = !touchpad_prefs.natural;
+            }
+            gui_redraw(w);
+            return;
         }
     }
 }
