@@ -136,33 +136,27 @@ static block_t *bset_find(uintptr_t b)
     return NULL;
 }
 
+/* Blocks come from the C library's malloc, as large objects do, so that
+ * memory one kind gives back the other can have: a program that fills the
+ * heap with big lists, drops them and then makes small objects finds the
+ * room again. A run of blocks is asked for with a block's slack to align
+ * it, fewer blocks if the whole run cannot be had; it is never returned. */
 static int region_grow(void)
 {
-#ifdef PLAT_NYRF
-    /* The break, rounded up to a block, then 2 MiB of blocks. The C
-     * library's malloc moves the break too, so the padding is worked out
-     * from wherever it is now. */
-    char           *cur = sbrk(0);
-    const uintptr_t at  = ((uintptr_t)cur + BLOCK_SIZE - 1) & ~(uintptr_t)(BLOCK_SIZE - 1);
-    const size_t    pad = at - (uintptr_t)cur;
-    char           *p   = sbrk((long)(pad + GROW_BLOCKS * BLOCK_SIZE));
-    if ((long)p < 0 || p == NULL) {
-        return 0;
+    static const size_t tries[] = { GROW_BLOCKS, 8, 2, 1 };
+    for (unsigned k = 0; k < sizeof(tries) / sizeof(tries[0]); k++) {
+        const size_t want = tries[k] * BLOCK_SIZE;
+        char        *p    = malloc(want + BLOCK_SIZE);
+        if (p == NULL) {
+            continue;
+        }
+        const uintptr_t start = ((uintptr_t)p + BLOCK_SIZE - 1) & ~(uintptr_t)(BLOCK_SIZE - 1);
+        region                = (char *)start;
+        region_end            = (char *)start + want;
+        plat_zero(region, want);
+        return 1;
     }
-    uintptr_t start = ((uintptr_t)p + BLOCK_SIZE - 1) & ~(uintptr_t)(BLOCK_SIZE - 1);
-    uintptr_t end   = ((uintptr_t)p + pad + GROW_BLOCKS * BLOCK_SIZE) & ~(uintptr_t)(BLOCK_SIZE - 1);
-    region          = (char *)start;
-    region_end      = (char *)end;
-#else
-    char *p = aligned_alloc(BLOCK_SIZE, GROW_BLOCKS * BLOCK_SIZE);
-    if (p == NULL) {
-        return 0;
-    }
-    memset(p, 0, GROW_BLOCKS * BLOCK_SIZE);
-    region     = p;
-    region_end = p + GROW_BLOCKS * BLOCK_SIZE;
-#endif
-    return region < region_end;
+    return 0;
 }
 
 static block_t *block_new(int kind, int cls)
