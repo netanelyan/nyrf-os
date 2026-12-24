@@ -260,7 +260,24 @@ $(BUILD)/userroot/bin/%: $(BUILD)/user/bin/%.o $(USER_LIB_OBJ) userland/user.ld
 	@mkdir -p $(dir $@)
 	$(USER_LINK) -o $@ $(USER_LIB_OBJ) $<
 
-$(INITRD): $(ROOTFS_FILES) $(USER_BINS) $(CC_SRC_FILES)
+# Programs of more than one file: each directory userland/apps/<name>/ is
+# one program, /bin/<name>, made of every .c in it (a game, an
+# interpreter). Its headers are its own; it gets the same libc.
+USER_APPS     := $(notdir $(wildcard userland/apps/*))
+USER_APP_BINS := $(USER_APPS:%=$(BUILD)/userroot/bin/%)
+app_objs       = $(patsubst userland/%.c,$(BUILD)/user/%.o,$(wildcard userland/apps/$(1)/*.c))
+
+define USER_APP_RULE
+$(BUILD)/userroot/bin/$(1): $(call app_objs,$(1)) $(USER_LIB_OBJ) userland/user.ld
+	@mkdir -p $$(dir $$@)
+	$$(USER_LINK) -o $$@ $(USER_LIB_OBJ) $(call app_objs,$(1))
+endef
+$(foreach a,$(USER_APPS),$(eval $(call USER_APP_RULE,$(a))))
+
+# The headers each user object included, as the compiler wrote them down.
+-include $(shell find $(BUILD)/user -name '*.d' 2>/dev/null)
+
+$(INITRD): $(ROOTFS_FILES) $(USER_BINS) $(USER_APP_BINS) $(CC_SRC_FILES)
 	@mkdir -p $(BUILD) $(BUILD)/userroot
 	tar --format=ustar --owner=0 --group=0 -cf $@ -C rootfs . -C $(abspath $(BUILD)/userroot) .
 
