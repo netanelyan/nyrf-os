@@ -220,6 +220,8 @@ extern const command_t cmds_update[];
 extern const int       cmds_update_count;
 extern const command_t cmds_hw[];
 extern const int       cmds_hw_count;
+extern const command_t cmds_pkg[];
+extern const int       cmds_pkg_count;
 extern const int       cmds_edit_count;
 extern const int       cmds_fs_count;
 

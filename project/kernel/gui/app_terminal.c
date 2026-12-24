@@ -212,6 +212,21 @@ static void t_tick(window_t *w)
 }
 
 /* A theme from Settings, for every terminal. */
+/* A new terminal, with line typed into its shell as if by hand: how the
+ * Store opens a program made for the terminal. */
+void terminal_run(const char *line)
+{
+    window_t *w = gui_open_new(&app_terminal);
+    tw_t     *t = w != NULL ? TW(w) : NULL;
+    if (t == NULL || t->primary) {
+        return;
+    }
+    for (const char *p = line; *p != '\0'; p++) {
+        kick(t, (uint16_t)(unsigned char)*p);
+    }
+    kick(t, '\n');
+}
+
 void terminals_request_theme(const char *name)
 {
     for (window_t *w = win_bottom; w != NULL; w = w->next) {

@@ -548,7 +548,7 @@ static void run_requests(void)
             } else if (app != NULL) {
                 gui_open(app);
             } else if (r->text[0][0] != '/' && (entry = gui_entry_by_name(r->text[0])) != NULL) {
-                gui_launch(entry->exec, entry->name);
+                gui_entry_start(entry);
             } else if (vfs_lookup(r->text[0], NULL, &node) == VFS_OK) {
                 if (node->type == VFS_DIR) {
                     files_open_path(r->text[0]);

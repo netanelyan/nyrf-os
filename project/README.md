@@ -643,8 +643,8 @@ when a command is not a builtin: `hello`, or a path like `./a.out`.
   one after another, each one's output collected whole (up to 64 KiB)
   before the next begins. That is a capture, not a stream.
 - **Programs start programs.** `spawn(path, argv)` starts another beside
-  the one that asks, with a name looked for in `/bin`. `wait(pid, &status)`
-  waits for one, or for any. A program and the ones it started are a group:
+  the one that asks, with a name looked for along the path (`/bin`, then
+  `~/.local/bin`). `wait(pid, &status)` waits for one, or for any. A program and the ones it started are a group:
   they share the terminal, Ctrl+C ends them all, and a program's end waits
   for those it did not wait for itself.
 - **Floating point.** Programs are built with SSE2, and each has its own x87
@@ -704,6 +704,60 @@ frames a second, text, a dot that follows the pointer, a chirp on a click.
 
 Programs of more than one file live in `userland/apps/<name>/`, every `.c`
 there linked into `/bin/<name>`.
+
+### Packages: `pkg`
+
+Programs that are not in the initrd come as packages
+([`kernel/lib/pkg.c`](kernel/lib/pkg.c), the format in
+[`include/kernel/pkg.h`](include/kernel/pkg.h)), installed under
+`~/.local` - on the home disk, since `/` is a RAM filesystem made again
+from the initrd at every boot.
+- **A package** is `name-version.npk`: a gzipped ustar archive of `PKG`
+  (key=value lines: name, title, version, summary, description, category,
+  exec, terminal, depends) and the files it installs by their paths under
+  the prefix: `bin/<prog>`, `share/<name>/icon.png`, and
+  `share/applications/<name>.app`, the entry the launcher reads (name,
+  summary, exec, icon, category, and terminal=1 for a program that wants a
+  terminal).
+- **A repository** is an index, `packages.txt`: a stanza of key=value lines
+  a package - the same fields, and size, download, sha256, and url and icon
+  relative to the index. The sources are the lines of
+  `~/.config/pkg/sources`; with no such file, the one source is this
+  project's latest release on GitHub,
+  `https://github.com/netanelyan/nyrf-os/releases/latest/download/packages.txt`.
+- **Installing** downloads the `.npk` whole, checks its SHA-256 against the
+  index before anything is unpacked, gunzips it, and walks the archive. A
+  name that is absolute or climbs with `..` is refused, so a package can
+  only write under `~/.local`. What it depends on is installed first. Each
+  installed package has a record in `~/.local/var/pkg/installed/<name>`:
+  its fields and a `file=` line for every file it put down. Removing reads
+  the record back, so removing and upgrading are exact; an upgrade removes
+  the old files, then installs the new.
+- **`pkg`**: `update` (every source's index again), `search [words]`,
+  `info name`, `install name...` or `install ./file.npk`, `remove name...`,
+  `upgrade`, `list [--installed]`, `source [add|remove url]`, with a
+  progress bar for downloading, unpacking and removing, and Ctrl+C to stop
+  a download.
+- **The path.** A name without `/` is looked for along `/bin`, then
+  `~/.local/bin` (`$PATH`; `export PATH=...` changes it), by the shell, by
+  `spawn()`, by the highlighting and by Tab.
+
+**Making packages.** A package is declared by a directory
+[`packages/<name>/`](packages/): its `PKG`, with `bin=` naming the
+programs of `/bin` it carries, and optionally `src/<prog>.c` for programs
+of its own (built like userland's), `files/` for `share/<name>/`, and an
+`icon.png` - or `icon=` naming a drawing of
+[`tools/pkgicons.py`](tools/pkgicons.py), which draws them in the
+desktop's style. `make TOOLCHAIN=zig packages` builds them all with
+[`tools/mkpkg.py`](tools/mkpkg.py) into `dist/packages/`: an `.npk` each,
+its icon beside it, and `packages.txt`. A release uploads that directory
+whole. The archives are the same bytes for the same input. Five samples
+ship: snake, guess, calc, mandel, and fortune, whose program is in no
+`/bin` and so shows the path at work. Tested against `python -m
+http.server` over `dist/packages` from the host (`pkg source add
+http://10.0.2.2:PORT/packages.txt`): update, search, install with its
+hash checked, the program run by name, info, list, remove, upgrade to a
+version built with `--set name:version=...`.
 
 ### cc: C, compiled on nyrf
 
@@ -1178,8 +1232,161 @@ time or all), highlighting for C, shell and Markdown, undo and redo,
 sharing the terminal's clipboard; Viewer, for pictures; Monitor (load over
 the last minute, every task's share, the timer's health); Settings (dark or
 light, wallpaper, accent colour, the terminal's theme, size and prompt,
-the screen's size and scale - kept in `~/.config/desktop`); Feeds; Music;
-Weather; Clock; Calculator; About; and Comet.
+the screen's size and scale - kept in `~/.config/desktop`); Claude; the
+Store; Spotify; Feeds; Music; Weather; Clock; Calculator; About; and Comet.
+
+**Claude** ([`app_claude.c`](kernel/gui/app_claude.c)) is a chat with
+Claude, on the client in [`kernel/net/claude.c`](kernel/net/claude.c). It
+signs in with an **API key from console.anthropic.com**: a claude.ai Pro or
+Max subscription cannot be used, because Anthropic lets only its own apps
+sign in with one, so a program of our own uses the API, which is billed by
+use. With no key the app opens on a page that says so, with a field to
+paste the key into (Ctrl+V, or the middle button), Test and save (it asks
+`GET /v1/models`, which costs nothing) and a button that opens
+console.anthropic.com in Web. `claude key sk-ant-...` in the shell does the
+same, and so does a line `key=sk-ant-...` in `.config/claude/config` on the
+home partition, written from Windows (it is FAT32) - easier than typing a
+key a hundred letters long. Settings has a Claude page: the key, Sign out,
+and the model and effort new chats start with.
+- **Chats** are listed down the side by day (Today, Yesterday, Previous 7
+  days...), with New chat (Ctrl+N) and a search over titles and words
+  (Ctrl+K). A right click renames or deletes one; a double click renames.
+  A chat is named from its first message.
+- **Writing.** The box grows with what is written; Enter sends, Shift+Enter
+  starts a line. + attaches files from a picker: a text file goes in the
+  message as text, a PNG or JPEG as an image block, base64 - halved and
+  re-encoded first if it is over the API's 5 MB. Up in an empty box edits
+  the last message.
+- **Answers** stream in as they are written, laid out from their Markdown
+  ([`markdown.c`](kernel/gui/markdown.c)): headings, bold, italic, struck,
+  lists nested by indenting, quotes, tables with their alignment, rules,
+  links (opened in Web), inline code, and fenced code coloured by language
+  with a Copy button. Esc or the square stops one; what came is kept.
+  Each answer can be copied; the last can be regenerated; under it are the
+  model that wrote it and its tokens in and out, and the bar at the top says
+  how many the chat holds.
+- **Per chat**: the model (Opus 5.5, the default, Sonnet 5.5, Haiku 4.5 or
+  Fable 5.1), the effort (default, low ... max; Haiku takes none) and
+  Instructions, the system prompt.
+- **When it goes wrong** the chat says what happened and what to do: no
+  network, a key refused (with Change key), rate limited, overloaded, a
+  refusal (`stop_reason` "refusal", with the API's explanation), or
+  stopped before anything came; Retry asks again.
+- **Kept** in `~/.config/claude/chats/`, a file a chat: one JSON object a
+  line, the first saying what the chat is, each next one a turn. Claude's
+  turns keep the content blocks the reply came with, thinking blocks and
+  their signatures among them, so the next request sends them back byte for
+  byte. The history only grows at its end: regenerating drops the last
+  answer, editing drops the last message and what follows, and nothing in
+  the middle is ever rewritten - which is what keeps those signatures
+  valid. Two messages of the person's in a row, when the first had no
+  answer, go as one turn. (The key moved from the file `~/.config/claude`
+  to `~/.config/claude/config`, read from the old place once.)
+
+The answer is fetched by a task of its own, which copies the chat's turns
+and streams the text into a buffer; the window takes what has come every
+50 ms and lays the answer out again at most ten times a second.
+[`tools/mock_claude.py`](tools/mock_claude.py) stands in for the API in
+tests: streaming, signed thinking, a refused key, a refusal, a long or slow
+answer, an answer using most of Markdown, and pictures described back.
+Every screen above was checked against it under QEMU; no request was made
+to Anthropic.
+
+**The Store** ([`app_store.c`](kernel/gui/app_store.c)) is where programs
+are found: the packages of every source (see Packages, above) and the apps
+built into nyrf, so it is also where Claude and Spotify are found.
+- **Discover** opens with a carousel - Claude, Spotify, a game - then the
+  apps built into nyrf and the packages by category (Games, Developer
+  tools, Utilities, Internet), as cards with Get, Open or Update on them.
+  Typing anywhere searches names, summaries and descriptions.
+- **A package's page** has its icon, what it is, its category, version and
+  size, Install (then Open and Remove, or Update when there is newer) with
+  a bar that fills as it downloads, is checked and unpacks, its
+  description and the details: versions, sizes, how it runs, what it
+  needs, where from. A built-in app's page says what it needs - for
+  Claude an API key from console.anthropic.com, for Spotify Premium and a
+  device to play on - and opens it.
+- **Installed** lists what is installed, each with Open and Remove, and
+  Update when the indexes have newer; Update all does them all. Its
+  sidebar entry carries the number waiting.
+- **Sources** lists the indexes, each with a remove button, a field to add
+  one, and Refresh now.
+
+The work is a task of its own, one job at a time, its progress read every
+tick. The indexes are fetched once a boot when the Store opens (after
+DHCP, if it is quicker than that). Icons come with the index and are kept
+in `~/.local/var/pkg/icons`. A program made for the terminal (terminal=1)
+opens in a new terminal with its command typed in; any other starts as the
+launcher starts one. Claude and the Store are in the dock.
+
+**Spotify** ([`app_spotify.c`](kernel/gui/app_spotify.c)) is a remote for
+Spotify Connect. Spotify's audio is protected (Widevine), so nyrf cannot
+play it; what it can do is what a phone's Spotify does for a speaker - say
+what to play, where. It needs **Spotify Premium**, which Spotify requires
+of anything that controls playback, and Spotify open on a phone, a
+computer or a speaker.
+- **Now playing**, along the bottom: the cover (a JPEG, decoded by
+  `jpeg.c`), the title and artists, like and unlike, shuffle, back, play or
+  pause, on, repeat (off, the list, the song), a bar to seek on that runs on
+  by the clock between polls, the device it plays on and its volume. The
+  devices button lists every device Spotify knows, and picking one moves
+  the playing there.
+- **Home** has what was played lately and your playlists; **Search** finds
+  songs, albums, artists and playlists; a playlist's or an album's page
+  lists its songs under its cover with a play button; **Liked Songs** and
+  the **Queue** are pages too. A click on a song plays it in its context
+  (the playlist or album) or with the list it is in; a right click adds it
+  to the queue. Space plays and pauses, the arrows seek, Ctrl+F searches.
+- **What plays shows in the top bar** as Music's song does, when Music is
+  not playing itself, and the status panel's buttons control it.
+- **When Spotify says no** the window says why: no device playing (with a
+  Devices button), Premium needed (403), Spotify asking to slow down (429:
+  it waits as long as Retry-After says, and asks again), the network, or a
+  sign-in Spotify no longer takes. A 401 refreshes the access token and
+  asks again.
+
+**Signing in** needs a browser with JavaScript, which nyrf's has not, so it
+is done once, on any computer, by
+[`tools/spotify-login.py`](tools/spotify-login.py):
+1. Make a free app at developer.spotify.com (Dashboard, Web API) with the
+   redirect URI `http://127.0.0.1:8888/callback`, and copy its Client ID.
+2. Run `python tools/spotify-login.py` (Windows is fine). It opens the
+   browser at Spotify's sign-in, and Spotify sends the browser back to the
+   script, which trades the code for tokens - the Authorization Code flow
+   with PKCE, so there is no client secret to keep.
+3. It writes `~/.config/spotify` (`client_id=` and `refresh_token=`)
+   straight onto nyrf's home partition if it finds a volume labelled
+   NYRFHOME, which Windows, macOS and Linux can all open. If not, it prints
+   the two values: paste them into the Spotify window's sign-in page, or
+   send the file over with `serve`.
+
+From then on nyrf asks accounts.spotify.com for access tokens itself
+(`grant_type=refresh_token`) and keeps the refresh token Spotify rotates
+to. A task of its own does the talking - the window's commands in order,
+the player's state every three seconds, the lists a page asks for, and
+the covers rows show, fetched and decoded as they are wanted and kept in a
+cache of 48 - and the window takes what has come every tick. A poll that
+was read before a click was carried out is not let undo it.
+[`tools/mock_spotify.py`](tools/mock_spotify.py) stands in for the Web API
+and the accounts service, in their shapes - the token endpoint with both
+grants, the player and its commands, devices, the queue, search, playlists,
+albums, Liked Songs, and covers it draws as baseline JPEGs of its own - with
+playback simulated, tokens that expire (`--token-life`), a free account
+(`--free`), no device (`--no-device`) and 429s (`--rate`). Everything above
+was checked against it under QEMU, and the login script against it with
+curl as the browser; no request was made to Spotify.
+
+**Markdown and text fields** are shared pieces: `md_layout()` turns
+Markdown into runs and boxes at a width once, and `md_draw()` and
+`md_hit()` draw them and find a link or a Copy button under the pointer, so
+another app can show Markdown in a few lines. A fence left open, as in an
+answer half written, is code to the end. Every prefix of a long sample was
+laid out on the host at four widths, as a stream would, with no hang.
+[`field.c`](kernel/gui/field.c) is a text field of one line or several,
+wrapped where it is drawn: selection with Shift and the mouse, words with
+Ctrl, the terminal's clipboard, and dots for a key. Text can be italic now
+(`TEXT_ITALIC`): no italic face ships, so the outlines are leant by 12
+degrees as they are drawn, and cached apart.
 
 **Feeds** puts the news from the sites you follow into one list, newest
 first. A feed is any address that answers with RSS 2.0, RSS 1.0 (RDF) or

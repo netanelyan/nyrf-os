@@ -129,6 +129,11 @@ project/
     ├── gui/launcher.c, icons.c, widgets.c   search; icons; shared widgets
     ├── gui/switcher.c            Alt+Tab: every window as it looks, to pick from
     ├── gui/app_web.c             Web: the browser
+    ├── gui/app_claude.c          Claude: chats over the API, streamed, kept per chat
+    ├── gui/app_store.c           the Store: packages and built-in apps, install, update, remove
+    ├── gui/app_spotify.c         Spotify: a Spotify Connect remote over the Web API
+    ├── gui/markdown.c            Markdown laid out into runs and boxes, drawn, hit-tested
+    ├── gui/field.c               text fields, one line or several, wrapped
     ├── gui/app_*.c               Terminal, Files, Text, Viewer, Monitor,
     │                             Settings, Calculator, About, Comet
     ├── gui/apps.c                every app, in one list: the launcher's and open's
@@ -138,18 +143,24 @@ project/
     ├── lib/string.c, fmt.c       mem*/str* and a freestanding vsnprintf
     ├── lib/zlib.c                inflate (raw, zlib, gzip), deflate, CRC-32, Adler-32
     ├── lib/crypto.c              SHA-2, HMAC, HKDF, X25519, ChaCha20-Poly1305, AES-GCM
+    ├── lib/pkg.c                 packages: indexes, download, SHA-256, unpack into ~/.local, records
+    ├── shell/cmd_pkg.c           pkg: update, search, info, install, remove, upgrade, list, source
     └── link.ld                   loaded at 0x100000, linked at
                                   0xFFFFFFFF80100000; section layout
 tools/                            check.py (the make check harness), drive.py (a
                                   scripted session: commands, keys, pointer,
-                                  screenshots), mock_claude.py, bdf2c.py, homefs.py
-                                  (reads home.img), nyrfimg.py (GPT and FAT32 images,
-                                  the USB image, manifests), installtest.py and
-                                  fakeboot.c (make check-install), the installers:
-                                  install-windows.ps1, uninstall-windows.ps1,
-                                  install-linux.sh; test/: host tests of the RTL8168
-                                  driver (a simulated chip), the HID parser and
-                                  gestures, and the ACPI search for I2C devices
+                                  screenshots), mock_claude.py, mock_spotify.py,
+                                  spotify-login.py (signs nyrf in to Spotify, once),
+                                  mkpkg.py and pkgicons.py (make packages), bdf2c.py,
+                                  homefs.py (reads home.img), nyrfimg.py (GPT and
+                                  FAT32 images, the USB image, manifests),
+                                  installtest.py and fakeboot.c (make check-install),
+                                  the installers: install-windows.ps1,
+                                  uninstall-windows.ps1, install-linux.sh; test/:
+                                  host tests of the RTL8168 driver (a simulated
+                                  chip), the HID parser and gestures, and the ACPI
+                                  search for I2C devices
+packages/                         a directory a package: PKG, src/, files/, icon.png (make packages)
 rootfs/                           the initrd: /etc/nyshrc, /home/root, the fonts
 userland/                         user programs: lib/ (crt0, libc, math, gui), bin/ (into /bin),
                                   apps/<name>/ (a program of several files), include/gui.h (windows)

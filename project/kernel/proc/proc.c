@@ -228,6 +228,40 @@ static int elf_ok(const uint8_t *d, size_t n)
            h->machine == 0x3E && h->phentsize == sizeof(phdr_t) && h->phoff + (uint64_t)h->phnum * sizeof(phdr_t) <= n;
 }
 
+static char path_dirs[256] = PROC_PATH_DEFAULT;
+
+const char *proc_path(void)
+{
+    return path_dirs;
+}
+
+void proc_set_path(const char *path)
+{
+    ksnprintf(path_dirs, sizeof(path_dirs), "%s", path != NULL && path[0] != '\0' ? path : PROC_PATH_DEFAULT);
+}
+
+int proc_find_program(const char *name, char *out, size_t cap)
+{
+    if (name[0] == '\0' || strchr(name, '/') != NULL) {
+        return 0;
+    }
+    for (const char *d = path_dirs; *d != '\0';) {
+        const char *end = strchr(d, ':');
+        const int   n   = end != NULL ? (int)(end - d) : (int)strlen(d);
+        if (n > 0) {
+            ksnprintf(out, cap, "%.*s/%s", n, d, name);
+            if (proc_is_program(out)) {
+                return 1;
+            }
+        }
+        if (end == NULL) {
+            break;
+        }
+        d = end + 1;
+    }
+    return 0;
+}
+
 int proc_is_program(const char *path)
 {
     vfs_node_t *n;
@@ -911,13 +945,15 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
     case SYS_TERMSIZE: return (int64_t)term_cols() | (int64_t)term_rows() << 16;
     case SYS_ISATTY: return a < FD_MAX && p->fd[a].used && p->fd[a].node == NULL && !(a == 0 && p->in != NULL);
     case SYS_SPAWN: {
-        /* The program: by name from /bin, or a path from where this one is. */
+        /* The program: by name along the path, or a path from where this one is. */
         char path[VFS_PATH_MAX], abs[VFS_PATH_MAX];
         if (!copy_str(p->space, path, a, sizeof(path))) {
             return -14;
         }
         if (strchr(path, '/') == NULL) {
-            ksnprintf(abs, sizeof(abs), "/bin/%s", path);
+            if (!proc_find_program(path, abs, sizeof(abs))) {
+                ksnprintf(abs, sizeof(abs), "/bin/%s", path); /* and fails as not there */
+            }
         } else if (vfs_absolute(path, p->cwd, abs, sizeof(abs)) != VFS_OK) {
             return -2;
         }
