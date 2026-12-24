@@ -23,7 +23,7 @@ the kernel's log and what the access points saw:
     a reboot: the remembered network joined by itself at boot
     with a wired card too, the stack uses the cable, not the radio
 
-    python tools/wifitest.py [--accel whpx|tcg] [--keep]
+    python tools/wifitest.py [--accel whpx|kvm] [--internet] [--keep] [-v]
 
 Exits 0 when every check passed. Only the standard library is used.
 """
@@ -60,6 +60,8 @@ class Test:
                 "--boot-timeout", "120", "--cmd-timeout", "60"]
         if net:
             argv.append("--net")
+        if self.args.internet:
+            argv.append("--wifi-internet")
         for opt in ("qemu", "esp", "ovmf_code", "ovmf_vars"):
             if getattr(self.args, opt):
                 argv += ["--" + opt.replace("_", "-"), getattr(self.args, opt)]
@@ -181,6 +183,11 @@ class Test:
         self.check("401 lines" in out and "19676 characters" in out,
                    "HTTP over TCP: a 19 KiB page, every byte, across a dozen frames", out)
 
+        if self.args.internet:
+            out = self.sh("curl -i https://example.com/")
+            self.check("200 https://example.com/" in out and "TLS, verified" in out,
+                       "the internet through the access point: TLS 1.3 to example.com, verified", out)
+
         out = self.sh("cat ~/.config/wifi")
         self.check(("wpa2 %s nyrf-home" % PSK) in out and PASS not in out,
                    "~/.config/wifi keeps the PSK (PBKDF2 of the passphrase), not the passphrase", out)
@@ -268,13 +275,15 @@ class Test:
 def main():
     sys.stdout.reconfigure(errors="replace")
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--accel", default="whpx", help="whpx (default), kvm, or tcg")
+    ap.add_argument("--accel", default="whpx", help="whpx (default) or kvm: the guest keeps the host's time")
     ap.add_argument("--qemu", default=None)
     ap.add_argument("--esp", default=None, help="the boot volume's directory (build/esp)")
     ap.add_argument("--ovmf-code", default=None)
     ap.add_argument("--ovmf-vars", default=None)
     ap.add_argument("--out", default=os.path.join(drive.PROJECT, "build", "wifitest"))
     ap.add_argument("--keep", action="store_true", help="keep the home disk")
+    ap.add_argument("--internet", action="store_true",
+                    help="the access points carry TCP and DNS to the host's network; one more check: HTTPS")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
     return Test(args).run()

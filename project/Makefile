@@ -664,7 +664,7 @@ check-hw: esp
 HOST_CC ?= cc
 
 check-wifi: esp
-	$(HOST_CC) -O1 -Wall -Wextra -I include -o $(BUILD)/wifi_crypto_test tools/test/wifi_crypto_test.c
+	$(QEMU_ENV) $(HOST_CC) -O1 -Wall -Wextra -I include -o $(BUILD)/wifi_crypto_test tools/test/wifi_crypto_test.c
 	$(BUILD)/wifi_crypto_test
 	$(PYTHON) tools/wifitest.py --accel $(ACCEL) --qemu '$(QEMU)' --esp '$(ESP_QEMU)' \
 	    --ovmf-code '$(OVMF_CODE)' --ovmf-vars '$(OVMF_VARS)'

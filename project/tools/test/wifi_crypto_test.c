@@ -21,7 +21,7 @@
 
 static void say(const char *what, int ok)
 {
-    printf("  %-52s %s\n", what, ok ? "ok" : "FAILED");
+    printf("  %-58s %s\n", what, ok ? "ok" : "FAILED");
 }
 
 int main(void)
