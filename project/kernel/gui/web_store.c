@@ -856,7 +856,7 @@ static void job_main(void *arg)
 {
     dl_job_t       *j = arg;
     http_response_t r;
-    const web_req_t q = {
+    const fetch_req_t q = {
         .url        = j->url,
         .site       = j->site[0] != '\0' ? j->site : NULL,
         .navigation = 1,

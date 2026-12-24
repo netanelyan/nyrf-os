@@ -1,0 +1,60 @@
+<!doctype html>
+<html><head><title>Todo</title>
+<style>
+body { font-family: sans-serif; background: #ffffff; margin: 0; padding: 30px; color: #20232b }
+h1 { font-size: 28px; margin: 0 0 16px }
+input { font-size: 16px; width: 300px }
+ul { padding-left: 20px }
+li { font-size: 18px; padding: 4px 0 }
+li.done { color: #9aa0ad; text-decoration: line-through }
+.count { color: #3355cc; font-weight: 700 }
+</style></head>
+<body>
+<h1>Things to do</h1>
+<form id="add">
+  <input id="what" name="what" placeholder="Something to do"> <button type="submit">Add</button>
+</form>
+<p><span class="count" id="left">0</span> left &middot; <a href="#" id="clear">clear the done ones</a></p>
+<ul id="list"></ul>
+<script>
+const list = document.getElementById('list');
+const saved = JSON.parse(localStorage.getItem('todo') || '["Write a JavaScript engine","Run it in the kernel"]');
+function save() {
+    const items = [...list.querySelectorAll('li')].map(li => li.firstChild.textContent);
+    localStorage.setItem('todo', JSON.stringify(items));
+}
+function count() {
+    document.getElementById('left').textContent = list.querySelectorAll('li:not(.done)').length;
+}
+function add(text) {
+    const li = document.createElement('li');
+    li.appendChild(document.createTextNode(text));
+    const x = document.createElement('button');
+    x.textContent = 'done';
+    x.addEventListener('click', e => {
+        e.stopPropagation();
+        li.classList.toggle('done');
+        count();
+    });
+    li.append(' ', x);
+    list.appendChild(li);
+    count();
+}
+saved.forEach(add);
+document.getElementById('add').addEventListener('submit', e => {
+    e.preventDefault();
+    const f = document.getElementById('what');
+    if (f.value.trim() !== '') {
+        add(f.value.trim());
+        f.value = '';
+        save();
+    }
+});
+document.getElementById('clear').addEventListener('click', e => {
+    e.preventDefault();
+    list.querySelectorAll('li.done').forEach(li => li.remove());
+    save();
+    count();
+});
+</script>
+</body></html>

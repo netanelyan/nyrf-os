@@ -34,6 +34,7 @@ typedef uint16_t UINT16;
 typedef uint32_t UINT32;
 typedef uint64_t UINT64;
 typedef int16_t  INT16;
+typedef int32_t  INT32;
 /* UEFI strings are UTF-16, not char. This is what -fshort-wchar is for. */
 typedef uint16_t CHAR16;
 typedef void     VOID;
@@ -62,7 +63,15 @@ typedef UINT64   EFI_VIRTUAL_ADDRESS;
 /* Returned by GetMemoryMap when the buffer is too small - and it is the
  * *expected* result of the first probing call, not a failure. */
 #define EFI_BUFFER_TOO_SMALL    (EFI_ERROR_BIT | 5)
+/* ReadKeyStroke's answer when no key is waiting: not a failure either. */
+#define EFI_NOT_READY           (EFI_ERROR_BIT | 6)
+#define EFI_DEVICE_ERROR        (EFI_ERROR_BIT | 7)
+#define EFI_WRITE_PROTECTED     (EFI_ERROR_BIT | 8)
+#define EFI_VOLUME_FULL         (EFI_ERROR_BIT | 11)
 #define EFI_NOT_FOUND           (EFI_ERROR_BIT | 14)
+#define EFI_ACCESS_DENIED       (EFI_ERROR_BIT | 15)
+#define EFI_SECURITY_VIOLATION  (EFI_ERROR_BIT | 26)
+#define EFI_CRC_ERROR           (EFI_ERROR_BIT | 27)
 
 /* A 128-bit identifier naming a protocol. The layout is the mixed-endian one
  * inherited from Microsoft: Data1/2/3 are little-endian integers, Data4 is a
@@ -153,9 +162,20 @@ typedef struct {
 
 /* ------------------------------------------------------------- text out --- */
 
-/* The firmware's text console, reached through SystemTable->ConOut. Only
- * OutputString and ClearScreen are declared as callable; the rest are void*
- * placeholders holding the ABI slots open.
+/* The console's current state: the cursor, and the colours text is written in. */
+typedef struct {
+    INT32   MaxMode;
+    INT32   Mode;
+    INT32   Attribute;
+    INT32   CursorColumn;
+    INT32   CursorRow;
+    BOOLEAN CursorVisible;
+} SIMPLE_TEXT_OUTPUT_MODE;
+
+/* The firmware's text console, reached through SystemTable->ConOut: text,
+ * and for the loader's menu (boot/menu.c) colours and a cursor position.
+ * QueryMode gives the size of a text mode in characters. Reset, TestString
+ * and SetMode stay placeholders, holding their ABI slots open.
  *
  * This whole protocol disappears at ExitBootServices, which is why con_print()
  * exists only to mirror the serial log for a human watching the screen. */
@@ -163,14 +183,71 @@ typedef struct EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL {
     VOID *Reset;
     EFI_STATUS (EFIAPI *OutputString)(struct EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, CHAR16 *String);
     VOID *TestString;
-    VOID *QueryMode;
+    EFI_STATUS (EFIAPI *QueryMode)(struct EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, UINTN ModeNumber, UINTN *Columns,
+                                   UINTN *Rows);
     VOID *SetMode;
-    VOID *SetAttribute;
+    EFI_STATUS (EFIAPI *SetAttribute)(struct EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, UINTN Attribute);
     EFI_STATUS (EFIAPI *ClearScreen)(struct EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This);
-    VOID *SetCursorPosition;
-    VOID *EnableCursor;
-    VOID *Mode;
+    EFI_STATUS (EFIAPI *SetCursorPosition)(struct EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, UINTN Column, UINTN Row);
+    EFI_STATUS (EFIAPI *EnableCursor)(struct EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, BOOLEAN Visible);
+    SIMPLE_TEXT_OUTPUT_MODE *Mode;
 } EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL;
+
+/* Attributes are a foreground colour in the low four bits and a background
+ * colour (one of the first eight) in the next three. */
+#define EFI_BLACK      0x00
+#define EFI_BLUE       0x01
+#define EFI_CYAN       0x03
+#define EFI_LIGHTGRAY  0x07
+#define EFI_DARKGRAY   0x08
+#define EFI_LIGHTCYAN  0x0B
+#define EFI_YELLOW     0x0E
+#define EFI_WHITE      0x0F
+#define EFI_TEXT_ATTR(fg, bg) ((fg) | ((bg) << 4))
+
+/* -------------------------------------------------------------- text in --- */
+
+/* One key: a scan code for the keys that have no character (arrows, Esc),
+ * or the character, with ScanCode 0. */
+typedef struct {
+    UINT16 ScanCode;
+    CHAR16 UnicodeChar;
+} EFI_INPUT_KEY;
+
+#define SCAN_UP     0x01
+#define SCAN_DOWN   0x02
+#define SCAN_HOME   0x05
+#define SCAN_END    0x06
+#define SCAN_ESC    0x17
+
+/* The keyboard, through SystemTable->ConIn. ReadKeyStroke never waits: with
+ * no key there it says EFI_NOT_READY, and the menu polls it. */
+typedef struct EFI_SIMPLE_TEXT_INPUT_PROTOCOL {
+    EFI_STATUS (EFIAPI *Reset)(struct EFI_SIMPLE_TEXT_INPUT_PROTOCOL *This, BOOLEAN ExtendedVerification);
+    EFI_STATUS (EFIAPI *ReadKeyStroke)(struct EFI_SIMPLE_TEXT_INPUT_PROTOCOL *This, EFI_INPUT_KEY *Key);
+    EFI_EVENT WaitForKey;
+} EFI_SIMPLE_TEXT_INPUT_PROTOCOL;
+
+/* ---------------------------------------------------------- device path -- */
+
+/* Where a device or a file is, as a list of nodes, each a type, a subtype
+ * and its own length, ending in an end node (0x7F, 0xFF). The loader reads
+ * them for two things: the hard drive node (media, subtype 1) of a volume,
+ * which carries its partition's unique GUID, and everything before that
+ * node, which says what disk it is on. And it builds one - a volume's path
+ * with a file path node (media, subtype 4) after it - to start another
+ * system's loader with LoadImage. */
+typedef struct {
+    UINT8 Type;
+    UINT8 SubType;
+    UINT8 Length[2];
+} EFI_DEVICE_PATH_PROTOCOL;
+
+#define DEVICE_PATH_MEDIA      0x04
+#define MEDIA_HARDDRIVE_DP     0x01
+#define MEDIA_FILEPATH_DP      0x04
+#define DEVICE_PATH_END        0x7F
+#define DEVICE_PATH_END_ENTIRE 0xFF
 
 /* -------------------------------------------------------- boot services --- */
 
@@ -233,13 +310,19 @@ typedef struct {
 
     /* Image.
      *
+     * LoadImage and StartImage start another system's loader from the boot
+     * menu - Windows Boot Manager, GRUB - the way the firmware itself would
+     * (boot/menu.c). StartImage returns only if that loader exits.
+     *
      * ExitBootServices is the point of no return: it tears down the firmware's
      * drivers and every protocol above. It fails with INVALID_PARAMETER if
      * MapKey is stale, which is what the retry loop in boot/main.c handles. */
-    VOID *LoadImage;
-    VOID *StartImage;
+    EFI_STATUS (EFIAPI *LoadImage)(BOOLEAN BootPolicy, EFI_HANDLE ParentImageHandle,
+                                   EFI_DEVICE_PATH_PROTOCOL *DevicePath, VOID *SourceBuffer, UINTN SourceSize,
+                                   EFI_HANDLE *ImageHandle);
+    EFI_STATUS (EFIAPI *StartImage)(EFI_HANDLE ImageHandle, UINTN *ExitDataSize, CHAR16 **ExitData);
     VOID *Exit;
-    VOID *UnloadImage;
+    EFI_STATUS (EFIAPI *UnloadImage)(EFI_HANDLE ImageHandle);
     EFI_STATUS (EFIAPI *ExitBootServices)(EFI_HANDLE ImageHandle, UINTN MapKey);
 
     /* Miscellaneous.
@@ -296,23 +379,55 @@ typedef struct {
     VOID    *VendorTable;
 } EFI_CONFIGURATION_TABLE;
 
+/* ------------------------------------------------------ runtime services -- */
+
+/* The services that outlive ExitBootServices, of which the loader uses only
+ * three, and only on request from the menu: the variables OsIndications and
+ * OsIndicationsSupported (the "firmware settings" entry), and a reset.
+ * The kernel uses none of them. */
+typedef struct {
+    EFI_TABLE_HEADER Hdr;
+    VOID *GetTime;
+    VOID *SetTime;
+    VOID *GetWakeupTime;
+    VOID *SetWakeupTime;
+    VOID *SetVirtualAddressMap;
+    VOID *ConvertPointer;
+    EFI_STATUS (EFIAPI *GetVariable)(CHAR16 *VariableName, EFI_GUID *VendorGuid, UINT32 *Attributes, UINTN *DataSize,
+                                     VOID *Data);
+    VOID *GetNextVariableName;
+    EFI_STATUS (EFIAPI *SetVariable)(CHAR16 *VariableName, EFI_GUID *VendorGuid, UINT32 Attributes, UINTN DataSize,
+                                     VOID *Data);
+    VOID *GetNextHighMonotonicCount;
+    VOID (EFIAPI *ResetSystem)(UINT32 ResetType, EFI_STATUS ResetStatus, UINTN DataSize, VOID *ResetData);
+    VOID *UpdateCapsule;
+    VOID *QueryCapsuleCapabilities;
+    VOID *QueryVariableInfo;
+} EFI_RUNTIME_SERVICES;
+
+#define EFI_RESET_COLD 0
+#define EFI_RESET_WARM 1
+
+#define EFI_VARIABLE_NON_VOLATILE       0x1
+#define EFI_VARIABLE_BOOTSERVICE_ACCESS 0x2
+#define EFI_VARIABLE_RUNTIME_ACCESS     0x4
+
+/* Bit 0 of OsIndications: on the next boot, stop in the firmware's setup. */
+#define EFI_OS_INDICATIONS_BOOT_TO_FW_UI 0x1ULL
+
 /* The root of everything. The firmware passes a pointer to this as efi_main's
- * second argument, and every other capability is reached from here.
- *
- * ConIn and RuntimeServices are void* because we never touch them. Runtime
- * services would be the interesting one to fill in later: unlike boot
- * services, they survive ExitBootServices. */
+ * second argument, and every other capability is reached from here. */
 typedef struct {
     EFI_TABLE_HEADER                 Hdr;
     CHAR16                          *FirmwareVendor;
     UINT32                           FirmwareRevision;
     EFI_HANDLE                       ConsoleInHandle;
-    VOID                            *ConIn;
+    EFI_SIMPLE_TEXT_INPUT_PROTOCOL  *ConIn;
     EFI_HANDLE                       ConsoleOutHandle;
     EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *ConOut;
     EFI_HANDLE                       StandardErrorHandle;
     EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *StdErr;
-    VOID                            *RuntimeServices;
+    EFI_RUNTIME_SERVICES            *RuntimeServices;
     EFI_BOOT_SERVICES               *BootServices;
     UINTN                            NumberOfTableEntries;
     EFI_CONFIGURATION_TABLE         *ConfigurationTable;
@@ -418,14 +533,42 @@ typedef struct {
 
 /* ----------------------------------------------------------- file system -- */
 
-#define EFI_FILE_MODE_READ 0x0000000000000001ULL
+#define EFI_FILE_MODE_READ   0x0000000000000001ULL
+#define EFI_FILE_MODE_WRITE  0x0000000000000002ULL
+#define EFI_FILE_MODE_CREATE 0x8000000000000000ULL
+#define EFI_FILE_DIRECTORY   0x10ULL
+
+/* A date and time as the firmware keeps them. */
+typedef struct {
+    UINT16 Year;
+    UINT8  Month, Day, Hour, Minute, Second, Pad1;
+    UINT32 Nanosecond;
+    INT16  TimeZone;
+    UINT8  Daylight, Pad2;
+} EFI_TIME;
+
+/* What GetInfo(EFI_FILE_INFO_ID) says about a file, and what Read on a
+ * directory returns, one entry a call: the name follows the fixed part. */
+typedef struct {
+    UINT64   Size; /* of this structure, the name included */
+    UINT64   FileSize;
+    UINT64   PhysicalSize;
+    EFI_TIME CreateTime;
+    EFI_TIME LastAccessTime;
+    EFI_TIME ModificationTime;
+    UINT64   Attribute;
+    CHAR16   FileName[1];
+} EFI_FILE_INFO;
 
 /* An open file or directory. The same struct is both, which is why Open is
  * called on a directory handle to get a file handle.
  *
  * Read takes BufferSize as in/out: on return it holds how much was actually
  * read, which may be less than asked for. read_at() in boot/elf.c loops for
- * exactly that reason. Paths are CHAR16 and backslash-separated. */
+ * exactly that reason. Paths are CHAR16 and backslash-separated.
+ *
+ * Write is used for one file only: \system\boot.cfg on the system
+ * partition, written over in place (boot/system.c) - never the ESP. */
 typedef struct EFI_FILE_PROTOCOL {
     UINT64 Revision;
     EFI_STATUS (EFIAPI *Open)(struct EFI_FILE_PROTOCOL *This,
@@ -434,12 +577,13 @@ typedef struct EFI_FILE_PROTOCOL {
     EFI_STATUS (EFIAPI *Close)(struct EFI_FILE_PROTOCOL *This);
     VOID *Delete;
     EFI_STATUS (EFIAPI *Read)(struct EFI_FILE_PROTOCOL *This, UINTN *BufferSize, VOID *Buffer);
-    VOID *Write;
+    EFI_STATUS (EFIAPI *Write)(struct EFI_FILE_PROTOCOL *This, UINTN *BufferSize, VOID *Buffer);
     EFI_STATUS (EFIAPI *GetPosition)(struct EFI_FILE_PROTOCOL *This, UINT64 *Position);
     EFI_STATUS (EFIAPI *SetPosition)(struct EFI_FILE_PROTOCOL *This, UINT64 Position);
-    VOID *GetInfo;
+    EFI_STATUS (EFIAPI *GetInfo)(struct EFI_FILE_PROTOCOL *This, EFI_GUID *InformationType, UINTN *BufferSize,
+                                 VOID *Buffer);
     VOID *SetInfo;
-    VOID *Flush;
+    EFI_STATUS (EFIAPI *Flush)(struct EFI_FILE_PROTOCOL *This);
 } EFI_FILE_PROTOCOL;
 
 /* A mounted filesystem. Its only job here is OpenVolume, which yields the root
@@ -463,6 +607,13 @@ typedef struct EFI_SIMPLE_FILE_SYSTEM_PROTOCOL {
     { 0x5b1b31a1, 0x9562, 0x11d2, { 0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } }
 #define EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID \
     { 0x964e5b22, 0x6459, 0x11d2, { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } }
+#define EFI_DEVICE_PATH_PROTOCOL_GUID \
+    { 0x09576e91, 0x6d3f, 0x11d2, { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } }
+#define EFI_FILE_INFO_ID \
+    { 0x09576e92, 0x6d3f, 0x11d2, { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } }
+/* The vendor of the variables the specification itself defines. */
+#define EFI_GLOBAL_VARIABLE \
+    { 0x8be4df61, 0x93ca, 0x11d2, { 0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c } }
 /* Two ACPI GUIDs because a machine may publish either or both. 2.0+ gives an
  * XSDT with 64-bit table pointers; 1.0 only an RSDT. find_rsdp() prefers the
  * former and keeps the latter as a fallback. */

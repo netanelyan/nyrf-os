@@ -1,0 +1,61 @@
+typeof: "symbol"
+unique: false
+description: "desc"
+no description: undefined
+empty description: "\"\""
+String(symbol): "Symbol(desc)"
+toString(): "Symbol(desc)"
+Symbol() toString: "Symbol()"
+implicit string conversion: "TypeError"
+template conversion: "TypeError"
+number conversion: "TypeError"
+truthy: true
+Object(symbol) type: "object"
+Object(symbol) == symbol: true
+Symbol.for same: true
+Symbol.for differs from Symbol(): false
+keyFor registered: "app.key"
+keyFor unregistered: undefined
+registered description: "app.key"
+symbol property access: "symbol value / second"
+not in Object.keys: ["regular"]
+not in JSON: {"regular":1}
+not in for-in: "regular"
+getOwnPropertySymbols count: 3
+getOwnPropertySymbols descriptions: "desc,app.key,desc"
+Reflect.ownKeys: "regular,Symbol(desc),Symbol(app.key),Symbol(desc)"
+in operator: "true false"
+hasOwnProperty: true
+spread copies symbols: 3
+assign copies symbols: 3
+Object.entries skips symbols: 1
+symbol as quasi-private: "42 {}"
+static symbol method: "static sym"
+Symbol.iterator: "3,2,1"
+toPrimitive number: 42
+toPrimitive string: "$42"
+toPrimitive template: "$42"
+toPrimitive default (+): "default:42"
+toPrimitive default (==): true
+toPrimitive arithmetic: 84
+toPrimitive comparison: true
+toPrimitive returning object: "TypeError"
+Symbol.toStringTag: "[object MyTag]"
+toStringTag in String(): "[object MyTag]"
+toStringTag plain: "[object Plain]"
+built-in toStringTags: "[object Symbol] [object Map] [object Promise] [object JSON] [object Math]"
+Symbol.isConcatSpreadable: [1,"a","b"]
+isConcatSpreadable false: 2
+well-known symbols are symbols: true
+well-known descriptions: "Symbol.iterator,Symbol.toPrimitive,Symbol.toStringTag"
+well-known not registered: undefined
+new Symbol: "TypeError"
+symbol as Map key: "m"
+symbol in Set: 2
+Object.defineProperty with symbol: "5 1"
+symbol keyed getter: "getter via symbol"
+Symbol.prototype.description getter: "function"
+symbol valueOf: true
+Object(sym).valueOf(): true
+JSON.stringify(symbol): undefined
+JSON.stringify symbol in array: "[null]"

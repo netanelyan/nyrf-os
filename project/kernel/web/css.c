@@ -3112,9 +3112,15 @@ static void count_ancestor(css_t *c, const node_t *n, int by)
 
 static void style_node(css_t *c, node_t *n, const style_t *parent, const var_t *pvars, hit_t *hits)
 {
-    style_t *s = arena_alloc(c->a, sizeof(style_t));
+    /* Styled again (a script changed the page, dom.c; a zoom; a resize): an
+     * element keeps the memory of its own style, so restyling does not grow
+     * the arena. */
+    style_t *s = n->style != NULL ? n->style : arena_alloc(c->a, sizeof(style_t));
     if (s == NULL) {
         return;
+    }
+    if (n->style != NULL) {
+        memset(s, 0, sizeof(*s));
     }
     n->style = s;
     /* Inherited: from the parent. The rest: initial. */

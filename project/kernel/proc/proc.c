@@ -12,9 +12,11 @@
 #include <kernel/proc.h>
 #include <kernel/sched.h>
 #include <kernel/serial.h>
+#include <kernel/sound.h>
 #include <kernel/string.h>
 #include <kernel/terminal.h>
 #include <kernel/timer.h>
+#include <kernel/userwin.h>
 #include <kernel/vfs.h>
 #include <kernel/vmm.h>
 
@@ -26,6 +28,10 @@
 #define FD_MAX      16
 #define ARGS_MAX    32
 #define KIDS_MAX    16
+
+/* The sound card's stream is one program's at a time (or the Music app's):
+ * which one has it. */
+static int audio_pid;
 
 typedef struct {
     vfs_node_t *node;
@@ -58,6 +64,7 @@ struct proc {
     int          nkids;
     waitq_t      kids_wq; /* a kid ended */
     input_t     *in;      /* fd 0, if it is not the keyboard */
+    int          detached; /* the desktop's: no keyboard, no terminal, nobody waiting */
 };
 
 /* The shell's piped text as plain text: each line's escapes taken out. */
@@ -221,11 +228,52 @@ static int elf_ok(const uint8_t *d, size_t n)
            h->machine == 0x3E && h->phentsize == sizeof(phdr_t) && h->phoff + (uint64_t)h->phnum * sizeof(phdr_t) <= n;
 }
 
+static char path_dirs[256] = PROC_PATH_DEFAULT;
+
+const char *proc_path(void)
+{
+    return path_dirs;
+}
+
+void proc_set_path(const char *path)
+{
+    ksnprintf(path_dirs, sizeof(path_dirs), "%s", path != NULL && path[0] != '\0' ? path : PROC_PATH_DEFAULT);
+}
+
+int proc_find_program(const char *name, char *out, size_t cap)
+{
+    if (name[0] == '\0' || strchr(name, '/') != NULL) {
+        return 0;
+    }
+    for (const char *d = path_dirs; *d != '\0';) {
+        const char *end = strchr(d, ':');
+        const int   n   = end != NULL ? (int)(end - d) : (int)strlen(d);
+        if (n > 0) {
+            ksnprintf(out, cap, "%.*s/%s", n, d, name);
+            if (proc_is_program(out)) {
+                return 1;
+            }
+        }
+        if (end == NULL) {
+            break;
+        }
+        d = end + 1;
+    }
+    return 0;
+}
+
 int proc_is_program(const char *path)
 {
     vfs_node_t *n;
     uint8_t     head[64];
-    if (vfs_lookup(path, NULL, &n) != VFS_OK || n->type != VFS_FILE || vfs_read(n, 0, head, sizeof(head)) != 64) {
+    if (vfs_lookup(path, NULL, &n) != VFS_OK || n->type != VFS_FILE) {
+        return 0;
+    }
+    const int64_t got = vfs_read(n, 0, head, sizeof(head));
+    if (got >= 2 && head[0] == '#' && head[1] == '!') {
+        return 1; /* a script: its interpreter is found when it is started */
+    }
+    if (got != 64) {
         return 0;
     }
     const ehdr_t *h = (const ehdr_t *)head;
@@ -349,8 +397,13 @@ static void proc_exit(proc_t *p, int status)
     p->nkids = 0;
     input_drop(p->in);
     p->in = NULL;
-    if (p->parent == NULL) {
+    if (p->parent == NULL && !p->detached) {
         input_set_foreground(NULL);
+    }
+    uwin_exit(p->pid, p->space); /* its windows' pixels out of its tables, before they are freed */
+    if (audio_pid == p->pid) {
+        sound_stream_close();
+        audio_pid = 0;
     }
     sched_set_space(0);
     vmm_space_free(p->space);
@@ -364,18 +417,98 @@ static void proc_exit(proc_t *p, int status)
         sched_wake_all(&p->parent->kids_wq);
     }
     irq_restore(flags);
+    if (p->detached && p->parent == NULL) {
+        /* Nobody waits for the desktop's programs: each frees itself. Its
+         * task's stop flag is in it, so that goes first. */
+        sched_set_stop(NULL);
+        kfree(p);
+    }
     sched_exit();
     for (;;) {
     }
 }
 
-static proc_t *spawn(proc_t *parent, const char *path, int argc, char **argv, const char *cwd, char *err, size_t errcap)
+static proc_t *spawn(proc_t *parent, const char *path, int argc, char **argv, const char *cwd, char *err, size_t errcap,
+                     int detached, int depth);
+
+/* A file that starts "#!interpreter [argument]" is run as the interpreter,
+ * with the argument if there is one, then the script's own path, then the
+ * arguments it was given: #!/bin/cc -run makes a C file a program. An
+ * interpreter without a '/' is in /bin; one that is itself a script is
+ * followed, a few deep. */
+static proc_t *spawn_script(proc_t *parent, const char *path, const char *data, uint64_t len, int argc, char **argv,
+                            const char *cwd, char *err, size_t errcap, int detached, int depth)
+{
+    char line[128];
+    int  n = 0;
+    for (uint64_t i = 2; i < len && data[i] != '\n' && n + 1 < (int)sizeof(line); i++) {
+        line[n++] = data[i] == '\t' || data[i] == '\r' ? ' ' : data[i];
+    }
+    line[n]     = '\0';
+    char *interp = line;
+    while (*interp == ' ') {
+        interp++;
+    }
+    char *arg = interp;
+    while (*arg != '\0' && *arg != ' ') {
+        arg++;
+    }
+    if (*arg != '\0') {
+        *arg++ = '\0';
+    }
+    while (*arg == ' ') {
+        arg++;
+    }
+    for (char *e = arg + strlen(arg); e > arg && e[-1] == ' '; e--) {
+        e[-1] = '\0';
+    }
+    if (interp[0] == '\0') {
+        ksnprintf(err, errcap, "a script that does not say what runs it (#!)");
+        return NULL;
+    }
+    if (depth >= 4) {
+        ksnprintf(err, errcap, "scripts that run scripts, too deep");
+        return NULL;
+    }
+    char ipath[VFS_PATH_MAX];
+    if (strchr(interp, '/') == NULL) {
+        ksnprintf(ipath, sizeof(ipath), "/bin/%s", interp);
+    } else if (vfs_absolute(interp, cwd, ipath, sizeof(ipath)) != VFS_OK) {
+        ksnprintf(err, errcap, "its interpreter %s cannot be found", interp);
+        return NULL;
+    }
+    char *nargv[ARGS_MAX];
+    int   k    = 0;
+    nargv[k++] = interp;
+    if (arg[0] != '\0') {
+        nargv[k++] = arg;
+    }
+    nargv[k++] = (char *)path;
+    for (int i = 1; i < argc && k < ARGS_MAX; i++) {
+        nargv[k++] = argv[i];
+    }
+    proc_t *p = spawn(parent, ipath, k, nargv, cwd, err, errcap, detached, depth + 1);
+    if (p == NULL && err[0] != '\0' && strncmp(err, "its interpreter", 15) != 0) {
+        char inner[96];
+        ksnprintf(inner, sizeof(inner), "%s", err);
+        ksnprintf(err, errcap, "its interpreter %s: %s", ipath, inner);
+    }
+    return p;
+}
+
+static proc_t *spawn(proc_t *parent, const char *path, int argc, char **argv, const char *cwd, char *err, size_t errcap,
+                     int detached, int depth)
 {
     char    *data;
     uint64_t len;
     if (vfs_read_file(path, NULL, &data, &len) != VFS_OK) {
         ksnprintf(err, errcap, "cannot be read");
         return NULL;
+    }
+    if (len >= 2 && data[0] == '#' && data[1] == '!') {
+        proc_t *p = spawn_script(parent, path, data, len, argc, argv, cwd, err, errcap, detached, depth);
+        kfree(data);
+        return p;
     }
     if (!elf_ok((const uint8_t *)data, len)) {
         kfree(data);
@@ -409,18 +542,19 @@ static proc_t *spawn(proc_t *parent, const char *path, int argc, char **argv, co
     p->pid    = next_pid++;
     p->parent = parent;
     p->kill   = parent != NULL ? parent->kill : &p->killed;
-    p->in     = parent != NULL ? parent->in : input_from_shell();
+    p->in     = parent != NULL ? parent->in : detached ? NULL : input_from_shell();
     if (parent != NULL && p->in != NULL) {
         p->in->refs++;
     }
+    p->detached = parent != NULL ? parent->detached : detached;
     live++;
-    if (parent == NULL) {
+    if (parent == NULL && !detached) {
         input_set_foreground(&p->killed);
     }
     p->task = sched_create(p->name, proc_main, p, SCHED_PRIO_SHELL);
     if (p->task < 0) {
         live--;
-        if (parent == NULL) {
+        if (parent == NULL && !detached) {
             input_set_foreground(NULL);
         }
         vmm_space_free(p->space);
@@ -437,7 +571,13 @@ static proc_t *spawn(proc_t *parent, const char *path, int argc, char **argv, co
 
 proc_t *proc_spawn(const char *path, int argc, char **argv, const char *cwd, char *err, size_t errcap)
 {
-    return spawn(NULL, path, argc, argv, cwd, err, errcap);
+    return spawn(NULL, path, argc, argv, cwd, err, errcap, 0, 0);
+}
+
+int proc_spawn_detached(const char *path, int argc, char **argv, const char *cwd, char *err, size_t errcap)
+{
+    const proc_t *p = spawn(NULL, path, argc, argv, cwd, err, errcap, 1, 0);
+    return p != NULL ? p->pid : -1;
 }
 
 int proc_wait(proc_t *p)
@@ -560,6 +700,55 @@ typedef struct {
     char     os[32];
 } sysinfo_t;
 
+static int64_t audio(proc_t *p, int op, uint64_t ptr, uint64_t frames)
+{
+    switch (op) {
+    case UAUDIO_OPEN:
+        if (audio_pid == p->pid) {
+            return 1;
+        }
+        if (audio_pid != 0 || !sound_stream_open()) {
+            return 0;
+        }
+        audio_pid = p->pid;
+        return 1;
+    case UAUDIO_CLOSE:
+        if (audio_pid == p->pid) {
+            sound_stream_close();
+            audio_pid = 0;
+        }
+        return 0;
+    case UAUDIO_SPACE: return audio_pid == p->pid ? (int64_t)sound_stream_space() : 0;
+    case UAUDIO_WRITE: {
+        if (audio_pid != p->pid) {
+            return -1;
+        }
+        int16_t  lr[1024 * 2];
+        uint64_t done = 0;
+        while (done < frames) {
+            const uint64_t n = frames - done < 1024 ? frames - done : 1024;
+            if (!copy_in(p->space, lr, ptr + done * 4, (size_t)n * 4)) {
+                return -14;
+            }
+            const uint32_t took = sound_stream_write(lr, (uint32_t)n);
+            done += took;
+            if (took < n) {
+                break;
+            }
+        }
+        return (int64_t)done;
+    }
+    default: return -22;
+    }
+}
+
+/* A path the program gave, as an absolute one: 0 if it could not be read. */
+static int user_path(proc_t *p, uint64_t user, char *abs)
+{
+    char path[VFS_PATH_MAX];
+    return copy_str(p->space, path, user, sizeof(path)) && vfs_absolute(path, p->cwd, abs, VFS_PATH_MAX) == VFS_OK;
+}
+
 static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
 {
     char buf[4096]; /* the call's own: a read may wait, and another process call meanwhile */
@@ -577,7 +766,9 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
             if (!copy_in(p->space, chunk, b + done, kk)) {
                 return -14;
             }
-            if (p->fd[a].node == NULL) {
+            if (p->fd[a].node == NULL && p->detached) {
+                serial_write(chunk, kk);
+            } else if (p->fd[a].node == NULL) {
                 term_write(chunk, kk);
             } else {
                 const int64_t w = vfs_write(p->fd[a].node, p->fd[a].off, chunk, kk);
@@ -608,6 +799,8 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
             }
             in->off += k;
             got = (int64_t)k;
+        } else if (p->fd[a].node == NULL && p->detached) {
+            got = 0; /* no terminal: the end of input */
         } else if (p->fd[a].node == NULL) {
             got = read_line(p, buf, (int)want);
             if (got < 0) {
@@ -727,17 +920,120 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
         }
         return copy_out(p->space, a, p->cwd, l) ? (int64_t)l : -14;
     }
+    case SYS_STAT: {
+        char        abs[VFS_PATH_MAX];
+        vfs_node_t *node;
+        if (!user_path(p, a, abs)) {
+            return -14;
+        }
+        const int e = vfs_lookup(abs, NULL, &node);
+        if (e != VFS_OK) {
+            return e;
+        }
+        const user_stat_t st = { .size = node->size, .mtime = node->mtime, .type = (uint32_t)node->type };
+        return copy_out(p->space, b, &st, sizeof(st)) ? 0 : -14;
+    }
+    case SYS_UNLINK:
+    case SYS_MKDIR:
+    case SYS_CHDIR: {
+        char abs[VFS_PATH_MAX];
+        if (!user_path(p, a, abs)) {
+            return -14;
+        }
+        if (n == SYS_UNLINK) {
+            /* Not a file this program has open: its descriptor would point
+             * at a node that is gone. */
+            vfs_node_t *node;
+            if (vfs_lookup(abs, NULL, &node) == VFS_OK) {
+                for (int i = 0; i < FD_MAX; i++) {
+                    if (p->fd[i].used && p->fd[i].node == node) {
+                        return VFS_EBUSY;
+                    }
+                }
+            }
+            return vfs_remove(abs, NULL);
+        }
+        if (n == SYS_MKDIR) {
+            return vfs_create(abs, NULL, VFS_DIR, NULL);
+        }
+        vfs_node_t *d;
+        const int   e = vfs_lookup(abs, NULL, &d);
+        if (e != VFS_OK) {
+            return e;
+        }
+        if (d->type != VFS_DIR) {
+            return VFS_ENOTDIR;
+        }
+        ksnprintf(p->cwd, sizeof(p->cwd), "%s", abs);
+        return 0;
+    }
+    case SYS_RENAME: {
+        char from[VFS_PATH_MAX], to[VFS_PATH_MAX];
+        if (!user_path(p, a, from) || !user_path(p, b, to)) {
+            return -14;
+        }
+        return vfs_rename(from, to, NULL);
+    }
+    case SYS_LSEEK: {
+        if (a < 3 || a >= FD_MAX || !p->fd[a].used || p->fd[a].node == NULL) {
+            return -29; /* ESPIPE: the terminal and pipes have no place to seek to */
+        }
+        const int64_t base = c == 0 ? 0 : c == 1 ? (int64_t)p->fd[a].off : c == 2 ? (int64_t)p->fd[a].node->size : -1;
+        if (base < 0 || base + (int64_t)b < 0) {
+            return -22;
+        }
+        p->fd[a].off = (uint64_t)(base + (int64_t)b);
+        return (int64_t)p->fd[a].off;
+    }
+    case SYS_WIN_OPEN: {
+        uwin_spec_t spec;
+        if (!copy_in(p->space, &spec, a, sizeof(spec))) {
+            return -14;
+        }
+        const int h = uwin_open(p->pid, p->space, &spec);
+        if (h > 0 && !copy_out(p->space, a, &spec, sizeof(spec))) {
+            uwin_ctl(p->pid, h, UCTL_CLOSE, 0, NULL);
+            return -14;
+        }
+        return h;
+    }
+    case SYS_WIN_PRESENT: return uwin_present(p->pid, (int)a, (uint32_t)b, (uint32_t)c);
+    case SYS_WIN_EVENT: {
+        uwin_event_t e;
+        const int    r = uwin_event(p->pid, (int)a, &e, c, p->kill);
+        if (r > 0 && !copy_out(p->space, b, &e, sizeof(e))) {
+            return -14;
+        }
+        return r;
+    }
+    case SYS_WIN_CTL: {
+        char title[64];
+        if (b == UCTL_TITLE && !copy_str(p->space, title, c, sizeof(title))) {
+            return -14;
+        }
+        return uwin_ctl(p->pid, (int)a, (int)b, c, title);
+    }
+    case SYS_WIN_TEXT: {
+        uwin_text_t t;
+        if (!copy_in(p->space, &t, a, sizeof(t)) || !copy_str(p->space, buf, t.text, 1024)) {
+            return -14;
+        }
+        return uwin_text(p->pid, &t, buf);
+    }
+    case SYS_AUDIO: return audio(p, (int)a, b, c);
     case SYS_YIELD: sched_yield(); return 0;
     case SYS_TERMSIZE: return (int64_t)term_cols() | (int64_t)term_rows() << 16;
     case SYS_ISATTY: return a < FD_MAX && p->fd[a].used && p->fd[a].node == NULL && !(a == 0 && p->in != NULL);
     case SYS_SPAWN: {
-        /* The program: by name from /bin, or a path from where this one is. */
+        /* The program: by name along the path, or a path from where this one is. */
         char path[VFS_PATH_MAX], abs[VFS_PATH_MAX];
         if (!copy_str(p->space, path, a, sizeof(path))) {
             return -14;
         }
         if (strchr(path, '/') == NULL) {
-            ksnprintf(abs, sizeof(abs), "/bin/%s", path);
+            if (!proc_find_program(path, abs, sizeof(abs))) {
+                ksnprintf(abs, sizeof(abs), "/bin/%s", path); /* and fails as not there */
+            }
         } else if (vfs_absolute(path, p->cwd, abs, sizeof(abs)) != VFS_OK) {
             return -2;
         }
@@ -765,7 +1061,7 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
             argv[argc++] = path;
         }
         char          err[96] = "";
-        const proc_t *k       = spawn(p, abs, argc, argv, p->cwd, err, sizeof(err));
+        const proc_t *k       = spawn(p, abs, argc, argv, p->cwd, err, sizeof(err), 0, 0);
         return k != NULL ? k->pid : -2;
     }
     case SYS_WAIT: {
@@ -802,6 +1098,12 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
     case SYS_GETKEY: {
         input_event_t  ev;
         const uint64_t until = timer_ticks() + timer_ms_to_ticks(a);
+        if (p->detached) {
+            while (timer_ticks() < until && !*p->kill) {
+                sched_sleep(20);
+            }
+            return 0;
+        }
         for (;;) {
             const uint64_t now = timer_ticks();
             if (*p->kill) {

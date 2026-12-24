@@ -11,9 +11,11 @@
  *
  * It depends on no one's service. The start page is its own; searches go to
  * DuckDuckGo's plain-HTML edition, which needs no script and keeps no
- * history, or wherever an address is typed. There is no JavaScript. Cookies
- * are kept as RFC 6265 says, so logging in to a site works; about:cookies
- * shows and clears them. The pages visited are in about:history. Both, and
+ * history, or wherever an address is typed. Pages' scripts run on nyrf's
+ * own JavaScript engine, each page's on a task of its own (kernel/web/
+ * script.c and dom.c; the hooks here are marked "Scripts:"), and F12 shows
+ * what they wrote to the console. Cookies are kept as RFC 6265 says, so
+ * logging in to a site works; about:cookies shows and clears them. The pages visited are in about:history. Both, and
  * each site's zoom, live in ~/.config/web.
  *
  * The address bar tells how a page came: a green lock when TLS (1.3 or 1.2)
@@ -118,6 +120,11 @@ static void free_page(page_t *p)
     if (p == NULL) {
         return;
     }
+    /* Scripts: a page whose script task still runs is freed by that task, once it has stopped. */
+    if (web_script_release(p, free_page)) {
+        return;
+    }
+    arena_free(&p->layout_arena);
     for (int i = 0; i < p->nimages; i++) {
         surface_free(p->images[i].pixels);
         if (p->images[i].svg_owned) {
@@ -221,7 +228,7 @@ static void add_sheet(css_t *css, load_t *l, const char *href, const char *base)
         return;
     }
     http_response_t r;
-    const web_req_t q = {
+    const fetch_req_t q = {
         .url = url, .site = l->r.url, .accept = "text/css,*/*;q=0.1", .max = 4u << 20, .timeout_ms = 10000, .cache = 1,
     };
     const int e = web_fetch(&q, &r);
@@ -386,8 +393,10 @@ static void collect_images(load_t *l, node_t *n, const char *base, int depth)
     }
 }
 
-/* Parsed, styled, laid out: the one place a document becomes a page. */
-static page_t *build_page(load_t *l, char *html, size_t hlen)
+/* Parsed, styled, laid out: the one place a document becomes a page.
+ * *scripted says its scripts hold it, to be let go once its pictures are
+ * known (web_script_end). */
+static page_t *build_page(load_t *l, char *html, size_t hlen, int *scripted)
 {
     page_t *p = kzalloc(sizeof(page_t));
     if (p == NULL) {
@@ -403,7 +412,6 @@ static page_t *build_page(load_t *l, char *html, size_t hlen)
             ksnprintf(p->doc.base, sizeof(p->doc.base), "%s", b);
         }
     }
-    /* A script engine would run the page's scripts here: parsed, not yet styled. */
     l->phase   = 1;
     const int z = l->zoom > 0 ? l->zoom : 100;
     css_t    *c = css_new(&p->arena, l->width * 100 / z);
@@ -414,6 +422,10 @@ static page_t *build_page(load_t *l, char *html, size_t hlen)
     }
     p->css = c;
     css_apply(c, &p->doc);
+    /* Scripts: the page's own run here, before its first layout (at this
+     * width, for what they measure); the page is shared from then on. */
+    p->width  = l->width;
+    *scripted = web_script_begin(p, c, l->r.url[0] != '\0' ? l->r.url : l->url);
     layout_page(p, l->width);
     return p;
 }
@@ -432,7 +444,7 @@ static void fetch_pictures(load_t *l)
         surface_t      *s   = NULL;
         char           *svg = NULL;
         size_t          svg_len = 0;
-        const web_req_t q = {
+        const fetch_req_t q = {
             .url        = l->want[i].url,
             .site       = l->r.url,
             .accept     = "image/webp,image/png,image/jpeg,image/gif,image/svg+xml,image/*;q=0.8,*/*;q=0.5",
@@ -480,6 +492,9 @@ static void picture_done(load_t *l)
     sched_preempt_disable();
     if (--l->busy == 0) {
         l->phase = 3;
+        if (!l->orphan && l->page != NULL) {
+            web_script_loaded(l->page); /* Scripts: the window's load event */
+        }
     }
     sched_preempt_enable();
 }
@@ -510,7 +525,7 @@ static void fetch_main(void *arg)
     } else {
         const int   source = strncmp(l->url, "view-source:", 12) == 0;
         const char *url    = source ? l->url + 12 : l->url;
-        const web_req_t q  = {
+        const fetch_req_t q  = {
             .method       = l->method[0] != '\0' ? l->method : NULL,
             .url          = url,
             .body         = l->body,
@@ -562,14 +577,18 @@ static void fetch_main(void *arg)
         http_free(&l->r);
     }
 
-    page_t *p = NULL;
+    page_t *p        = NULL;
+    int     scripted = 0;
     if (l->dl == NULL && html != NULL) {
-        p = build_page(l, html, hlen);
+        p = build_page(l, html, hlen, &scripted);
         if (p != NULL && visit) {
             web_history_add(l->r.url, p->doc.title[0] != '\0' ? p->doc.title : l->r.url);
         }
         if (p != NULL) {
             collect_images(l, p->doc.root, p->doc.base, 0);
+        }
+        if (scripted) {
+            web_script_end(p); /* Scripts: laid out once; the window may have it */
         }
     }
     kfree(html);
@@ -646,6 +665,7 @@ typedef struct {
     /* A line at the foot of the window for a few seconds. */
     char     notice[120];
     uint64_t notice_until;
+    int      key_told;          /* Scripts: the key being handled was told them (1 if they took it), -1 not yet */
 } web_t;
 
 /* The window: its tabs, the find bar, the suggestions, the context menu's subject. */
@@ -654,6 +674,7 @@ typedef struct {
     int    n, cur;
     int    hover_tab, hover_close, hover_plus, hover_star;
     int    find, find_typing;
+    int    console;            /* Scripts: F12, the page's console */
     char   q[64];
     int    qn, q_caret, q_anchor;
     int    match, nmatch;
@@ -1008,19 +1029,41 @@ static void stop(window_t *w)
     gui_redraw(w);
 }
 
-/* -- the page's events, for a script engine ---------------------------------------------------
+/* -- the page's events, for its scripts -----------------------------------------------------------
  *
- * Each happens in one place: a click on an element, a form about to be
- * sent, a field's value changed, a key in a field. Nothing listens yet. A
- * script engine would dispatch them to the page's handlers here; a nonzero
- * answer means the page took it, and what a browser would do by default
- * is not done (preventDefault). */
-enum { EV_CLICK, EV_SUBMIT, EV_INPUT, EV_CHANGE, EV_KEYDOWN };
+ * Scripts: each event goes from one place. A click on a link or a control
+ * goes through web_script_click() - when the page has scripts they have it,
+ * and with it the choice of what it does: they follow the link or send the
+ * form themselves (a request, script_requests()) unless a handler forbids
+ * it. A key goes through tell_key(), once whoever handles it; a <select>'s
+ * new choice through page_event(). A box is ticked here before its click is
+ * told, as browsers do it, and unticked by the scripts if they forbid it. */
+enum { EV_CHANGE };
 
 static int page_event(window_t *w, int kind, node_t *target, int key)
 {
-    (void)w, (void)kind, (void)target, (void)key;
-    return 0;
+    (void)key;
+    web_t *b = W(w);
+    if (b == NULL || b->page == NULL || kind != EV_CHANGE) {
+        return 0;
+    }
+    web_event_t e;
+    memset(&e, 0, sizeof(e));
+    e.type   = WEV_CHANGE;
+    e.target = target;
+    e.field  = target;
+    return web_script_event(b->page, &e);
+}
+
+/* Scripts: the key being handled, told the page once: 1 if they have it
+ * (Enter in a field then sends its form only if they let it). */
+static int tell_key(window_t *w, const gui_event_t *e)
+{
+    web_t *b = W(w);
+    if (b->key_told < 0) {
+        b->key_told = web_script_key(b->page, e->key, (int)e->mods) ? 1 : 0;
+    }
+    return b->key_told;
 }
 
 /* -- forms ----------------------------------------------------------------------------------------- */
@@ -1566,10 +1609,12 @@ static void entry_fn(page_t *p, node_t *n, void *ctx)
     }
 }
 
+/* Whether the form goes: a page with scripts has had its say already - its
+ * submit handlers ran before it asked for the form to be sent. */
 static int form_may_submit(window_t *w, node_t *form, node_t *submitter)
 {
-    /* A script's submit handler would have its say here. */
-    return !page_event(w, EV_SUBMIT, form, submitter != NULL ? 1 : 0);
+    (void)w, (void)form, (void)submitter;
+    return 1;
 }
 
 static void focus_field(window_t *w, node_t *n);
@@ -2211,10 +2256,14 @@ static void focus_field(window_t *w, node_t *n)
     BW(w)->nsugg       = 0;
 }
 
+/* A field's value changed. Scripts: their input events for typing and
+ * their change for a box come from the keys and clicks told them; a
+ * <select>'s new choice is told here. */
 static void field_changed(window_t *w, node_t *n, int committed)
 {
-    /* A script's input and change events go from here. */
-    page_event(w, committed ? EV_CHANGE : EV_INPUT, n, 0);
+    if (committed && n != NULL && n->tag == TAG_SELECT) {
+        page_event(w, EV_CHANGE, n, 0);
+    }
 }
 
 static void draw_field(canvas_t *c, web_t *b, page_t *p, const item_t *it, int x, int y)
@@ -2746,7 +2795,8 @@ static void find_matches(window_t *w)
     if (b == NULL || b->page == NULL || bw->qn == 0) {
         return;
     }
-    const page_t *p = b->page;
+    const page_t  *p    = b->page;
+    struct script *held = web_script_lock(b->page); /* Scripts: its items hold still */
     for (int i = 0; i < p->nitems && bw->nmatch < MATCH_MAX; i++) {
         const item_t *it = &p->items[i];
         if (it->kind != IT_TEXT) {
@@ -2763,6 +2813,7 @@ static void find_matches(window_t *w)
             }
         }
     }
+    web_script_unlock(held);
     bw->match = bw->match < bw->nmatch ? bw->match : 0;
 }
 
@@ -2772,7 +2823,7 @@ static void show_match(window_t *w)
 {
     bw_t  *bw = BW(w);
     web_t *b  = W(w);
-    if (bw->nmatch == 0 || b->page == NULL) {
+    if (bw->nmatch == 0 || b->page == NULL || bw->m[bw->match].item >= b->page->nitems) {
         return;
     }
     const item_t *it = &b->page->items[bw->m[bw->match].item];
@@ -2925,7 +2976,7 @@ static int progress_of(const web_t *b)
     return nw == 0 ? 1000 : 650 + 350 * l->ndone / nw;
 }
 
-static void w_draw(window_t *w, canvas_t *c)
+static void draw_window(window_t *w, canvas_t *c)
 {
     web_t    *b  = W(w);
     bw_t     *bw = BW(w);
@@ -2972,6 +3023,9 @@ static void w_draw(window_t *w, canvas_t *c)
     if (p != NULL && bw->find && bw->nmatch > 0) {
         canvas_t pc = canvas_sub(c, 0, top, cw - 12, ph);
         for (int i = 0; i < bw->nmatch; i++) {
+            if (bw->m[i].item >= p->nitems) {
+                continue; /* found before a script laid the page out again */
+            }
             const item_t *it = &p->items[bw->m[i].item];
             if (it->y + it->h < b->scroll || it->y > b->scroll + ph) {
                 continue;
@@ -2979,6 +3033,27 @@ static void w_draw(window_t *w, canvas_t *c)
             const int x0 = item_x_of(it, bw->m[i].off), x1 = item_x_of(it, bw->m[i].off + bw->qn);
             gfx_rrect(&pc, it->x + x0 - 1, it->y - b->scroll, x1 - x0 + 2, it->h, 3,
                       i == bw->match ? gfx_rgba(0xFF9632, 150) : gfx_rgba(0xFFD54F, 120));
+        }
+    }
+    if (bw->console) {
+        /* Scripts: the page's console, the newest lines at the bottom. */
+        const int hh = ph / 2 < 240 ? ph / 2 : 240, y0 = top + ph - hh;
+        gfx_fill(c, 0, y0, cw, hh, gfx_rgba(0x16171C, 235));
+        text_draw(c, face_regular, 12, 12, y0 + 16, GFX_RGB(0x9AA0AD), "Console (F12 to close)");
+        char line[256];
+        int  n = 0, level = 0;
+        while (p != NULL && n < 4096 && web_script_console(p, n, line, sizeof(line), &level)) {
+            n++;
+        }
+        const int rows = (hh - 30) / 16;
+        if (n == 0) {
+            text_draw(c, face_of(FONT_MONO), 12, 12, y0 + 40, GFX_RGB(0x6C7180),
+                      p != NULL && p->script != NULL ? "Nothing yet." : "This page runs no scripts.");
+        }
+        for (int i = n > rows ? n - rows : 0, y = y0 + 40; i < n; i++, y += 16) {
+            web_script_console(p, i, line, sizeof(line), &level);
+            const uint32_t col = level == 3 ? 0xFF7B72 : level == 2 ? 0xE3B341 : level == 4 ? 0x8B949E : 0xE6EDF3;
+            text_draw_ex(c, face_of(FONT_MONO), 12, 12, y, GFX_RGB(col), line, 0, cw - 24);
         }
     }
     const int ch0 = chrome_h(w);
@@ -3273,6 +3348,14 @@ static void w_draw(window_t *w, canvas_t *c)
     }
 }
 
+static void w_draw(window_t *w, canvas_t *c)
+{
+    const web_t   *b    = W(w);
+    struct script *held = web_script_lock(b != NULL ? b->page : NULL); /* Scripts: the page holds still while it is drawn */
+    draw_window(w, c);
+    web_script_unlock(held);
+}
+
 /* -- input ---------------------------------------------------------------------------------------------- */
 
 static void scroll_to(window_t *w, int s)
@@ -3303,9 +3386,6 @@ static void follow(window_t *w, int link, int new_tab)
     }
     const char   *href = b->page->links[link].href;
     const node_t *a    = b->page->links[link].node;
-    if (page_event(w, EV_CLICK, (node_t *)a, 0)) {
-        return;
-    }
     if (href[0] == '#' && !new_tab) {
         if (!scroll_to_anchor(w, href + 1) && href[1] == '\0') {
             scroll_to(w, 0);
@@ -3495,12 +3575,21 @@ enum { M_OPEN_TAB = 1, M_COPY_LINK, M_OPEN_IMAGE, M_SAVE_IMAGE, M_COPY_IMAGE, M_
 
 static int field_edit(window_t *w, const gui_event_t *e);
 
+static void pick(window_t *w, int id);
+
 static void menu_pick(void *ctx, int id)
 {
     window_t *w = ctx;
     if (w == NULL || BW(w) == NULL || W(w) == NULL) {
         return;
     }
+    struct script *held = web_script_lock(W(w)->page); /* Scripts: the page holds still */
+    pick(w, id);
+    web_script_unlock(held);
+}
+
+static void pick(window_t *w, int id)
+{
     bw_t  *bw = BW(w);
     web_t *b  = W(w);
     switch (id) {
@@ -3697,11 +3786,10 @@ static int field_edit(window_t *w, const gui_event_t *e)
     }
     const int k    = e->key;
     const int area = field_kind(n) == FK_AREA;
-    if (page_event(w, EV_KEYDOWN, n, k)) {
-        return 1;
-    }
     if (k == '\n' && !area) {
-        submit(w, n);
+        if (!tell_key(w, e)) {
+            submit(w, n); /* Scripts: with them, they send it if they let it */
+        }
         return 1;
     }
     if (k == 0x1B) {
@@ -3733,6 +3821,7 @@ static int field_edit(window_t *w, const gui_event_t *e)
     if (!edit_key(&ed, e, &changed)) {
         return 0;
     }
+    tell_key(w, e); /* Scripts: typed in first, then told - their input event sees the new value */
     if (changed) {
         field_changed(w, n, 0);
     }
@@ -3788,7 +3877,7 @@ static void activate(window_t *w, node_t *f, int by_key)
     web_t    *b = W(w);
     page_t   *p = b->page;
     const int k = field_kind(f);
-    if (disabled(f) || page_event(w, EV_CLICK, f, 0)) {
+    if (disabled(f)) {
         return;
     }
     switch (k) {
@@ -3851,6 +3940,33 @@ static void activate(window_t *w, node_t *f, int by_key)
     gui_redraw(w);
 }
 
+/* A control pressed - by a click at (x, y) in the page, Space or Enter -
+ * with the page's scripts told. A box is ticked or a list opened here
+ * first; a button's work (a form sent, reset) is theirs to do or forbid
+ * when the page has scripts, and done here when it has none. */
+static void press_control(window_t *w, node_t *f, int x, int y, int by_key)
+{
+    page_t   *p = W(w)->page;
+    const int k = field_kind(f);
+    if (p == NULL || f == NULL || disabled(f)) {
+        return;
+    }
+    if (x < 0) {
+        const int i = item_of_field(p, f);
+        x = i >= 0 ? p->items[i].x + p->items[i].w / 2 : 0;
+        y = i >= 0 ? p->items[i].y + p->items[i].h / 2 : 0;
+    }
+    const int mods = (int)input_modifiers();
+    if (k != FK_SUBMIT && k != FK_IMAGE && k != FK_RESET && k != FK_BUTTON) {
+        activate(w, f, by_key);
+        web_script_click(p, x, y, f, -1, mods);
+        return;
+    }
+    if (!web_script_click(p, x, y, f, -1, mods)) {
+        activate(w, f, by_key);
+    }
+}
+
 /* A click in a <label>: its field, as if clicked. */
 static node_t *label_target(page_t *p, node_t *n)
 {
@@ -3886,6 +4002,17 @@ static node_t *label_target(page_t *p, node_t *n)
         }
     }
     return NULL;
+}
+
+/* n is in a <details>' <summary>. */
+static int in_summary(const node_t *n)
+{
+    for (const node_t *a = n; a != NULL; a = a->parent) {
+        if (a->tag == TAG_SUMMARY && a->parent != NULL && a->parent->tag == TAG_DETAILS) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 /* A click on a <summary>: its <details> opened or closed. */
@@ -4081,7 +4208,7 @@ static void find_key(window_t *w, const gui_event_t *e)
     gui_redraw(w);
 }
 
-static void w_event(window_t *w, const gui_event_t *e)
+static void on_event(window_t *w, const gui_event_t *e)
 {
     bw_t     *bw  = BW(w);
     web_t    *b   = W(w);
@@ -4188,6 +4315,14 @@ static void w_event(window_t *w, const gui_event_t *e)
         if (f == NULL && link < 0) {
             node_t *at = layout_node_at(p, px, py);
             node_t *lt = at != NULL ? label_target(p, at) : NULL;
+            /* Scripts: a page with them works its labels and <details> itself (dom.js). */
+            if ((lt != NULL && !text_kind(lt)) || (at != NULL && lt == NULL && in_summary(at))) {
+                if (web_script_click(p, px, py, NULL, -1, (int)input_modifiers())) {
+                    b->pressed = 0;
+                    gui_redraw(w);
+                    break;
+                }
+            }
             if (lt != NULL) {
                 f = lt;
                 if (!text_kind(lt)) {
@@ -4226,6 +4361,7 @@ static void w_event(window_t *w, const gui_event_t *e)
                     }
                     b->field_drag = 1;
                 }
+                web_script_click(p, px, py, f, -1, (int)input_modifiers()); /* Scripts: focus and click */
                 gui_redraw(w);
                 break;
             }
@@ -4234,7 +4370,7 @@ static void w_event(window_t *w, const gui_event_t *e)
                 gui_redraw(w);
                 break;
             }
-            activate(w, f, 0);
+            press_control(w, f, px, py, 0);
             break;
         }
         /* Text: a selection begins, or a link is pressed. */
@@ -4276,15 +4412,22 @@ static void w_event(window_t *w, const gui_event_t *e)
                 under = control_at(p, e->x, e->y - top + b->scroll, &l);
             }
             if (under == f) {
-                activate(w, f, 0);
+                press_control(w, f, e->x, e->y - top + b->scroll, 0);
             }
             gui_redraw(w);
             break;
         }
-        if (p != NULL && e->y >= top && b->pressed_link >= 0 && !b->selecting) {
+        if (p != NULL && e->y >= top && b->pressed && !b->selecting) {
             node_t   *f;
-            const int link = layout_hit(p, e->x, e->y - top + b->scroll, &f);
-            if (link == b->pressed_link) {
+            const int px = e->x, py = e->y - top + b->scroll;
+            const int link = layout_hit(p, px, py, &f);
+            const int mods = (int)input_modifiers() | ((e->button & MOUSE_MIDDLE) ? MOD_CTRL : 0);
+            /* Scripts: a click, told the page's handlers; they follow its link themselves if they let it -
+             * all but a download, which is the browser's. */
+            const int to_file = link >= 0 && link == b->pressed_link && p->links[link].node != NULL &&
+                                node_attr(p->links[link].node, "download") != NULL;
+            const int scripted = !to_file && web_script_click(p, px, py, NULL, link == b->pressed_link ? link : -1, mods);
+            if (!scripted && b->pressed_link >= 0 && link == b->pressed_link) {
                 /* With Ctrl or the middle button: a tab of its own, behind. */
                 follow(w, link, (e->button & MOUSE_MIDDLE) || (input_modifiers() & MOD_CTRL));
             }
@@ -4394,6 +4537,7 @@ static void w_event(window_t *w, const gui_event_t *e)
     case GUI_KEY: {
         const uint16_t k    = e->key;
         const int      ctrl = (e->mods & MOD_CTRL) != 0;
+        b->key_told         = -1;
         /* Ctrl and a letter comes as the letter's control code. */
         if (k == 0x14 || (ctrl && (k == 't' || k == 'T'))) {
             if ((e->mods & MOD_SHIFT) && bw->nclosed > 0) {
@@ -4447,6 +4591,11 @@ static void w_event(window_t *w, const gui_event_t *e)
             find_step(w, (e->mods & MOD_SHIFT) != 0);
             break;
         }
+        if (k == KEY_F1 + 11) {
+            bw->console = !bw->console; /* Scripts: their console */
+            gui_redraw(w);
+            break;
+        }
         if (bw->find && bw->find_typing) {
             find_key(w, e);
             break;
@@ -4495,11 +4644,14 @@ static void w_event(window_t *w, const gui_event_t *e)
                 break;
             }
             if (k == ' ' || (k == '\n' && fk != FK_CHECK && fk != FK_RADIO)) {
-                activate(w, p->focus, 1);
+                tell_key(w, e);
+                press_control(w, p->focus, -1, -1, 1);
                 break;
             }
             if (k == '\n') {
-                submit(w, p->focus);
+                if (!tell_key(w, e)) {
+                    submit(w, p->focus);
+                }
                 break;
             }
             if (k == 0x1B) {
@@ -4526,6 +4678,7 @@ static void w_event(window_t *w, const gui_event_t *e)
             stop(w);
             break;
         }
+        tell_key(w, e); /* Scripts: the page's own keys */
         const int ph = page_h(w);
         switch (k) {
         case KEY_DOWN: scroll_to(w, b->scroll + 50); break;
@@ -4541,6 +4694,14 @@ static void w_event(window_t *w, const gui_event_t *e)
     }
     default: break;
     }
+}
+
+static void w_event(window_t *w, const gui_event_t *e)
+{
+    const web_t   *b    = W(w);
+    struct script *held = web_script_lock(b != NULL ? b->page : NULL); /* Scripts: the page holds still while input changes it */
+    on_event(w, e);
+    web_script_unlock(held);
 }
 
 /* -- the tabs' work, every tick -------------------------------------------------------------------- */
@@ -4635,10 +4796,68 @@ static void relayout(window_t *w, int front)
     gui_redraw(w);
 }
 
+/* Scripts: what the page's scripts ask of the browser (kernel/web/script.c), for the tab in front. */
+static void script_requests(window_t *w)
+{
+    web_t    *b = W(w);
+    page_t   *p = b->page;
+    web_req_t r;
+    for (int guard = 0; guard < 64 && p != NULL && b->page == p && web_script_request(p, &r); guard++) {
+        switch (r.type) {
+        case WREQ_NAVIGATE: {
+            /* The same page, another place in it: scrolled to, not loaded again. */
+            const char  *hash = strchr(r.url, '#');
+            const size_t at   = hash != NULL ? (size_t)(hash - r.url) : strlen(r.url);
+            const char  *mine = strchr(b->url, '#');
+            const size_t ml   = mine != NULL ? (size_t)(mine - b->url) : strlen(b->url);
+            if (hash != NULL && at == ml && strncmp(r.url, b->url, at) == 0) {
+                if (!scroll_to_anchor(w, hash + 1) && hash[1] == '\0') {
+                    scroll_to(w, 0);
+                }
+                break;
+            }
+            const go_t g = { .url = r.url, .site = b->url };
+            navigate_ex(w, &g, 1);
+            return;
+        }
+        case WREQ_NEW_TAB: {
+            const go_t g = { .url = r.url, .site = b->url };
+            tab_open_go(w, &g, 0);
+            return;
+        }
+        case WREQ_SUBMIT: submit(w, r.node); break;
+        case WREQ_SCROLL: scroll_to(w, r.y); break;
+        case WREQ_TITLE: gui_set_title(w, p->doc.title[0] != '\0' ? p->doc.title : "Web"); gui_redraw(w); break;
+        case WREQ_RELOAD: reload(w); return;
+        case WREQ_BACK: history_go(w, 0); return;
+        case WREQ_FORWARD: history_go(w, 1); return;
+        case WREQ_FOCUS:
+            if (r.node != NULL && text_kind(r.node)) {
+                focus_field(w, r.node);
+            } else {
+                p->focus = r.node;
+            }
+            b->addr_focus = 0;
+            gui_redraw(w);
+            break;
+        default: break;
+        }
+    }
+    if (p != NULL && b->page == p && web_script_relaid(p)) {
+        b->sel        = 0; /* the items it named are new ones */
+        b->hover_link = -1;
+        scroll_to(w, b->scroll);
+        keep_caret(b);
+        find_matches(w);
+        gui_redraw(w);
+    }
+}
+
 static void tick_tab(window_t *w, int front)
 {
-    web_t  *b = W(w);
-    load_t *l = b->load;
+    web_t         *b    = W(w);
+    load_t        *l    = b->load;
+    struct script *held = web_script_lock(b->page); /* Scripts: the page holds still while it is ticked */
     if (l != NULL && l->done && !l->adopted) {
         sched_preempt_disable();
         l->adopted = 1;
@@ -4647,7 +4866,10 @@ static void tick_tab(window_t *w, int front)
         if (p != NULL) {
             /* A page has come: it replaces the one shown. */
             free_page(b->page);
+            web_script_unlock(held);
+            held    = web_script_lock(p);
             b->page = p;
+            web_script_attach(p, w);
             ksnprintf(b->url, sizeof(b->url), "%s", l->r.url[0] != '\0' ? l->r.url : l->url);
             b->secure   = l->r.secure;
             b->verified = l->r.verified;
@@ -4712,6 +4934,12 @@ static void tick_tab(window_t *w, int front)
     if (b->notice[0] != '\0' && now >= b->notice_until && now < b->notice_until + 100) {
         gui_redraw(w);
     }
+    /* Scripts: the window as they see it, and what they ask for. */
+    web_script_scrolled(b->page, b->scroll, page_w(w), page_h(w));
+    if (front) {
+        script_requests(w);
+    }
+    web_script_unlock(held);
 }
 
 /* Each tab in turn as the one W() means: the code above is a tab's. */

@@ -34,6 +34,12 @@ int      getkey(uint64_t timeout_ms) { return (int)sc(13, (long)timeout_ms, 0, 0
 int      sysinfo(sysinfo_t *out) { return (int)sc(14, (long)out, 0, 0); }
 int      spawn(const char *path, char *const argv[]) { return (int)sc(15, (long)path, (long)argv, 0); }
 int      wait(int pid, int *status) { return (int)sc(16, pid, (long)status, 0); }
+int      stat(const char *path, stat_t *out) { return (int)sc(19, (long)path, (long)out, 0); }
+int      unlink(const char *path) { return (int)sc(20, (long)path, 0, 0); }
+int      mkdir(const char *path) { return (int)sc(21, (long)path, 0, 0); }
+int      rename(const char *from, const char *to) { return (int)sc(22, (long)from, (long)to, 0); }
+long     lseek(int fd, long offset, int whence) { return sc(23, fd, offset, whence); }
+int      chdir(const char *path) { return (int)sc(24, (long)path, 0, 0); }
 
 int isatty(int fd)
 {
@@ -173,6 +179,17 @@ void *memset(void *d, int c, size_t n)
     return d;
 }
 
+void *memchr(const void *s, int c, size_t n)
+{
+    const unsigned char *p = s;
+    for (size_t i = 0; i < n; i++) {
+        if (p[i] == (unsigned char)c) {
+            return (void *)(p + i);
+        }
+    }
+    return NULL;
+}
+
 int memcmp(const void *a, const void *b, size_t n)
 {
     const unsigned char *x = a, *y = b;
@@ -205,102 +222,7 @@ int atoi(const char *s)
     return (int)atol(s);
 }
 
-/* -- memory: blocks carved in turn from chunks that sbrk gives, 64 KiB at
- * least; a freed block goes on a list, which malloc looks through first.
- * Neither costs more as the heap grows: a program that makes a hundred
- * thousand small things (cc's tokens) makes them as fast as the first. -- */
-
-typedef struct block {
-    size_t        size; /* of the space after the header */
-    struct block *next; /* while it is free: the next free one */
-} block_t;
-
-static block_t *free_list;
-static char    *arena, *arena_end;
-
-static block_t *carve(size_t n)
-{
-    const size_t need = sizeof(block_t) + n;
-    if (arena == NULL || (size_t)(arena_end - arena) < need) {
-        const size_t chunk = need > 65536 ? (need + 4095) & ~(size_t)4095 : 65536;
-        char        *c     = sbrk((long)chunk);
-        if ((long)c < 0 || c == NULL) {
-            return NULL;
-        }
-        if (c != arena_end) {
-            /* Not after the last chunk: start in this one, its first 16 bytes aligned. */
-            arena = (char *)(((uintptr_t)c + 15) & ~(uintptr_t)15);
-        }
-        arena_end = c + chunk;
-        if ((size_t)(arena_end - arena) < need) {
-            return NULL;
-        }
-    }
-    block_t *b = (block_t *)arena;
-    arena += need;
-    b->size = n;
-    b->next = NULL;
-    return b;
-}
-
-void *malloc(size_t n)
-{
-    n = (n + 15) & ~(size_t)15;
-    for (block_t **pp = &free_list; *pp != NULL; pp = &(*pp)->next) {
-        block_t *b = *pp;
-        if (b->size < n) {
-            continue;
-        }
-        *pp = b->next;
-        if (b->size >= n + sizeof(block_t) + 64) {
-            /* The rest of it back on the list. */
-            block_t *rest = (block_t *)((char *)(b + 1) + n);
-            rest->size    = b->size - n - sizeof(block_t);
-            rest->next    = free_list;
-            free_list     = rest;
-            b->size       = n;
-        }
-        return b + 1;
-    }
-    block_t *b = carve(n);
-    return b != NULL ? b + 1 : NULL;
-}
-
-void free(void *p)
-{
-    if (p == NULL) {
-        return;
-    }
-    block_t *b = (block_t *)p - 1;
-    b->next    = free_list;
-    free_list  = b;
-}
-
-void *calloc(size_t n, size_t size)
-{
-    void *p = malloc(n * size);
-    if (p != NULL) {
-        memset(p, 0, n * size);
-    }
-    return p;
-}
-
-void *realloc(void *p, size_t n)
-{
-    if (p == NULL) {
-        return malloc(n);
-    }
-    block_t *b = (block_t *)p - 1;
-    if (b->size >= n) {
-        return p;
-    }
-    void *q = malloc(n);
-    if (q != NULL) {
-        memcpy(q, p, b->size);
-        free(p);
-    }
-    return q;
-}
+/* -- memory: malloc, free, calloc and realloc are in malloc.c -- */
 
 /* -- formatting -- */
 

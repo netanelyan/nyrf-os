@@ -1,0 +1,10 @@
+name=guess
+title=Guess
+version=1.0
+summary=Guess the number from 1 to 100 in as few tries as you can
+description=A number is chosen; each guess is answered higher or lower. Seven tries are always enough, if you halve the range each time.
+category=Games
+exec=guess
+terminal=1
+bin=guess
+icon=guess

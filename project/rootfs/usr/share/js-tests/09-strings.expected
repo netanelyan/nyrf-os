@@ -1,0 +1,99 @@
+length: 12
+s[0]: "H"
+s[100]: undefined
+charAt(4): "o"
+charAt(99): ""
+charCodeAt(1): 101
+charCodeAt(99): NaN
+codePointAt(0): 72
+codePointAt(99): undefined
+fromCharCode(72, 105): "Hi"
+fromCharCode(0x10041): "A"
+indexOf('o'): 4
+indexOf('o', 5): 8
+indexOf('z'): -1
+indexOf(''): 0
+indexOf('', 99): 12
+lastIndexOf('o'): 8
+lastIndexOf('o', 5): 4
+lastIndexOf('l'): 10
+includes('World'): true
+includes('world'): false
+includes('Hello', 1): false
+startsWith('Hell'): true
+startsWith('World', 7): true
+endsWith('World'): true
+endsWith('Hello', 5): true
+slice(7): "World"
+slice(-5): "World"
+slice(0, -7): "Hello"
+slice(5, 2): ""
+slice(-3, -1): "rl"
+substring(7): "World"
+substring(5, 2): "llo"
+substring(-3, 4): "Hell"
+substring(4, NaN): "Hell"
+substr(7, 3): "Wor"
+substr(-5, 2): "Wo"
+substr(3): "lo, World"
+toUpperCase: "HELLO, WORLD"
+toLowerCase: "hello, world"
+trim: "pad me"
+trimStart: "pad me  "
+trimEnd: "  pad me"
+trim nbsp and bom: "x"
+padStart(5, '0'): "00042"
+padStart(6, 'ab'): "ababax"
+padEnd(6, '.'): "abc..."
+padEnd(2): "abc"
+padStart(5): "   ab"
+padEnd(5, ''): "ab"
+repeat(3): "ababab"
+repeat(0): ""
+repeat(-1) error: "RangeError"
+split(','): "[\"a\",\"b\",\"\",\"c\"]"
+split(',', 2): "[\"a\",\"b\"]"
+split(''): "[\"a\",\"b\",\"c\"]"
+split(): "[\"abc\"]"
+split(/\s*;\s*/): "[\"a\",\"b\",\"c\",\"d\"]"
+split on empty string: "[\"\"]"
+split('', 0): "[]"
+split multi-char: "[\"1\",\"2\",\"3\"]"
+concat: "ab1null"
+at(0): "H"
+at(-1): "d"
+at(99): undefined
+replace first: "baa"
+replaceAll: "bbb"
+replace with fn: "x[-13]y"
+replace $& pattern: "c<a>t"
+replace $` and $': "a[a|c]c"
+replace $$: "$5"
+replace $1 with string pattern: "a$1c"
+replaceAll with fn: "a!b!c"
+replaceAll empty: "-a-b-c-"
+replace regexp $1: "Smith, John"
+localeCompare a b: true
+localeCompare same: 0
+localeCompare b a: true
+'abc' < 'abd': true
+'Z' < 'a': true
+'' < 'a': true
+String(123): "123"
+String(null): "null"
+String(undefined): "undefined"
+String(true): "true"
+String([1, [2, 3]]): "1,2,3"
+String({}): "[object Object]"
+(12).toString(): "12"
+typeof new String('a'): "object"
+new String('ab').length: 2
+string immutability: "abc"
+'abc'.split('').reverse().join(''): "cba"
+chained methods: "mixed_case"
+search('o'): 4
+match string: "\"1\""
+valueOf: "v"
+comparison by char codes: "ABCabc"
+escapes: "tab\there\nnewline \\ \"quote\" 'single'"
+line continuation: "abcdef"

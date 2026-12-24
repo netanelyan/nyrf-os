@@ -1,0 +1,40 @@
+sync code runs first: "yes"
+resolve then: 1
+reject catch: "no"
+chain: 21
+throw in then caught: "thrown in then"
+then second arg: "handled by onRejected: plain"
+catch returns value: 2
+finally passes value: "val"
+finally runs on reject: "yes"
+still rejected: "err"
+finally throw overrides: "finally throws"
+resolve unwraps: "nested"
+Promise.resolve(p) === p: true
+thenable adopted: "thenable value"
+settles once: "first"
+executor throw rejects: "TypeError executor throw"
+non-function handlers pass through: 3
+then returns promise: "inner promise"
+multiple then on same promise: "[\"shared1\",\"shared2\"]"
+all: "[1,2,3]"
+all empty: "[]"
+all rejects: "bad"
+allSettled: "[{\"status\":\"fulfilled\",\"value\":1},{\"status\":\"rejected\",\"reason\":\"x\"},{\"status\":\"fulfilled\",\"value\":3}]"
+race: "fast"
+race reject first: "race reject"
+any: "any ok"
+any all rejected name: "AggregateError"
+AggregateError instanceof Error: true
+errors: "a,b"
+any empty: "AggregateError"
+withResolvers: "withResolvers"
+deferred: "external resolve"
+all keeps input order: "[30,10,20] settle order [10,20,30]"
+sequential reduce: 6
+handler attached synchronously: "handled in same tick"
+thenable called once: "t1"
+then returns new promise: true
+typeof Promise: "function [object Promise]"
+chaining cycle: "TypeError"
+done: "35 steps"

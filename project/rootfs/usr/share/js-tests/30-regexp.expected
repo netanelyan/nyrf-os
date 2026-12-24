@@ -1,0 +1,78 @@
+source: "ab+c"
+flags: "gi"
+global/ignoreCase/multiline: "true true false"
+dotAll/sticky/unicode: "true true true"
+flags sorted: "gimsy"
+constructor from string: "a\\d+"
+constructor from regexp: "g i"
+toString: "/a\\/b/g"
+empty regexp source: "(?:)"
+escaped slash source: "a\\/b"
+invalid pattern: "SyntaxError"
+invalid flags: "SyntaxError"
+test: "true false"
+exec captures: "[\"joe@site.com\",\"joe\",\"site\"]@6"
+exec no match: "null"
+exec optional group undefined: ["ac",null]
+global exec loop: "1:2 2:3 5:6 6:7"
+lastIndex reset after fail: 0
+global test advances lastIndex: "true,1 true,2 false,0"
+sticky at lastIndex: "true 6"
+sticky not at lastIndex: false
+named groups: "2024/03/15"
+named groups also numbered: "2024 4"
+groups undefined without names: undefined
+non-capturing: ["ababc","c"]
+alternation: ["cat","dog"]
+alternation leftmost wins: "a"
+quantifier *: "aaa"
+quantifier + lazy: "a"
+quantifier ?: ["color","colour"]
+quantifier {n}: ["12","34"]
+quantifier {n,}: "aaaaa"
+quantifier {n,m}: ["aaa","aaa"]
+greedy vs lazy: "<b>x</b><i>y</i> | <b>"
+lazy {n,m}?: "aa"
+char class range: ["a","1","2","c","3"]
+negated class: ["-","B","_"]
+class with special chars: [".","*","+"]
+\d \w \s: ["a","1"," ","_","\t"]
+\D \W \S: "[\"a\",\" \",\"_\",\"-\"] [\" \",\"-\"] 4"
+\b word boundary: ["cat"]
+\B non-boundary: ["cat"]
+escapes: "true false true"
+^ $ without m: null
+^ $ with m: ["line1","line2"]
+dot excludes newline: "false true"
+dot matches CR?: "false false"
+backreference: "cc"
+backreference words: ["hello hello","world world"]
+named backreference: "\"hi\""
+lookahead: ["100"]
+negative lookahead: ["200"]
+lookbehind: ["10","30"]
+negative lookbehind: ["20"]
+case insensitive: "true [\"A\",\"b\",\"C\"]"
+unicode escape in pattern: true
+unicode flag code point: "true false"
+\u{} with u flag: true
+match without g: "[\"a1\",\"a\",\"1\"] index=0"
+match with g: ["a1","b2"]
+match no result: null
+matchAll: ["a1@0","b2@2","c3@4"]
+matchAll named: "k1:v1,k2:v2"
+matchAll non-global: "TypeError"
+search: "4 -1"
+split with captures: ["a","1","b","2","c"]
+split with regexp limit: ["a","b","c"]
+split empty regexp: ["a","b","c"]
+lastIndex property writable: 5
+regexp instanceof: "true object"
+RegExp toString tag: "[object RegExp]"
+complex email: [true,false,true,false]
+catastrophic-free nested: true
+empty alternative: ["a",""]
+class with escapes: "[\"-\",\"]\",\"\\\\\"]"
+dollar in class: true
+hex range: "true false"
+multiline anchors with \r\n: ["a","b"]

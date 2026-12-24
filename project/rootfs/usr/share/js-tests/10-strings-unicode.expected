@@ -1,0 +1,57 @@
+'héllo'.length: 5
+'héllo'.toUpperCase(): "HÉLLO"
+'ÉCOLE'.toLowerCase(): "école"
+'héllo'.slice(1, 3): "él"
+'héllo'.indexOf('l'): 2
+'é'.charCodeAt(0): 233
+'\u00e9' === 'é': true
+'\x41': "A"
+'\u0041\u0042': "AB"
+'\u{1F600}' === '😀': true
+'😀'.length: 2
+'😀'.charCodeAt(0): 55357
+'😀'.charCodeAt(1): 56832
+'😀'.codePointAt(0): 128512
+'😀'.codePointAt(1): 56832
+'😀'.codePointAt(0).toString(16): "1f600"
+fromCodePoint(0x1F600): "😀"
+fromCodePoint(72, 0x1F44B): "H👋"
+fromCharCode surrogates: true
+fromCodePoint too big: "RangeError"
+'a😀b'.length: 4
+[...'a😀b'].length: 3
+Array.from('a😀b'): "a|😀|b"
+'a😀b'.split('').length: 4
+'a😀b'.slice(1, 3) === '😀': true
+'a😀b'.at(-1): "b"
+for-of code points: "78,1f600,79,1f389"
+'שלום'.length: 4
+'שלום' reversed: "םולש"
+'日本語'.length: 3
+'日本語'[1]: "本"
+'日本語'.charCodeAt(2): 35486
+'Straße'.length: 6
+'ÀÉÎ'.toLowerCase(): "àéî"
+'ω'.toUpperCase(): "Ω"
+'é' > 'z': true
+'😀' > '\uffff': false
+'naïve café'.includes('café'): true
+'naïve café'.replace('ï', 'i'): "naive café"
+'€'.charCodeAt(0): 8364
+'\0'.length: 1
+'\0'.charCodeAt(0): 0
+escapes \b\f\v\r: "8,12,11,13"
+'\u2028'.length: 1
+padStart with emoji: "😀😀x"
+emoji repeat length: 6
+lone surrogate JSON: "\"\\ud800\""
+pair JSON: "\"😀\""
+JSON escapes control: "\"\\u0001\\u001f~\""
+code points of 'Aé€😀': "65 233 8364 128512"
+UTF-16 units of 'Aé€😀': "65 233 8364 55357 56832"
+encodeURIComponent('é 😀'): "%C3%A9%20%F0%9F%98%80"
+decodeURIComponent: "é 😀"
+encodeURI keeps reserved: "http://x.y/a%20b?q=1&r=%C3%A9#h"
+decodeURI keeps escapes of reserved: "%2F "
+bad URI: "URIError"
+escape-free identifiers: 4.140000000000001

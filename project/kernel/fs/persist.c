@@ -1,22 +1,34 @@
 /* The home directory, kept on a disk. See include/kernel/disk.h.
  *
- * The disk is a FAT32 volume (fat32.c) mounted on /home/root, so what is
- * written there is on the disk when the write returns, and the disk image
- * opens on the host like any other.
+ * The home is a FAT32 volume (fat32.c) mounted on /home/root, so what is
+ * written there is on the disk when the write returns, and the volume opens
+ * on the host like any other.
  *
- * Which disk: one that holds a FAT32 volume across the whole of it; else
- * one that is blank, which is formatted and given the initrd's home to
- * start with; else one in the format this kernel used before - snapshots of
- * the home as ustar archives in two slots, behind a superblock that says
- * NYRFHOME - whose newest snapshot is read, and the disk then formatted
- * and the home copied onto it. A disk with anything else on it - the disk
- * booted from has a partition table - is never written. */
+ * Which volume depends on how nyrf was started (sysvol.c):
+ *
+ * Installed - the loader booted a slot of nyrf-system - it is the partition
+ * called nyrf-home, by its GPT name or its FAT label, on the same disk as
+ * the system's (or the only one there is anywhere, when the system's disk
+ * is not one nyrf can reach). It is never formatted here: the installer
+ * did that. An empty one is given the initrd's home on the first boot. No
+ * other disk is considered, so a blank disk plugged in beside the laptop's
+ * own is left alone.
+ *
+ * In development - \kernel.elf on the boot volume, as with make run - it
+ * is a disk with no partition table on it at all: one that holds a FAT32
+ * volume across the whole of it; else one that is blank, which is formatted
+ * and given the initrd's home; else one in the format this kernel used
+ * before - snapshots of the home as ustar archives in two slots, behind a
+ * superblock that says NYRFHOME - whose newest snapshot is read, and the
+ * disk then formatted and the home copied onto it. A disk with a partition
+ * table is never written in this mode: part.c refuses it in any case. */
 
 #include <kernel/disk.h>
 #include <kernel/fmt.h>
 #include <kernel/heap.h>
 #include <kernel/serial.h>
 #include <kernel/string.h>
+#include <kernel/sysvol.h>
 #include <kernel/vfs.h>
 
 #define HOME     "/home/root"
@@ -38,9 +50,11 @@ typedef struct __attribute__((packed)) {
 
 _Static_assert(sizeof(super_t) <= 512, "the superblock is one sector");
 
-static int     disk = -1;
-static super_t sb;
-static char    status[96] = "no disk for the home directory";
+static int         disk = -1;
+static int         part = -1; /* the nyrf-home partition, when installed */
+static vfs_node_t *root;
+static super_t     sb;
+static char        status[112] = "no disk for the home directory";
 
 /* -- the old format: snapshots ------------------------------------------------------------ */
 
@@ -123,7 +137,7 @@ static int restore(int d)
 static int blank(int d)
 {
     static uint8_t sector[1024];
-    if (disk_read(d, 0, 2, sector) != 0) {
+    if (disk_get(d)->table != DISK_TABLE_NONE || disk_read(d, 0, 2, sector) != 0) {
         return 0;
     }
     for (int i = 0; i < 1024; i++) {
@@ -138,13 +152,20 @@ static int blank(int d)
 
 /* Everything under from, made again under to: the RAM home onto a new
  * volume. Through the filesystems' own operations - from is not reachable
- * by path once the volume is mounted over it, and to not before. */
+ * by path once the volume is mounted over it, and to not before. A name
+ * the volume has already is left as it is there. */
 static int copy_tree(vfs_node_t *from, vfs_node_t *to, int depth, uint8_t *buf, size_t cap)
 {
     int          copied = 0;
     vfs_dirent_t e;
     for (uint64_t i = 0; from->ops->readdir(from, i, &e) > 0; i++) {
-        vfs_node_t *src = from->ops->lookup(from, e.name), *dst;
+        vfs_node_t *src = from->ops->lookup(from, e.name), *dst = to->ops->lookup(to, e.name);
+        if (dst != NULL) {
+            if (e.type == VFS_DIR && dst->type == VFS_DIR && src != NULL && depth < 24) {
+                copied += copy_tree(src, dst, depth + 1, buf, cap);
+            }
+            continue;
+        }
         if (src == NULL || to->ops->create(to, e.name, e.type, &dst) != VFS_OK) {
             serial_printf("[home]  could not copy %s\n", e.name);
             continue;
@@ -170,19 +191,81 @@ static int copy_tree(vfs_node_t *from, vfs_node_t *to, int depth, uint8_t *buf, 
 static void describe(void)
 {
     uint64_t total, free;
-    fat32_usage(&total, &free);
-    ksnprintf(status, sizeof(status), "disk %d, FAT32: %lu KiB used of %lu MiB", disk, (total - free) / 1024,
-              total / (1024 * 1024));
+    fat32_usage(root, &total, &free);
+    if (part >= 0) {
+        const part_t *p = part_get(part);
+        ksnprintf(status, sizeof(status), "nyrf-home (disk %d, partition %d), FAT32: %lu KiB used of %lu MiB", p->disk,
+                  p->index, (total - free) / 1024, total / (1024 * 1024));
+    } else {
+        ksnprintf(status, sizeof(status), "disk %d, FAT32: %lu KiB used of %lu MiB", disk, (total - free) / 1024,
+                  total / (1024 * 1024));
+    }
+}
+
+/* The initrd's home onto the volume, beside whatever is there. */
+static void fill(vfs_node_t *home, const char *why)
+{
+    uint8_t *buf = kmalloc(65536);
+    if (buf != NULL) {
+        vfs_lock();
+        const int n = copy_tree(home, root, 0, buf, 65536);
+        vfs_unlock();
+        serial_printf("[home]  %s: %u files and directories copied onto it\n", why, (unsigned)n);
+    }
+    kfree(buf);
+}
+
+/* Installed: the nyrf-home partition, or nothing. */
+static void installed_home(void)
+{
+    part = part_find_nyrf("nyrf-home", "NYRF-HOME", sysvol_disk());
+    if (part < 0 && sysvol_disk() >= 0) {
+        part = part_find_nyrf("nyrf-home", "NYRF-HOME", -1);
+    }
+    if (part < 0) {
+        serial_puts("[home]  no nyrf-home partition: the home directory lasts until power-off\n");
+        ksnprintf(status, sizeof(status), "no nyrf-home partition: in memory only");
+        return;
+    }
+    const part_t  *p   = part_get(part);
+    const blkdev_t dev = blk_part(part);
+    vfs_node_t    *home;
+    /* Mounting only reads; the partition is opened for writing once it has
+     * proved to be a volume nyrf can read. */
+    if ((root = fat32_mount(&dev)) == NULL || vfs_lookup(HOME, NULL, &home) != VFS_OK || part_open_write(part) != 0) {
+        serial_printf("[home]  partition %u of disk %u could not be mounted: nothing is written to it\n",
+                      (unsigned)p->index, (unsigned)p->disk);
+        part = -1;
+        root = NULL;
+        return;
+    }
+    disk = p->disk;
+    if (root->ops->lookup(root, ".nyshrc") == NULL) {
+        fill(home, "a new nyrf-home");
+    }
+    vfs_mount(HOME, root);
+    describe();
+    serial_printf("[home]  %s\n", status);
 }
 
 void persist_init(void)
 {
-    if (ahci_init() == 0) {
+    part_init();
+    if (disk_count() == 0) {
+        return;
+    }
+    vfs_mkdir_p(HOME, NULL);
+    if (sysvol_installed()) {
+        installed_home();
         return;
     }
     enum { FOUND, BLANK, SNAPSHOT } how = FOUND;
     for (int i = 0; i < disk_count() && disk < 0; i++) {
-        if (fat32_probe(i)) {
+        const blkdev_t whole = blk_whole(i);
+        if (disk_get(i)->table != DISK_TABLE_NONE) {
+            continue; /* a disk with partitions: the laptop's own */
+        }
+        if (fat32_probe(&whole)) {
             disk = i, how = FOUND;
         } else if (blank(i)) {
             disk = i, how = BLANK;
@@ -194,32 +277,25 @@ void persist_init(void)
         serial_puts("[home]  no disk to keep the home directory on: it lasts until power-off\n");
         return;
     }
+    const blkdev_t whole = blk_whole(disk);
     if (how == SNAPSHOT && restore(disk)) {
         serial_printf("[home]  read the old snapshot on disk %u; it becomes a FAT32 volume\n", (unsigned)disk);
     }
-    if (how != FOUND && fat32_format(disk, "NYRF HOME") != VFS_OK) {
+    if (how != FOUND && fat32_format(&whole, "NYRF HOME") != VFS_OK) {
         serial_printf("[home]  could not format disk %u\n", (unsigned)disk);
         disk = -1;
         return;
     }
-    vfs_node_t *root = fat32_mount(disk);
+    root = fat32_mount(&whole);
     vfs_node_t *home;
-    vfs_mkdir_p(HOME, NULL);
     if (root == NULL || vfs_lookup(HOME, NULL, &home) != VFS_OK) {
         serial_printf("[home]  disk %u: the FAT32 volume could not be read\n", (unsigned)disk);
         disk = -1;
+        root = NULL;
         return;
     }
     if (how != FOUND) {
-        uint8_t *buf = kmalloc(65536);
-        if (buf != NULL) {
-            vfs_lock();
-            const int n = copy_tree(home, root, 0, buf, 65536);
-            vfs_unlock();
-            serial_printf("[home]  disk %u formatted FAT32; %u files and directories copied onto it\n",
-                          (unsigned)disk, (unsigned)n);
-        }
-        kfree(buf);
+        fill(home, "the disk was formatted FAT32");
     }
     vfs_mount(HOME, root);
     describe();

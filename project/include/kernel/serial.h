@@ -43,6 +43,9 @@ void serial_write(const char *s, size_t n);
  * serial_printf() and serial_write() all hand their bytes to it through this
  * sink instead of waiting on the UART themselves. */
 void serial_set_sink(void (*fn)(const char *s, size_t n));
+/* A copy of every byte, before it goes to the sink or the wire: the boot
+ * log (include/kernel/bootlog.h). */
+void serial_set_tap(void (*fn)(const char *s, size_t n));
 void serial_write_direct(const char *s, size_t n);
 int  serial_tx_room(void);      /* bytes the UART can take now: 16 or 0 */
 void serial_tx_byte(uint8_t b); /* raw, no \n translation */

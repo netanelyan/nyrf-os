@@ -108,6 +108,9 @@ static const struct {
     { cmds_archive, &cmds_archive_count },
     { cmds_audio, &cmds_audio_count },
     { cmds_claude, &cmds_claude_count },
+    { cmds_disk, &cmds_disk_count },     { cmds_update, &cmds_update_count },
+    { cmds_hw, &cmds_hw_count },
+    { cmds_pkg, &cmds_pkg_count },
 };
 
 #define TABLE_COUNT ((int)(sizeof(tables) / sizeof(tables[0])))
@@ -150,7 +153,8 @@ int nysh_is_runnable(const char *word, size_t len)
     }
     memcpy(w, word, len);
     w[len] = '\0';
-    return nysh_command_find(w) != NULL || alias_lookup(w) != NULL;
+    char prog[VFS_PATH_MAX];
+    return nysh_command_find(w) != NULL || alias_lookup(w) != NULL || proc_find_program(w, prog, sizeof(prog));
 }
 
 /* -- plugins ----------------------------------------------------------------------- */
@@ -361,7 +365,14 @@ void alias_at(int i, const char **name, const char **value)
     *value = aliases[i].value;
 }
 
-int  var_set(const char *name, const char *value) { return pair_set(vars, &vars_n, name, value); }
+int var_set(const char *name, const char *value)
+{
+    if (strcmp(name, "PATH") == 0) {
+        proc_set_path(value); /* the programs' own, not a copy */
+        return 1;
+    }
+    return pair_set(vars, &vars_n, name, value);
+}
 int  var_count(void) { return vars_n; }
 void var_at(int i, const char **name, const char **value)
 {
@@ -402,6 +413,8 @@ int var_get(const char *name, char *out, size_t cap)
         ksnprintf(out, cap, "%s", nysh_cwd());
     } else if (strcmp(name, "HOME") == 0) {
         ksnprintf(out, cap, "%s", NYSH_HOME);
+    } else if (strcmp(name, "PATH") == 0) {
+        ksnprintf(out, cap, "%s", proc_path());
     } else {
         return 0;
     }
@@ -1219,14 +1232,14 @@ static int run_simple(const char *cmd, int depth)
 
     const command_t *c = nysh_command_find(argv[0]);
     if (c == NULL) {
-        /* A program: /bin/name, or a path to one. */
+        /* A program: a name along $PATH, or a path to one. */
         char prog[VFS_PATH_MAX];
         if (strchr(argv[0], '/') != NULL) {
             if (vfs_absolute(argv[0], nysh_cwd(), prog, sizeof(prog)) != VFS_OK) {
                 prog[0] = '\0';
             }
-        } else {
-            ksnprintf(prog, sizeof(prog), "/bin/%s", argv[0]);
+        } else if (!proc_find_program(argv[0], prog, sizeof(prog))) {
+            prog[0] = '\0';
         }
         if (prog[0] != '\0' && proc_is_program(prog)) {
             char    err[128];
@@ -1373,7 +1386,7 @@ static void write_redirect(const char *path, const char *data, size_t len, int a
     kfree(text);
 }
 
-/* Whether word is a program - /bin/word, or a path to one - and where. */
+/* Whether word is a program - a name along $PATH, or a path to one - and where. */
 static int program_path(const char *word, char *out, size_t cap)
 {
     char prog[VFS_PATH_MAX];
@@ -1381,8 +1394,8 @@ static int program_path(const char *word, char *out, size_t cap)
         if (vfs_absolute(word, nysh_cwd(), prog, sizeof(prog)) != VFS_OK) {
             return 0;
         }
-    } else {
-        ksnprintf(prog, sizeof(prog), "/bin/%s", word);
+    } else if (!proc_find_program(word, prog, sizeof(prog))) {
+        return 0;
     }
     if (!proc_is_program(prog)) {
         return 0;
@@ -1736,8 +1749,8 @@ int nysh_run_line(const char *line)
 
 static void default_aliases(void)
 {
-    /* The oh-my-zsh habit of short names for common things. */
-    alias_set("c", "clear");
+    /* The oh-my-zsh habit of short names for common things - but not c,
+     * which is the C shell (/bin/c); cls clears. */
     alias_set("h", "history");
     alias_set("ll", "ps");
     alias_set("la", "ps");

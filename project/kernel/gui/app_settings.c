@@ -2,13 +2,15 @@
  *
  * Appearance - dark or light, the wallpaper and the accent colour;
  * Terminal - its theme, text size and prompt; Display - the screen's size;
- * System - the dock and the animations. Everything applies at once but the
+ * System - the dock and the animations; Claude - the model and effort new
+ * chats start with, and the API key. Everything applies at once but the
  * screen's size, which the boot loader sets as nyrf starts. The terminal's settings are carried out by the shell's
  * own task, at its next flush (term_request_theme), since the terminal is
  * the shell's. */
 
 #include "widgets.h"
 
+#include <kernel/claude.h>
 #include <kernel/cpu.h>
 #include <kernel/disk.h>
 #include <kernel/font.h>
@@ -33,10 +35,18 @@ static const struct {
     const char *label;
     int         icon;
 } pages[] = { { "Appearance", ICON_ABOUT }, { "Terminal", ICON_TERMINAL }, { "Display", ICON_VIEWER },
-              { "System", ICON_MONITOR } };
-#define PAGES 4
+              { "System", ICON_MONITOR }, { "Claude", ICON_CLAUDE } };
+#define PAGES 5
 #define PAGE_DISPLAY 2
 #define PAGE_SYSTEM  3
+#define PAGE_CLAUDE  4
+
+/* Claude's settings are claude.c's file, shared with the app and the shell. */
+static claude_config_t claude_cfg;
+static const char *const claude_models[][2] = { { "claude-opus-5-5", "Opus 5.5" }, { "claude-sonnet-5-5", "Sonnet 5.5" },
+                                                { "claude-haiku-4-5", "Haiku 4.5" }, { "claude-fable-5-1", "Fable 5.1" } };
+static const char *const claude_efforts[][2] = { { "", "Default" }, { "low", "Low" }, { "medium", "Medium" },
+                                                 { "high", "High" }, { "xhigh", "Extra high" }, { "max", "Max" } };
 
 typedef struct {
     int page;
@@ -113,6 +123,13 @@ static void next_size(int *w, int *h)
 {
     *w = display_w != 0 ? display_w : scr_w * gui_scale();
     *h = display_w != 0 ? display_h : scr_h * gui_scale();
+}
+
+static rect_t claude_rect(int row, int i)
+{
+    return row == 0 ? rect_make(SIDEBAR_W + 32 + i * 128, 226, 120, 34)
+           : row == 1 ? rect_make(SIDEBAR_W + 32 + i * 86, 300, 80, 34)
+                      : rect_make(SIDEBAR_W + 32 + i * 148, 146, 140, 34);
 }
 
 static rect_t toggle_rect(int i)
@@ -301,6 +318,30 @@ static void draw_display(canvas_t *c)
     }
 }
 
+static void draw_claude(canvas_t *c)
+{
+    heading(c, "Claude", "The model and effort new chats start with, and the key nyrf signs in with.");
+    char hint[48], line[96];
+    claude_key_hint(&claude_cfg, hint, sizeof(hint));
+    ui_section(c, SIDEBAR_W + 32, 108, "API KEY");
+    ksnprintf(line, sizeof(line), "%s  \xC2\xB7  a key from console.anthropic.com", hint);
+    text_draw(c, face_regular, 13, SIDEBAR_W + 32, 132, GFX_RGB(claude_cfg.key[0] ? UI_TEXT2 : UI_TEXT3), line);
+    ui_button(c, claude_rect(2, 0), claude_cfg.key[0] ? "Change key" : "Sign in", 1, 0);
+    if (claude_cfg.key[0]) {
+        ui_button(c, claude_rect(2, 1), "Sign out", 0, 0);
+    }
+    ui_section(c, SIDEBAR_W + 32, 214, "MODEL");
+    for (int i = 0; i < 4; i++) {
+        ui_button(c, claude_rect(0, i), claude_models[i][1], strcmp(claude_cfg.model, claude_models[i][0]) == 0, 0);
+    }
+    ui_section(c, SIDEBAR_W + 32, 288, "EFFORT");
+    for (int i = 0; i < 6; i++) {
+        ui_button(c, claude_rect(1, i), claude_efforts[i][1], strcmp(claude_cfg.effort, claude_efforts[i][0]) == 0, 0);
+    }
+    text_draw(c, face_regular, 12, SIDEBAR_W + 32, 364, GFX_RGB(UI_TEXT3),
+              "More effort thinks longer before answering. Haiku 4.5 has no effort setting.");
+}
+
 static void s_draw(window_t *w, canvas_t *c)
 {
     set_t *s = S(w);
@@ -319,6 +360,8 @@ static void s_draw(window_t *w, canvas_t *c)
         draw_terminal(c);
     } else if (s->page == PAGE_DISPLAY) {
         draw_display(c);
+    } else if (s->page == PAGE_CLAUDE) {
+        draw_claude(c);
     } else {
         draw_system(c);
     }
@@ -472,6 +515,9 @@ static void s_event_inner(window_t *w, const gui_event_t *e)
     for (int i = 0; i < PAGES; i++) {
         if (rect_contains(page_rect(i), e->x, e->y)) {
             s->page = i;
+            if (i == PAGE_CLAUDE) {
+                claude_config_load(&claude_cfg);
+            }
             gui_redraw(w);
             return;
         }
@@ -525,6 +571,23 @@ static void s_event_inner(window_t *w, const gui_event_t *e)
                 return;
             }
         }
+    } else if (s->page == PAGE_CLAUDE) {
+        for (int i = 0; i < 6; i++) {
+            if (i < 4 && rect_contains(claude_rect(0, i), e->x, e->y)) {
+                ksnprintf(claude_cfg.model, sizeof(claude_cfg.model), "%s", claude_models[i][0]);
+                claude_config_save(&claude_cfg);
+            } else if (rect_contains(claude_rect(1, i), e->x, e->y)) {
+                ksnprintf(claude_cfg.effort, sizeof(claude_cfg.effort), "%s", claude_efforts[i][0]);
+                claude_config_save(&claude_cfg);
+            }
+        }
+        if (rect_contains(claude_rect(2, 0), e->x, e->y)) {
+            claude_signin();
+        } else if (claude_cfg.key[0] && rect_contains(claude_rect(2, 1), e->x, e->y)) {
+            claude_cfg.key[0] = '\0';
+            claude_config_save(&claude_cfg);
+        }
+        gui_redraw(w);
     } else if (s->page == PAGE_DISPLAY) {
         const uint16_t *mw, *mh;
         const int       n = gui_modes(&mw, &mh);

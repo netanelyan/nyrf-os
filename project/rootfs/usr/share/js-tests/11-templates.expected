@@ -1,0 +1,38 @@
+basic: "Hello, World!"
+expression: "3 * 2 = 6"
+nested template: "outer inner 4 done"
+deep nesting: "abc3"
+ternary inside: "big"
+function call inside: "<1><2><3>"
+multiline: "line1\nline2"
+escapes: "tab\tnewline\\n backtick ` dollar ${not}"
+dollar without brace: "$5 and $ {x}"
+object toString: "custom"
+array: "1,2,3"
+null and undefined: "null-undefined"
+number formatting: "0.30000000000000004|1e+21|0.3333333333333333"
+unicode escape: "é😀"
+empty template: ""
+only substitution: "42"
+typeof template: "string"
+tag basic: "{\"strings\":[\"a\",\"b\",\"c\"],\"raw\":[\"a\",\"b\",\"c\"],\"values\":[1,2]}"
+tag leading sub: "{\"strings\":[\"\",\"\"],\"raw\":[\"\",\"\"],\"values\":[\"x\"]}"
+tag no subs: "{\"strings\":[\"plain\"],\"raw\":[\"plain\"],\"values\":[]}"
+tag raw escapes: "{\"strings\":[\"line\\n\",\"\\t\"],\"raw\":[\"line\\\\n\",\"\\\\t\"],\"values\":[\"v\"]}"
+tag strings frozen: true
+tag strings is array: true
+tag raw frozen: true
+same call site same object: true
+different call sites differ: false
+upper tag: "hi WORLD, you are GREAT!"
+html escape tag: "<p title=\"a&quot;b\">&lt;b&gt;&amp;&lt;/b&gt;</p>"
+String.raw: "C:\\new\\table2\\x"
+String.raw length: 2
+String.raw unicode kept: "\\u0041"
+String.raw call form: "a1b2c"
+String.raw call form short: "x-y+z"
+method as tag keeps this: ">val:5"
+tag returning function: "pre-post"
+substitutions evaluated left to right: "012"
+template with method chain: "A.B.C"
+invalid escape in tagged template: "cooked undefined, raw \\unicode"

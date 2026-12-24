@@ -416,10 +416,10 @@ void desktop_glass(canvas_t *c, rect_t r, int radius, uint32_t tint)
 #define DOCK_RADIUS 22
 #define DOCK_LIFT   14 /* how far a hovered icon rises */
 
-static const app_t *const pinned[] = { &app_terminal, &app_web, &app_files, &app_feeds, &app_music, &app_weather,
-                                        &app_clock, &app_monitor, &app_settings, &app_calc, &app_comet, &app_about };
+static const app_t *const pinned[] = { &app_terminal, &app_web, &app_claude, &app_files, &app_feeds, &app_music, &app_weather,
+                                        &app_clock, &app_monitor, &app_store, &app_settings, &app_calc, &app_comet, &app_about };
 #define PINNED   ((int)(sizeof(pinned) / sizeof(pinned[0])))
-#define DOCK_MAX 14
+#define DOCK_MAX 17
 #define DOCK_SEP 16 /* the room a separator takes, before apps not kept there */
 
 /* The pinned apps, then any other that has a window open. */
@@ -1147,7 +1147,7 @@ static int cc_mouse(int x, int y, uint8_t buttons, uint8_t down, uint8_t up)
             if (rect_contains(cc_music_btn(k), x, y)) {
                 if (k == 3) {
                     cc_show(0);
-                    gui_open(&app_music);
+                    gui_open(music_status(NULL, 0, NULL, 0, NULL, NULL) == 2 ? &app_spotify : &app_music);
                 } else {
                     music_command(k - 1);
                 }

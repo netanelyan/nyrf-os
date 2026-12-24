@@ -1,0 +1,36 @@
+for-of custom iterable: "0,1,2,3,4"
+spread custom iterable: [1,4,7]
+destructure custom iterable: "10 11 [12,13,14]"
+Array.from custom iterable: [0,10,20]
+Set from iterable: 4
+Math.max spread iterable: 6
+reusable iterable: 10
+iterator that is its own iterable: [0,1,2]
+exhausted iterator: []
+break calls return(): 1
+destructuring calls return(): 2
+exhausting does not call return(): "2 len=10"
+throw in loop calls return(): "3 inside"
+continue outer calls return(): 5
+string by index (code units): "61 d83d de00 62"
+string for-of (code points): "61 1f600 62"
+string iterator next: "{\"value\":\"h\",\"done\":false}{\"value\":\"i\",\"done\":false}{\"done\":true}"
+Map default iterator = entries: [["x",1],["y",2]]
+Map keys: ["x","y"]
+Map values: [1,2]
+Map entries: [["x",1],["y",2]]
+Set values: ["p","q"]
+Set keys = values: ["p","q"]
+Set entries: [["p","p"],["q","q"]]
+array iterator protocol: "{\"value\":7,\"done\":false} {\"value\":8,\"done\":false} {\"done\":true}"
+array iterator sees push: "{\"value\":2,\"done\":false}{\"value\":3,\"done\":false}{\"done\":true}"
+map iteration sees additions: "1,2,3"
+for-of non-iterable: "TypeError"
+spread non-iterable: "TypeError"
+iterator prototype chain: true
+iterators are iterable: true
+take from infinite iterable: [0,1,2,3,4]
+zip iterables: [["a",1],["b",2],["c",3]]
+for-of Object.entries: "a=1&b=2"
+Array.prototype.entries on sparse: [[0,"a"],[1,null],[2,"c"]]
+arguments iterable: "1|2|3"

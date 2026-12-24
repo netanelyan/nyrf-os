@@ -470,7 +470,14 @@ static int once(const http_req_t *q, const char *method, const url_t *u, const v
         fail(r, "out of memory", NULL);
         return -1;
     }
-    int n = ksnprintf(req, reqcap, "%s %s HTTP/1.1\r\nHost: %s\r\n", method, u->path, u->host);
+    /* The port too when it is not the scheme's own (RFC 7230, 5.4): a
+     * server that builds links from Host would otherwise lose it. */
+    const int odd_port = u->port != (strcmp(u->scheme, "https") == 0 ? 443 : 80);
+    char      port[8]  = "";
+    if (odd_port) {
+        ksnprintf(port, sizeof(port), ":%u", (unsigned)u->port);
+    }
+    int n = ksnprintf(req, reqcap, "%s %s HTTP/1.1\r\nHost: %s%s\r\n", method, u->path, u->host, port);
     if (!has_header(q->headers, "user-agent")) {
         n += ksnprintf(req + n, reqcap - (size_t)n, "User-Agent: Mozilla/5.0 (nyrf OS; x86_64) nyrf-web/1.0\r\n");
     }

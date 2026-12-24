@@ -1,0 +1,38 @@
+<!doctype html>
+<html><head><title>Animation</title>
+<style>
+body { font-family: sans-serif; margin: 0; padding: 30px; background: #ffffff; color: #20232b }
+#track { width: 600px; height: 40px; background: #e4e6ec; border-radius: 6px }
+#bar { width: 0px; height: 40px; background: #3355cc; border-radius: 6px }
+#box { width: 80px; height: 80px; background: #cc3355; margin-top: 20px; margin-left: 0px }
+#fps { color: #6c7180 }
+</style></head>
+<body>
+<h1>Animation</h1>
+<div id="track"><div id="bar"></div></div>
+<div id="box"></div>
+<p id="fps">waiting for frames</p>
+<p><button id="pause">Pause</button></p>
+<script>
+const bar = document.getElementById('bar'), box = document.getElementById('box');
+let frames = 0, t0 = 0, running = true;
+function step(ts) {
+    if (!t0) t0 = ts;
+    const t = (ts - t0) / 1000;
+    frames++;
+    const p = (t % 4) / 4;
+    bar.style.width = Math.round(600 * p) + 'px';
+    box.style.marginLeft = Math.round(260 + 240 * Math.sin(t * 2)) + 'px';
+    const c = [0, 2, 4].map(k => Math.round(127 + 120 * Math.sin(t + k)));
+    box.style.backgroundColor = `rgb(${c.join(', ')})`;
+    document.getElementById('fps').textContent = `${frames} frames in ${t.toFixed(1)} s (${(frames / Math.max(t, 0.001)).toFixed(1)} per second)`;
+    if (running) requestAnimationFrame(step);
+}
+requestAnimationFrame(step);
+document.getElementById('pause').addEventListener('click', function () {
+    running = !running;
+    this.textContent = running ? 'Pause' : 'Go on';
+    if (running) requestAnimationFrame(step);
+});
+</script>
+</body></html>

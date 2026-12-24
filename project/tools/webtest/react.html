@@ -1,0 +1,29 @@
+<!doctype html>
+<html><head><title>React</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<style>
+body { font-family: sans-serif; margin: 0; padding: 30px; color: #20232b }
+.n { font-size: 48px; font-weight: 700; color: #3355cc }
+li.done { color: #9aa0ad; text-decoration: line-through }
+</style></head>
+<body>
+<h1>React 18, from cdnjs</h1>
+<div id="root">React has not rendered.</div>
+<script>
+const h = React.createElement;
+function App() {
+    const [n, setN] = React.useState(0);
+    const [items, setItems] = React.useState([{ t: 'Render with React', done: true }, { t: 'Click the buttons', done: false }]);
+    React.useEffect(() => { document.title = 'React: ' + n; }, [n]);
+    return h('div', null,
+        h('p', { className: 'n' }, n),
+        h('button', { onClick: () => setN(n + 1) }, 'Add one'), ' ',
+        h('button', { onClick: () => setItems(items.concat({ t: 'Item ' + (items.length + 1), done: false })) }, 'Add an item'),
+        h('ul', null, items.map((it, i) => h('li', { key: i, className: it.done ? 'done' : '',
+            onClick: () => setItems(items.map((x, j) => j === i ? { t: x.t, done: !x.done } : x)) }, it.t))),
+        h('p', null, 'React ' + React.version + ', ' + items.filter(x => !x.done).length + ' to do'));
+}
+ReactDOM.createRoot(document.getElementById('root')).render(h(App));
+</script>
+</body></html>

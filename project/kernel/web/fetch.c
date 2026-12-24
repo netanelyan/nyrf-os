@@ -509,7 +509,7 @@ size_t web_cache_bytes(void)
 /* -- requests ------------------------------------------------------------------------------------ */
 
 typedef struct {
-    const web_req_t *q;
+    const fetch_req_t *q;
     http_response_t *r;
 } head_ctx_t;
 
@@ -525,7 +525,7 @@ static int pass_data(void *ctx, const uint8_t *p, size_t n)
     return h->q->on_data(h->q->ctx, p, n);
 }
 
-int web_fetch(const web_req_t *q, http_response_t *r)
+int web_fetch(const fetch_req_t *q, http_response_t *r)
 {
     memset(r, 0, sizeof(*r));
     if (prefix_ci(q->url, "file:")) {

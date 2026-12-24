@@ -1,0 +1,45 @@
+non-writable sloppy assign ignored: 1
+strict assign non-writable: "TypeError"
+descriptor: {"value":1,"writable":false,"enumerable":true,"configurable":false}
+redefine non-configurable: "TypeError"
+delete non-configurable sloppy: false
+strict delete non-configurable: "TypeError"
+non-enumerable not in keys: ["ro"]
+but in getOwnPropertyNames: ["ro","hidden"]
+non-enumerable not in JSON: {"ro":1}
+defaults of defineProperty: {"value":"h","writable":false,"enumerable":false,"configurable":false}
+propertyIsEnumerable: "false true"
+accessor get: 40
+accessor descriptor keys: ["configurable","enumerable","get","set"]
+getter-only sloppy assign ignored: "g"
+strict assign getter-only: "TypeError"
+defineProperties: "{\"a\":1,\"c\":101} b=2"
+getOwnPropertyDescriptors keys: ["a","b","c"]
+non-configurable but writable can change value: 2
+writable true->false allowed: false
+frozen: {"a":1,"inner":{"b":3}}
+isFrozen: true
+inner not frozen: false
+strict write frozen: "TypeError"
+strict add to frozen: "TypeError"
+sealed: {"a":2}
+isSealed: true
+sealed isFrozen: false
+preventExtensions: "{} false"
+empty non-extensible is frozen: true
+freeze primitive: 5
+frozen array push: "TypeError"
+property order: ["2","10","4294967294","b","a","-5","007","1.5","c"]
+Reflect.ownKeys count: 10
+symbols last in ownKeys: "symbol"
+re-added goes last: ["y","x"]
+for-in own then inherited: "own1,own2,inherited"
+for-in hasOwnProperty filter: "own1,own2"
+for-in shadowed key once: "s"
+for-in on array gives string indices: "string0,string1,string2"
+for-in on string: "0,1,2"
+for-in null/undefined no iterations: 0
+delete during for-in skips: "a,c"
+getOwnPropertyNames of array: ["0","1","length"]
+getOwnPropertyNames of function has length: true
+array length descriptor: {"value":2,"writable":true,"enumerable":false,"configurable":false}

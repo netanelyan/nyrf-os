@@ -1,0 +1,70 @@
+# A release of nyrf OS. Pushing a tag that starts with v builds it on
+# GitHub's Ubuntu runner, with the Makefile's clang toolchain, and puts what
+# make dist makes on that tag's release: the files nyrf's update fetches
+# (manifest.txt and what it names), the USB image, and the installers.
+#
+# The whole release procedure:
+#
+#     git tag v0.1.0 && git push --tags
+#
+# The tag is the version: it is compiled in (make VERSION=), written into
+# the manifest, and the manifest's base line points at this release's own
+# download URL, so an update fetches the files of the version it read
+# about even if a newer release appears while it downloads. update's default
+# channel, releases/latest/download/manifest.txt, is whatever release is
+# newest.
+
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nasm clang lld mtools parted python3
+
+      - name: Build
+        working-directory: project
+        run: |
+          make TOOLCHAIN=clang -j"$(nproc)" VERSION="$GITHUB_REF_NAME" \
+            RELEASE_BASE="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/" dist
+          cat dist/manifest.txt
+
+      - name: Check
+        working-directory: project
+        run: |
+          # The manifest's every file, as update and the loader will check it.
+          cd dist
+          grep '^file ' manifest.txt | while read -r _ name size sha; do
+            test "$(stat -c %s "$name")" = "$size"
+            echo "$sha  $name" | sha256sum -c -
+          done
+          python3 ../tools/nyrfimg.py parts nyrf-usb.img
+          python3 ../tools/nyrfimg.py ls nyrf-usb.img nyrf-system / -R
+
+      - name: Package
+        working-directory: project/dist
+        run: |
+          gzip -9 nyrf-usb.img
+          sha256sum -- * > SHA256SUMS
+
+      - name: Release
+        working-directory: project/dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "nyrf OS $GITHUB_REF_NAME" \
+            --notes "nyrf OS $GITHUB_REF_NAME. To install beside Windows, download every file into one folder and follow INSTALL.md (install-windows.ps1). An installed nyrf updates itself: run update in its shell." \
+            kernel.elf initrd.tar nyrfboot.efi manifest.txt nyrf-usb.img.gz \
+            install-windows.ps1 uninstall-windows.ps1 install-linux.sh INSTALL.md SHA256SUMS

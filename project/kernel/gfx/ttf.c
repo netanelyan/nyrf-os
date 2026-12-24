@@ -12,6 +12,7 @@
 #include <kernel/ttf.h>
 #include <kernel/font.h>
 #include <kernel/heap.h>
+#include <kernel/sched.h>
 #include <kernel/serial.h>
 #include <kernel/string.h>
 #include <kernel/vfs.h>
@@ -142,7 +143,8 @@ typedef struct {
 typedef struct {
     const face_t *f;
     int           size;
-    int32_t       xoff; /* the sub-pixel phase, 24.8 */
+    int32_t       xoff;  /* the sub-pixel phase, 24.8 */
+    int           slant; /* leaning right by slant/256 of the height: a synthetic italic */
     path_t       *path;
 } emit_t;
 
@@ -150,7 +152,7 @@ static void to_px(const emit_t *e, const xform_t *m, int32_t fx, int32_t fy, int
 {
     const int64_t tx = ((int64_t)m->a * fx + (int64_t)m->c * fy) / 16384 + m->dx;
     const int64_t ty = ((int64_t)m->b * fx + (int64_t)m->d * fy) / 16384 + m->dy;
-    *x               = (int32_t)(tx * e->size * 256 / e->f->upm) + e->xoff;
+    *x               = (int32_t)((tx * 256 + ty * e->slant) * e->size / e->f->upm) + e->xoff;
     *y               = (int32_t)(-ty * e->size * 256 / e->f->upm);
 }
 
@@ -624,10 +626,26 @@ static int32_t adv26(const face_t *f, int size, uint32_t gid)
     return (int32_t)(((int64_t)advance_fu(f, gid) * size * 64 + f->upm / 2) / f->upm);
 }
 
-static const glyph_t *glyph_get(face_t *f, int size, uint32_t gid, int phase)
+static const glyph_t *glyph_build(face_t *f, int size, uint32_t gid, int phase, int italic);
+
+/* The cache, and the outline buffer a glyph is built in, are shared by
+ * every task that draws or measures text - the desktop, a page being laid
+ * out, a program's window - so a task is not switched away from halfway
+ * through either. A glyph takes tens of microseconds to build, once. */
+static const glyph_t *glyph_get(face_t *f, int size, uint32_t gid, int phase, int italic)
+{
+    sched_preempt_disable();
+    const glyph_t *g = glyph_build(f, size, gid, phase, italic);
+    sched_preempt_enable();
+    return g;
+}
+
+/* The key has room for 2^17 glyphs and a bit for the slant; Inter has
+ * under 3000. */
+static const glyph_t *glyph_build(face_t *f, int size, uint32_t gid, int phase, int italic)
 {
     const uint32_t key  = 0x80000000u | ((uint32_t)f->index << 28) | ((uint32_t)phase << 26) |
-                         ((uint32_t)(size & 0xFF) << 18) | (gid & 0x3FFFF);
+                         ((uint32_t)(size & 0xFF) << 18) | ((uint32_t)(italic != 0) << 17) | (gid & 0x1FFFF);
     uint32_t       slot = (key * 2654435761u) >> 20;
     for (int probe = 0; probe < 32; probe++, slot = (slot + 1) & (CACHE_SIZE - 1)) {
         if (cache[slot].key == key) {
@@ -655,7 +673,8 @@ static const glyph_t *glyph_get(face_t *f, int size, uint32_t gid, int phase)
     static int32_t segs[4096][4];
     path_t         p;
     path_init(&p, segs, 4096);
-    const emit_t  e  = { f, size, phase * 64, &p };
+    /* No italic face ships: a slant of 12 degrees, as most obliques have. */
+    const emit_t  e  = { f, size, phase * 64, italic ? 54 : 0, &p };
     const xform_t id = { 16384, 0, 0, 16384, 0, 0 };
     emit_glyph(&e, gid, &id, 0);
     path_close(&p);
@@ -760,7 +779,7 @@ static int32_t layout(canvas_t *c, face_t *f, int size, int x, int y, uint32_t c
             adv               = digit ? (int32_t)((int64_t)f->digit_adv * size * 64 / f->upm) : own;
             shift             = (adv - own) / 2;
             const int32_t at  = pen + shift;
-            const glyph_t *g  = glyph_get(f, size, gid, (at & 63) >> 4);
+            const glyph_t *g  = glyph_get(f, size, gid, (at & 63) >> 4, flags & TEXT_ITALIC);
             if (g->a != NULL) {
                 gfx_mask(c, (at >> 6) + g->bx, y + g->by, g->a, g->w, g->h, g->w, color);
             }

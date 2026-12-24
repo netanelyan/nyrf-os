@@ -1,10 +1,22 @@
 /* Networking: a card, IPv4, and what runs on it - written here, from the
  * Ethernet frame up.
  *
- *   e1000.c   the card (Intel's e1000 family), polled
- *   net.c     Ethernet, ARP, IPv4, ICMP, UDP; DHCP, DNS and SNTP on UDP;
- *             the network task
- *   tcp.c     TCP: connections out and in, with retransmission and flow control
+ *   e1000.c    Intel's e1000 family, the card QEMU and VirtualBox emulate
+ *   rtl8168.c  Realtek's RTL8111/8168 family, the port on most laptops
+ *   usbnet.c   USB network devices: CDC-ECM and NCM dongles, and phones
+ *              tethering over RNDIS or NCM (kernel/dev/usbnet.c)
+ *   net.c      Ethernet, ARP, IPv4, ICMP, UDP; DHCP, DNS and SNTP on UDP;
+ *              the network task, and which card it uses
+ *   tcp.c      TCP: connections out and in, with retransmission and flow control
+ *
+ * Every card is polled. Each driver fills in a nic_t and hands it to the
+ * stack with net_attach() once the card can send; one that can go away -
+ * a USB one pulled out - calls net_detach() before its driver lets go of
+ * it. The stack sends and receives on one card at a time: the first, in the
+ * order they came, that has a link. So a laptop's own port wins over a
+ * phone when both are plugged in, and the stack moves to another card when
+ * the one in use loses its link and the other has one. A link that comes
+ * back, or a new card, means asking DHCP for an address again.
  *
  * The network task takes frames off the card and answers what needs an
  * answer - ARP, pings, TCP's acknowledgements - and keeps the timers: TCP's
@@ -41,16 +53,36 @@ typedef uint32_t ip4_t;
 #define NET_ENOENT        -2   /* no such name */
 #define NET_ECLOSED       -32  /* the connection is closed */
 
-/* -- the card (e1000.c) --------------------------------------------------------------- */
+/* -- the cards ------------------------------------------------------------------------ */
 
-int         nic_init(void);   /* finds it: 1 if there is one */
-int         nic_link_up(void);
-void        nic_mac(uint8_t mac[6]);
-const char *nic_model(void);
-int         nic_send(const void *frame, size_t len);   /* 1 if queued */
-/* One received frame into buf: its length; 0 if none waits; (size_t)-1 if
- * one was there but damaged, and dropped. */
-size_t      nic_poll(void *buf, size_t cap);
+typedef struct nic nic_t;
+struct nic {
+    const char *driver;     /* "e1000", "rtl8168", "usb-ecm", "usb-ncm", "usb-rndis" */
+    char        model[56];  /* what it is, in words */
+    uint8_t     mac[6];
+    /* 1 while there is a link: a cable to a switch, a phone that tethers. */
+    int    (*link)(nic_t *n);
+    /* The link's speed in Mb/s, if the card knows it; 0 if not. May be NULL. */
+    int    (*speed)(nic_t *n);
+    int    (*send)(nic_t *n, const void *frame, size_t len); /* 1 if queued */
+    /* One received frame into buf: its length; 0 if none waits; (size_t)-1
+     * if one was there but damaged, and dropped. */
+    size_t (*poll)(nic_t *n, void *buf, size_t cap);
+};
+
+/* Called by the drivers. net_attach() may be called from any task, at any
+ * time after net_init(); net_detach() waits for the stack to stop using the
+ * card, so when it returns the card's functions are never called again. */
+void net_attach(nic_t *n);
+void net_detach(nic_t *n);
+
+/* The cards there are, in the order they came, for netinfo and hwinfo; the
+ * index of the one in use, or -1. */
+int net_cards(nic_t **out, int max, int *in_use);
+
+/* The PCI drivers, from net_init(): 1 if they found a card. */
+int e1000_probe(void);
+int rtl8168_probe(void);
 
 /* -- the stack (net.c) ---------------------------------------------------------------- */
 
@@ -63,9 +95,12 @@ typedef struct {
     ip4_t       ip, mask, gateway, dns;
     uint64_t    lease_s;  /* seconds the address is ours for, from when it was given */
     uint64_t    rx_frames, tx_frames, rx_bytes, tx_bytes, dropped;
+    const char *driver;   /* the card's driver, "" without one */
+    int         cards;    /* how many there are, the one in use among them */
+    int         speed;    /* Mb/s, 0 if not known */
 } net_info_t;
 
-void        net_init(void); /* at boot: the card, the task, DHCP */
+void        net_init(void); /* at boot: the PCI cards; the task and DHCP start with the first card */
 void        net_info(net_info_t *out);
 const char *net_strerror(int err);
 void        net_format_ip(ip4_t ip, char *out, size_t cap);
