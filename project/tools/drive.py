@@ -29,6 +29,9 @@ Each STEP is one action, in order:
     reset           reset the machine, as the power button would
     hmp:COMMAND     a QEMU monitor command, its answer printed: device_del
                     and device_add unplug and plug a USB device
+    sim:deauth      with --wifi-sim: nyrf-home sends the station away;
+    sim:rekey       renews its group key; sim:quiet:S goes silent S seconds;
+    sim:arp         asks for the station's address by broadcast
 
 The serial log is written to --out/serial.log and its last lines are
 printed at the end. Only the Python standard library is used.
@@ -39,6 +42,7 @@ Examples:
     python tools/drive.py --net --home=home.img "cmd:open web" sleep:3000 shot:web
     python tools/drive.py --extra="-device usb-net" "cmd:net"
     python tools/drive.py --early --image=disk.img "wait:any key" key:spc shot:menu
+    python tools/drive.py --wifi-sim "cmd:wifi scan" "cmd:wifi join nyrf-home 'correct horse battery'"
 """
 
 import argparse
@@ -160,6 +164,13 @@ class Session:
         if a.home:
             cmd += ["-drive", "file=%s,format=raw,if=none,id=home" % os.path.abspath(a.home),
                     "-device", "ide-hd,drive=home,bus=ide.1"]
+        if getattr(a, "wifi_sim", False):
+            # A radio for kernel/net/wifi/hwsim.c: an RTL8139 whose wire is
+            # the access points of tools/wifi_ap_sim.py, run here in a thread.
+            import wifi_ap_sim
+            self.sim = wifi_ap_sim.Sim(0, internet=getattr(a, "wifi_internet", False)).start()
+            cmd += ["-netdev", "stream,id=wifisim,server=off,addr.type=inet,addr.host=127.0.0.1,addr.port=%d"
+                    % self.sim.port, "-device", "rtl8139,netdev=wifisim,mac=52:54:00:57:49:46"]
         if a.net:
             port = a.net_port or free_port()
             print("net: the guest's port 8080 is the host's %d" % port)
@@ -291,6 +302,21 @@ class Session:
             self.serial.wait_prompt(self.args.boot_timeout)
         elif kind == "reset":
             self.hmp.cmd("system_reset")
+        elif kind == "sim":
+            what, _, n = arg.partition(":")
+            sim = getattr(self, "sim", None)
+            if sim is None:
+                raise ValueError("sim: steps need --wifi-sim")
+            if what == "deauth":
+                sim.deauth()
+            elif what == "rekey":
+                sim.rekey()
+            elif what == "quiet":
+                sim.silence("nyrf-home", float(n or 5))
+            elif what == "arp":
+                sim.arp_probe()
+            else:
+                raise ValueError("unknown sim step: " + arg)
         elif kind == "hmp":
             print("(qemu) " + arg)
             answer = self.hmp.cmd(arg).strip()
@@ -337,6 +363,10 @@ def main():
     ap.add_argument("--net", action="store_true", help="user-mode network on an e1000")
     ap.add_argument("--net-port", type=int, default=0, help="host port for the guest's 8080 (default: a free one)")
     ap.add_argument("--nic", default="e1000", help="QEMU's network card model for --net")
+    ap.add_argument("--wifi-sim", action="store_true",
+                    help="a simulated radio and access points (tools/wifi_ap_sim.py) for the Wi-Fi station")
+    ap.add_argument("--wifi-internet", action="store_true",
+                    help="with --wifi-sim: the access points carry TCP and DNS on to the host's network")
     ap.add_argument("--audio", action="store_true",
                     help="a sound card, recorded to OUT/audio.wav - silent on the host")
     ap.add_argument("--speakers", action="store_true", help="a sound card played out loud on the host")
