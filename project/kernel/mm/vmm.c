@@ -96,6 +96,27 @@ static uint64_t alloc_table(void)
     return phys;
 }
 
+/* The page attribute table: eight memory types that a leaf entry's PAT,
+ * PCD and PWT bits pick between. Out of reset entry 1 (PWT alone) is
+ * write-through, which nothing here uses; it becomes write-combining, for
+ * the framebuffer. Entries 0, 2 and 3 - write-back, and the two uncached
+ * ones VMM_NOCACHE picks - stay as they are. Set on the boot CPU before its
+ * new tables are loaded, so no entry yet points through it; the other CPUs
+ * copy it as they start (smp.c), as the PAT must be the same on every CPU. */
+#define MSR_PAT 0x277
+#define PAT_WC  0x01ULL
+
+static void pat_init(void)
+{
+    uint32_t a, b, c, d;
+    cpuid(1, &a, &b, &c, &d);
+    if (!(d & (1u << 16))) {
+        return; /* no PAT: PWT stays write-through, which is still better than uncached */
+    }
+    const uint64_t pat = rdmsr(MSR_PAT);
+    wrmsr(MSR_PAT, (pat & ~(0xFFULL << 8)) | (PAT_WC << 8));
+}
+
 /* What a leaf entry carries for a given set of VMM_ flags. */
 static uint64_t leaf_bits(uint64_t flags)
 {
@@ -104,6 +125,7 @@ static uint64_t leaf_bits(uint64_t flags)
     if (flags & VMM_WRITE)   bits |= PTE_WRITE;
     if (flags & VMM_USER)    bits |= PTE_USER;
     if (flags & VMM_NOCACHE) bits |= PTE_PCD | PTE_PWT;
+    else if (flags & VMM_WC) bits |= PTE_PWT; /* PAT entry 1, write-combining (pat_init) */
     if (!(flags & VMM_EXEC) && nx_supported) bits |= PTE_NX;
     return bits;
 }
@@ -396,13 +418,14 @@ void vmm_init(const boot_info_t *bi)
     }
 
     /* 2. The framebuffer, which is a PCI BAR and so in none of the RAM
-     * ranges above. Writable and never executable; cached normally for now.
-     * Write-combining would be the right memory type for it and needs the
-     * PAT reprogrammed - that belongs with the graphics layer (feature 5).
-     * On real hardware the MTRRs already make this range uncached or WC
-     * whatever the page tables say. */
+     * ranges above. Writable, never executable, and write-combining: on real
+     * hardware the MTRRs make this range uncached, and an uncached store is
+     * a trip over the bus for every pixel - a 1080p frame was hundreds of
+     * milliseconds. With PAT saying WC the CPU gathers stores into 64-byte
+     * bursts, and MTRR UC with PAT WC is WC (pat_init). */
+    pat_init();
     const uint64_t fb_size = (bi->fb_size + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
-    map_range(VMM_HHDM_BASE + bi->fb_base, bi->fb_base, fb_size, VMM_WRITE);
+    map_range(VMM_HHDM_BASE + bi->fb_base, bi->fb_base, fb_size, VMM_WRITE | VMM_WC);
 
     /* 3. The kernel image, section by section. The stacks - the boot stack in
      * entry.asm and the double-fault IST stack - are in .bss, so they get

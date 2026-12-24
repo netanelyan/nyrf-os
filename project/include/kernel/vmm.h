@@ -54,6 +54,7 @@
 #define VMM_EXEC    (1ULL << 1)
 #define VMM_USER    (1ULL << 2)
 #define VMM_NOCACHE (1ULL << 3) /* PCD|PWT - device registers, never cached */
+#define VMM_WC      (1ULL << 4) /* write-combining, through PAT entry 1: the framebuffer */
 
 static inline void *phys_to_virt(uint64_t phys)
 {
