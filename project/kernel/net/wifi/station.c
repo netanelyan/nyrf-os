@@ -702,7 +702,7 @@ static int scan(const char *ssid)
     if (before == WIFI_IDLE || before == WIFI_FAILED) {
         set_state(WIFI_SCANNING, "");
     }
-    int whole = 1;
+    int whole = 1, away = 0;
     for (int band = 0; band < 2 && whole; band++) {
         if (!(sta.radio->bands & (1 << band))) {
             continue;
@@ -710,7 +710,20 @@ static int scan(const char *ssid)
         const uint8_t *ch = band == WIFI_BAND_2G ? chans_2g : chans_5g;
         const int      n  = band == WIFI_BAND_2G ? (int)sizeof(chans_2g) : (int)sizeof(chans_5g);
         for (int i = 0; i < n && whole; i++) {
-            sta.offchannel = joined && !(band == st.cur.band && ch[i] == st.cur.channel);
+            const int home = band == st.cur.band && ch[i] == st.cur.channel;
+            if (joined && !home && ++away % 3 == 0) {
+                /* Joined, it goes home between every three channels for a
+                 * moment, so the network is never gone for long: what TCP
+                 * sent meanwhile is acknowledged before it gives up. */
+                sta.offchannel = 0;
+                tune(st.cur.band, st.cur.channel);
+                sta.heard_ms = wifi_ms();
+                if (wait_for(NULL, 40) < 0) {
+                    whole = 0;
+                    break;
+                }
+            }
+            sta.offchannel = joined && !home;
             tune(band, ch[i]);
             const int active = band == WIFI_BAND_2G && ch[i] <= 11;
             if (active) {

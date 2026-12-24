@@ -91,6 +91,19 @@ void data_rx(const uint8_t *f, size_t len, size_t hdr)
         rx_dropped++; /* an A-MSDU: never asked for, never sent to an a/g station */
         return;
     }
+    if ((f[1] & 0x04) || (f[22] & 0x0F)) {
+        rx_dropped++; /* a fragment: access points do not fragment for 1500-byte frames */
+        return;
+    }
+    /* The same frame again - its acknowledgement was lost - is dropped, as
+     * a receiver must: CCMP's packet numbers would catch it too, but an
+     * open network has none. */
+    static uint16_t last_seq = 0xFFFF;
+    const uint16_t  seq      = (uint16_t)(f[22] >> 4 | f[23] << 4);
+    if ((f[1] & FC1_RETRY) && seq == last_seq && !(f[4] & 1)) {
+        return;
+    }
+    last_seq = (f[4] & 1) ? last_seq : seq;
     const int      tid = qos ? f[24] & 0x0F : 16;
     const int      group = f[4] & 1;
     uint8_t       *plain = NULL;

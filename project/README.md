@@ -1515,16 +1515,19 @@ session, with steps `sim:deauth`, `sim:rekey`, `sim:quiet:SECONDS` and
   All 18 hold on the host ([`tools/test/wifi_crypto_test.c`](tools/test/wifi_crypto_test.c))
   and again in the kernel when a radio first attaches.
 - **The station, end to end** ([`tools/wifitest.py`](tools/wifitest.py)):
-  three boots under the host's hypervisor, 34 checks judged from the
+  three boots under the host's hypervisor, 35 checks judged from the
   shell, the kernel's log and what the access points saw - a scan of all
   four networks with their security, channel and band; WPA3 refused with
   its reason; a wrong passphrase refused as such, after the access point
   saw a bad MIC and gave up; the right one joined with DHCP, ping, DNS
-  and a 19 KiB page over TCP; the PSK and not the passphrase on disk; a
-  group rekey, then a broadcast ARP under the new key answered; a
-  deauthentication and six seconds of silence, each rejoined by itself;
-  leave, an open network, off and on; a reboot that rejoins by itself;
-  and a cable preferred to the radio. **34 of 34 pass.**
+  and a 19 KiB page over TCP; a scan while joined, the network still
+  there after; the PSK and not the passphrase on disk; a group rekey,
+  then a broadcast ARP under the new key answered; a deauthentication
+  and six seconds of silence, each rejoined by itself; leave, an open
+  network, off and on; a reboot that rejoins by itself; and a cable
+  preferred to the radio. **35 of 35 pass**, in 45 s. With `--internet`
+  one more: TLS 1.3 to example.com, verified, through the simulated
+  access point - and by hand, Wikipedia's 948 KiB Wi-Fi article.
 
 **For the real radio**, the driver must: call `wifi_attach()` once its
 chip can tune and send; hand every frame received to `wifi_rx()` -
@@ -2676,7 +2679,7 @@ guest's 8080, so several run side by side.
 
 **`make check-wifi`** checks Wi-Fi, which QEMU cannot give a guest: WPA2's
 cryptography against its published test vectors on the host, then three
-boots with a simulated radio and access points, 34 checks from a scan to
+boots with a simulated radio and access points, 35 checks from a scan to
 a reboot that rejoins by itself (see [Wi-Fi](#wi-fi)). It runs under the
 host's hypervisor, not `-icount`: the access points are a program on the
 host, and the guest's clock has to keep the host's pace for their

@@ -9,7 +9,8 @@ their group key, go silent. Each check is judged from the shell's output,
 the kernel's log and what the access points saw:
 
     the kernel's crypto self-test held (every test vector)
-    a scan hears all four networks, with their security, channel and band
+    a scan hears all four networks, with their security, channel and band,
+        and one while joined leaves the network working
     WPA3 is listed but refused, saying why
     a wrong passphrase is refused as "the password was not accepted",
         after the access point saw a bad MIC and gave up (reason 15)
@@ -182,6 +183,10 @@ class Test:
         out += self.sh("wc /tmp/big")
         self.check("401 lines" in out and "19676 characters" in out,
                    "HTTP over TCP: a 19 KiB page, every byte, across a dozen frames", out)
+
+        out = self.sh("wifi scan") + self.sh("ping -c 2 192.168.77.1")
+        self.check("Cafe Lumen" in out and "2 sent, 2 received" in out,
+                   "a scan while joined: every channel, and the network still there after", out)
 
         if self.args.internet:
             out = self.sh("curl -i https://example.com/")

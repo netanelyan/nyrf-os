@@ -250,9 +250,13 @@ static void menu_show(void)
     m.r   = rect_make(x, TOPBAR_H + 4, MENU_W, 100);
     m.open  = 1;
     m.hover = -1;
-    /* Fresh names: a scan when the last one is more than ten seconds old. */
-    const uint64_t now = gui_now_ms();
-    if (wifi_state(NULL, 0) != WIFI_OFF && (m.scan_ms == 0 || now - m.scan_ms > 10000)) {
+    /* Fresh names: a scan when the last one is more than ten seconds old -
+     * half a minute while joined, as a scan then takes the radio away
+     * from the network for a moment at a time. */
+    const uint64_t now   = gui_now_ms();
+    const int      s     = wifi_state(NULL, 0);
+    const uint64_t stale = s == WIFI_CONNECTED ? 30000 : 10000;
+    if (s != WIFI_OFF && (m.scan_ms == 0 || now - m.scan_ms > stale)) {
         wifi_scan();
         m.scan_ms = now;
     }
