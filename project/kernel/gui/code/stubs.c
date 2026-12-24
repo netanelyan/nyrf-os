@@ -2,42 +2,15 @@
 
 #include "code.h"
 
-/* side.c */
-void side_draw(canvas_t *c, rect_t r) { gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(T->bar)); gfx_fill(c, r.x + r.w - 1, r.y, 1, r.h, GFX_RGB(T->border)); }
-int  side_key(const gui_event_t *e) { (void)e; return 0; }
-void side_mouse(const gui_event_t *e, int id, int a, int b) { (void)e, (void)id, (void)a, (void)b; }
-void side_tick(void) {}
-void explorer_set_root(const char *path) { (void)path; }
-void explorer_reveal(const char *path) { (void)path; }
-void explorer_refresh(void) {}
-void search_focus(const char *initial) { (void)initial; }
-void side_files(char ***paths, int *n) { *paths = NULL; *n = 0; }
-void side_files_invalidate(void) {}
-
-/* panel.c */
-void panel_draw(canvas_t *c, rect_t r) { gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(T->bar)); }
-int  panel_key_raw(const input_event_t *ev) { (void)ev; return 0; }
-int  panel_key(const gui_event_t *e) { (void)e; return 0; }
-void panel_mouse(const gui_event_t *e, int id, int a, int b) { (void)e, (void)id, (void)a, (void)b; }
-void panel_tick(void) {}
-void panel_show(int which) { C->panel = which; C->panel_open = 1; }
-void terminal_new(void) {}
-void terminal_run(const char *line) { (void)line; }
-void output_append(const char *s, size_t n) { (void)s, (void)n; }
-void refs_show(const char *title, const char *word) { (void)title, (void)word; }
-
-/* palette.c */
-void quick_open(int mode, const char *initial) { (void)mode, (void)initial; }
-void quick_pick(const char *title, const qitem_t *items, int n, void (*pick)(int a, int b, const char *text)) { (void)title, (void)items, (void)n, (void)pick; }
-void quick_input(const char *title, const char *prompt, const char *initial, void (*done)(int a, int b, const char *text), int ctx) { (void)title, (void)prompt, (void)initial, (void)done, (void)ctx; }
-void quick_close(void) {}
-void quick_draw(canvas_t *c) { (void)c; }
-int  quick_key(const gui_event_t *e) { (void)e; return 0; }
-void quick_mouse(const gui_event_t *e, int id, int a) { (void)e, (void)id, (void)a; }
-void quick_tick(void) {}
-void quick_mru(int back) { (void)back; }
-void code_run_command(const char *id) { (void)id; }
-
+/* still to come */
+void panel_refs_set(const char *title, void *locs, int n);
+void ai_command(const char *what) { (void)what; }
+void ai_fix_diag(view_t *v, const diag_t *dg) { (void)v, (void)dg; }
+void ai_apply_code(const char *code, size_t n, int how) { (void)code, (void)n, (void)how; }
+void intel_workspace_symbols(qitem_t **items, int *n) { *items = NULL; *n = 0; }
+const char *intel_symbol_path(int index) { (void)index; return NULL; }
+const diag_t *diag_at(doc_t *d, uint32_t off) { (void)d, (void)off; return NULL; }
+void code_bench(void) {}
 /* diag.c */
 void diag_tick(void) {}
 void diag_request(doc_t *d, int now) { (void)d, (void)now; }
@@ -64,7 +37,6 @@ void snippet_edited(doc_t *d, uint32_t off, uint32_t ndel, uint32_t nins) { (voi
 uint32_t kind_icon(int kind) { (void)kind; return IC_SYMFILE; }
 uint32_t kind_color(int kind) { (void)kind; return 0xb180d7; }
 void intel_mouse(const gui_event_t *e, int id, int a) { (void)e, (void)id, (void)a; }
-void editor_context_menu(int sx, int sy) { (void)sx, (void)sy; }
 
 /* ai.c */
 static claude_config_t cfg;

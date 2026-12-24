@@ -57,6 +57,19 @@ static int  nclosed;
 
 /* -- small API for the parts ----------------------------------------------------------------- */
 
+int code_reopen_closed(void)
+{
+    if (nclosed == 0) {
+        return 0;
+    }
+    char path[VFS_PATH_MAX];
+    ksnprintf(path, sizeof(path), "%s", closed_paths[0]);
+    memmove(&closed_paths[0], &closed_paths[1], 7 * sizeof(closed_paths[0]));
+    nclosed--;
+    code_open_file(path, -1, -1, 0);
+    return 1;
+}
+
 void code_redraw(void)
 {
     if (C != NULL && C->w != NULL) {
@@ -438,6 +451,7 @@ void code_open_file(const char *path, int line, int col, int preview)
     }
     code_focus(F_EDITOR);
     explorer_reveal(abs);
+    quick_note_opened(abs);
 }
 
 static void new_untitled(void)
@@ -1848,13 +1862,7 @@ static int global_key(const gui_event_t *e)
         return 1;
     }
     if (is_ctrl(e, 0x14) && shift) { /* Ctrl+Shift+T */
-        if (nclosed > 0) {
-            char path[VFS_PATH_MAX];
-            ksnprintf(path, sizeof(path), "%s", closed_paths[0]);
-            memmove(&closed_paths[0], &closed_paths[1], 7 * sizeof(closed_paths[0]));
-            nclosed--;
-            code_open_file(path, -1, -1, 0);
-        }
+        code_reopen_closed();
         return 1;
     }
     if (is_ctrl(e, 0x02) && !shift) { /* Ctrl+B */

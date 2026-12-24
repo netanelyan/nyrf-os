@@ -761,6 +761,9 @@ void quick_mouse(const gui_event_t *e, int id, int a);
 int  fuzzy_score(const char *pat, const char *s, uint8_t *hl, int *nhl);
 void quick_tick(void);
 void quick_mru(int back);
+void quick_files_ready(void);
+void quick_note_opened(const char *path);
+int  code_reopen_closed(void);
 
 /* side.c */
 void side_draw(canvas_t *c, rect_t r);
@@ -776,6 +779,10 @@ void side_files(char ***paths, int *n); /* every file in the folder, for Quick O
 void side_files_invalidate(void);
 
 /* panel.c */
+int  run_describe(doc_t *d, char *out, size_t cap); /* what F5 will do; 0 if nothing */
+int  run_have(const char *what);                    /* a language's tool exists */
+void run_file(void);
+void run_build(void);
 void panel_draw(canvas_t *c, rect_t r);
 int  panel_key_raw(const input_event_t *ev); /* the terminal's keys */
 int  panel_key(const gui_event_t *e);
@@ -787,6 +794,8 @@ void terminal_run(const char *line);      /* typed into the terminal, which is s
 void terminals_close_all(void);
 void output_append(const char *s, size_t n);
 void refs_show(const char *title, const char *word);
+void panel_refs_set(const char *title, void *locs, int n); /* loc_t, kmalloc'd: the panel keeps them */
+int  cc_has_syntax_only(void);
 int  panel_terminal_focused(void);
 
 /* diag.c */
@@ -816,7 +825,8 @@ void intel_mouse(const gui_event_t *e, int id, int a);
 void editor_context_menu(int sx, int sy);
 void intel_outline(doc_t *d, void (*emit)(const char *name, const char *detail, int kind, int line, int depth, void *ctx),
                    void *ctx);
-void intel_workspace_symbols(qitem_t **items, int *n);
+void intel_workspace_symbols(qitem_t **items, int *n); /* kmalloc'd */
+const char *intel_symbol_path(int index);
 int  snippet_key(view_t *v, const gui_event_t *e);
 void snippet_edited(doc_t *d, uint32_t off, uint32_t ndel, uint32_t nins);
 uint32_t kind_icon(int kind);
@@ -912,6 +922,7 @@ void     code_cmd_toggle_side(void);
 void     code_cmd_toggle_panel(void);
 void     code_cmd_maximize_panel(void);
 extern uint64_t code_draw_ns, code_key_ns;
+void     code_bench(void);
 
 /* view.c, for the workbench */
 void view_scroll_to_y(view_t *v, rect_t track, int y, int minimap);
