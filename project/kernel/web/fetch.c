@@ -257,7 +257,7 @@ static int folder_page(const char *path, vfs_node_t *dir, http_response_t *r)
         o += (size_t)ksnprintf(h + o, cap - o, "<li><a href=\"..\">..</a></li>");
     }
     vfs_dirent_t d;
-    for (uint64_t i = 0; vfs_readdir(dir, i, &d) == VFS_OK && o + 2400 < cap && i < 4000; i++) {
+    for (uint64_t i = 0; vfs_readdir(dir, i, &d) > 0 && o + 2400 < cap && i < 4000; i++) {
         char en[600];
         escape_html(en, sizeof(en), d.name);
         const int is_dir = d.type == VFS_DIR;

@@ -104,6 +104,7 @@ struct style {
     uint8_t  display, align, list, white_space;
     uint8_t  bold, italic, underline, strike, mono, hidden, valign; /* valign: 1 sup, 2 sub */
     uint8_t  float_side;  /* 0, 1 left, 2 right: drawn in the flow, and only shrunk */
+    uint8_t  cell_valign; /* a table cell's content: 0 middle, 1 top, 2 bottom */
     int16_t  font_size;   /* px */
     int16_t  line_height; /* percent of the font size; 0: normal */
     uint32_t color;       /* 0xRRGGBB */
@@ -112,6 +113,9 @@ struct style {
     uint32_t border_color[4];
     int16_t  width, max_width, min_width, height; /* px, LEN_AUTO */
     int16_t  width_pct, max_width_pct;            /* percent, or -1 */
+    int16_t  width_add;                           /* px added to width_pct's share: calc(100% - 2rem) */
+    int16_t  max_height;                          /* px, LEN_AUTO */
+    uint8_t  clip;                                /* overflow is not visible: what is outside is not drawn */
     int16_t  text_indent;
     uint8_t  radius;
     /* Flexbox and grid. A container's: */

@@ -719,7 +719,10 @@ static void field(lctx_t *x, flow_t *f, node_t *n)
     }
     w = w > f->width ? f->width : w;
     item_t *it;
-    inline_box(x, f, IT_FIELD, w, h, h - 5, &it);
+    const char *type     = node_attr(n, "type");
+    const int   check    = n->tag == TAG_INPUT && type != NULL && (strcmp(type, "checkbox") == 0 || strcmp(type, "radio") == 0);
+    const int   baseline = check ? h - 2 : h / 2 + s->font_size * 5 / 16; /* where draw_field puts its text */
+    inline_box(x, f, IT_FIELD, w, h, baseline, &it);
     if (it != NULL) {
         it->field = n;
         it->node  = n;
@@ -849,7 +852,7 @@ static void flow(lctx_t *x, node_t *n, flow_t *f)
             break;
         }
         case TAG_IMG: image(x, f, ch); break;
-        case TAG_INPUT: case TAG_BUTTON: case TAG_SELECT: case TAG_TEXTAREA: field(x, f, ch); break;
+        case TAG_INPUT: case TAG_SELECT: case TAG_TEXTAREA: field(x, f, ch); break;
         case TAG_WBR: break;
         default: {
             const int saved = x->link;
@@ -865,20 +868,33 @@ static void flow(lctx_t *x, node_t *n, flow_t *f)
                 int w = st->width != LEN_AUTO && st->width > 0 ? st->width
                         : st->width_pct > 0                    ? f->width * st->width_pct / 100
                                                                : mx;
+                const int maxw = st->max_width != LEN_AUTO ? st->max_width
+                                 : st->max_width_pct > 0   ? f->width * st->max_width_pct / 100
+                                                           : 0;
+                w = maxw > 0 && w > maxw ? maxw : w;
+                w = st->min_width != LEN_AUTO && w < st->min_width ? st->min_width : w;
                 w = w > f->width ? f->width : w < 1 ? 1 : w;
                 const int saved_items = x->p->nitems, saved_links = x->p->nlinks;
                 const int ml0 = st->margin[3] == LEN_AUTO ? 0 : st->margin[3], mr0 = st->margin[1] == LEN_AUTO ? 0 : st->margin[1];
                 w                     = w + ml0 + mr0 > f->width ? f->width - ml0 - mr0 : w;
                 w                     = w < 1 ? 1 : w;
                 const int h           = block_at(x, ch, 0, 0, w + ml0 + mr0);
-                w += ml0 + mr0;
-                w -= ml0 + mr0; /* the box's own width; its place is wider by the margins */
+                /* Its baseline is its last line's: the lowest text laid out. */
+                int base = -1, base_y = -1;
+                for (int i = saved_items; i < x->p->nitems; i++) {
+                    const item_t *t = &x->p->items[i];
+                    if (t->kind == IT_TEXT && t->y >= base_y) {
+                        base_y = t->y;
+                        base   = t->y + t->base;
+                    }
+                }
                 x->p->nitems          = saved_items;
                 x->p->nlinks          = saved_links;
                 const int mlr = (st->margin[1] == LEN_AUTO ? 0 : st->margin[1]) + (st->margin[3] == LEN_AUTO ? 0 : st->margin[3]);
-                const int mtb = (st->margin[0] == LEN_AUTO ? 0 : st->margin[0]) + (st->margin[2] == LEN_AUTO ? 0 : st->margin[2]);
+                const int mt  = st->margin[0] == LEN_AUTO ? 0 : st->margin[0];
+                const int mtb = mt + (st->margin[2] == LEN_AUTO ? 0 : st->margin[2]);
                 item_t   *it;
-                inline_box(x, f, IT_INLINE_BLOCK, w + mlr, h + mtb, h + mtb, &it);
+                inline_box(x, f, IT_INLINE_BLOCK, w + mlr, h + mtb, base >= 0 && base <= h ? mt + base : h + mtb, &it);
                 if (it != NULL) {
                     it->field = ch; /* laid out when the line is done: its margins inside the place kept */
                 }
@@ -1016,7 +1032,14 @@ static int layout_block(void *xv, node_t *n, int left, int top, int avail, int l
     if (st->width != LEN_AUTO && st->width > 0) {
         w = st->width;
     } else if (st->width_pct > 0) {
-        w = avail * st->width_pct / 100;
+        w = avail * st->width_pct / 100 + st->width_add;
+    }
+    if (st->display == D_TABLE && st->width == LEN_AUTO && st->width_pct <= 0) {
+        /* A table with no width of its own: as wide as its contents want, if there is room. */
+        int mn, mx;
+        intrinsic_width(p, n, &mn, &mx);
+        mx = mx < mn ? mn : mx;
+        w  = mx < w ? mx : w;
     }
     int maxw = st->max_width != LEN_AUTO ? st->max_width : st->max_width_pct > 0 ? avail * st->max_width_pct / 100 : 0;
     if (maxw > 0 && w > maxw) {
@@ -1054,8 +1077,8 @@ static int layout_block(void *xv, node_t *n, int left, int top, int avail, int l
     const int is_flex = st->display == D_FLEX || (st->display == D_INLINE_BLOCK && st->flex_inside == 1);
     const int is_grid = st->display == D_GRID || (st->display == D_INLINE_BLOCK && st->flex_inside == 2);
     content_h         = -1;
-    if (n->tag == TAG_IMG || n->tag == TAG_SVG || n->tag == TAG_INPUT || n->tag == TAG_BUTTON ||
-        n->tag == TAG_SELECT || n->tag == TAG_TEXTAREA) {
+    if (n->tag == TAG_IMG || n->tag == TAG_SVG || n->tag == TAG_INPUT || n->tag == TAG_SELECT ||
+        n->tag == TAG_TEXTAREA) {
         /* A picture or a field as a block, or as a flex item: itself, on a line of its own. */
         flow_t f     = { 0 };
         f.left       = cl;
@@ -1103,6 +1126,31 @@ static int layout_block(void *xv, node_t *n, int left, int top, int avail, int l
     int h = bt + pt + content_h + pb + bb;
     if (st->height != LEN_AUTO && st->height > h && st->height < 4000) {
         h = st->height;
+    }
+    /* A box that may not grow past a height, or that clips at the one it
+     * has: what falls below it is not drawn. Scrolling inside a box is not
+     * done; its first part shows, as a box with no scroll bar would. */
+    int clip_at = -1;
+    if (st->max_height != LEN_AUTO && h > st->max_height && (st->clip || st->max_height >= 40)) {
+        h       = st->max_height;
+        clip_at = top + h;
+    } else if (st->clip && st->height != LEN_AUTO && st->height > 0 && st->height < h - bt - pb) {
+        h       = st->height;
+        clip_at = top + h;
+    }
+    if (clip_at >= 0) {
+        int o = first;
+        for (int i = first; i < p->nitems; i++) {
+            item_t *it = &p->items[i];
+            if (it->y >= clip_at) {
+                continue;
+            }
+            if (it->y + it->h > clip_at && (it->kind == IT_RECT || it->kind == IT_IMAGE)) {
+                it->h = clip_at - it->y;
+            }
+            p->items[o++] = *it;
+        }
+        p->nitems = o;
     }
     if (force > h && force < 4000) {
         h = force;
@@ -1209,8 +1257,8 @@ static void intrinsic(const page_t *pg, node_t *n, span_t *s, int depth)
             s->line = 0;
             continue;
         }
-        if (c->tag == TAG_IMG || c->tag == TAG_SVG || c->tag == TAG_INPUT || c->tag == TAG_BUTTON ||
-            c->tag == TAG_SELECT || c->tag == TAG_TEXTAREA) {
+        if (c->tag == TAG_IMG || c->tag == TAG_SVG || c->tag == TAG_INPUT || c->tag == TAG_SELECT ||
+            c->tag == TAG_TEXTAREA) {
             const int w = replaced_width(pg, c);
             s->line += w;
             s->min = w > s->min ? w : s->min;
@@ -1302,8 +1350,8 @@ static void flex_row_span(const page_t *pg, node_t *n, span_t *s, int depth)
 static void intrinsic_width(const page_t *pg, node_t *n, int *minw, int *maxw)
 {
     span_t s = { 0, 0, 0 };
-    if (n->tag == TAG_IMG || n->tag == TAG_SVG || n->tag == TAG_INPUT || n->tag == TAG_BUTTON ||
-        n->tag == TAG_SELECT || n->tag == TAG_TEXTAREA) {
+    if (n->tag == TAG_IMG || n->tag == TAG_SVG || n->tag == TAG_INPUT || n->tag == TAG_SELECT ||
+        n->tag == TAG_TEXTAREA) {
         const style_t *st   = n->style;
         const int      edge = st->padding[1] + st->padding[3] + st->border[1] + st->border[3];
         *minw = *maxw = replaced_width(pg, n) + edge;
@@ -1614,13 +1662,75 @@ static int grid_in(lctx_t *x, node_t *n, fitem_t *items, int left, int top, int 
     return y - top;
 }
 
-#define COLS_MAX 64
-#define ROWS_MAX 2048
+#define COLS_MAX  64
+#define ROWS_MAX  2048
+#define CELLS_MAX 16384
 
+/* A cell's place in the grid its table makes: rows and columns spanned,
+ * found the same way for both passes. */
 typedef struct {
     node_t *cell;
-    int     col, span;
-} cell_ref_t;
+    int     row, col, cspan, rspan;
+} place_t;
+
+/* Where every cell goes, columns taken by a rowspan from above skipped. */
+static int place_cells(node_t **rows, int nrows, place_t *out, int max, int *ncols)
+{
+    int left[COLS_MAX] = { 0 }; /* rows still taken in each column, by a cell above */
+    int n = 0;
+    *ncols = 0;
+    for (int r = 0; r < nrows; r++) {
+        int c = 0;
+        for (node_t *cell = rows[r]->first; cell != NULL && n < max; cell = cell->next) {
+            if (cell->type != NODE_ELEMENT || cell->style == NULL || cell->style->display != D_CELL) {
+                continue;
+            }
+            while (c < COLS_MAX && left[c] > 0) {
+                c++;
+            }
+            if (c >= COLS_MAX) {
+                break;
+            }
+            int cs = number_attr(cell, "colspan", 1), rs = number_attr(cell, "rowspan", 1);
+            cs     = cs < 1 ? 1 : cs > COLS_MAX - c ? COLS_MAX - c : cs;
+            rs     = rs < 1 ? 1 : rs > nrows - r ? nrows - r : rs;
+            out[n++] = (place_t){ cell, r, c, cs, rs };
+            for (int k = 0; k < cs; k++) {
+                left[c + k] = rs;
+            }
+            c += cs;
+            *ncols = c > *ncols ? c : *ncols;
+        }
+        for (int k = 0; k < COLS_MAX; k++) {
+            left[k] -= left[k] > 0;
+        }
+    }
+    return n;
+}
+
+/* The items of a cell laid out at height h, made to fill full_h: its own
+ * background and side borders stretched, its bottom border moved down, its
+ * contents placed as vertical-align says. */
+static void fit_cell(page_t *p, const node_t *cell, int first, int last, int top, int h, int full_h)
+{
+    if (full_h <= h) {
+        return;
+    }
+    const style_t *st = cell->style;
+    const int      dy = st->cell_valign == 1 ? 0 : st->cell_valign == 2 ? full_h - h : (full_h - h) / 2;
+    for (int k = first; k < last; k++) {
+        item_t *it = &p->items[k];
+        if (it->node == cell && it->kind == IT_RECT) {
+            if (it->y == top && it->h == h) {
+                it->h = full_h; /* the background, or a side border */
+            } else if (it->y == top + h - it->h && it->y > top) {
+                it->y = top + full_h - it->h; /* the bottom border */
+            }
+            continue;
+        }
+        it->y += dy;
+    }
+}
 
 static int table(lctx_t *x, node_t *tbl, int left, int top, int width)
 {
@@ -1648,61 +1758,56 @@ static int table(lctx_t *x, node_t *tbl, int left, int top, int width)
             caption = c;
         }
     }
-    int     ncols = 0;
-    span_t *col   = kzalloc(sizeof(span_t) * COLS_MAX);
-    int    *cw    = kzalloc(sizeof(int) * COLS_MAX);
-    if (col == NULL || cw == NULL) {
+    int      ncols  = 0;
+    span_t  *col    = kzalloc(sizeof(span_t) * COLS_MAX);
+    int     *cw     = kzalloc(sizeof(int) * COLS_MAX);
+    place_t *places = kmalloc(sizeof(place_t) * CELLS_MAX);
+    int     *row_y  = kmalloc(sizeof(int) * (size_t)(nrows + 1));
+    struct {
+        int first, last, top, h;
+    } *laid = kmalloc(sizeof(*laid) * CELLS_MAX);
+    if (col == NULL || cw == NULL || places == NULL || row_y == NULL || laid == NULL) {
         kfree(col);
         kfree(cw);
+        kfree(places);
+        kfree(row_y);
+        kfree(laid);
         kfree(rows);
         return 0;
     }
-    int fixed_any = 0;
-    for (int r = 0; r < nrows; r++) {
-        int c = 0;
-        for (node_t *cell = rows[r]->first; cell != NULL && c < COLS_MAX; cell = cell->next) {
-            if (cell->type != NODE_ELEMENT || cell->style == NULL || cell->style->display != D_CELL) {
-                continue;
-            }
-            int span = number_attr(cell, "colspan", 1);
-            span     = span < 1 ? 1 : span > COLS_MAX - c ? COLS_MAX - c : span;
-            span_t s = { 0, 0, 0 };
-            intrinsic(p, cell, &s, 0);
-            s.max          = s.line > s.max ? s.line : s.max;
-            const int edge = cell->style->padding[1] + cell->style->padding[3] + cell->style->border[1] + cell->style->border[3];
-            s.min += edge;
-            s.max += edge;
-            if (cell->style->width != LEN_AUTO && cell->style->width > 0) {
-                s.max     = cell->style->width > s.min ? cell->style->width : s.min;
-                fixed_any = 1;
-            } else if (cell->style->width_pct > 0) {
-                const int pw = width * cell->style->width_pct / 100;
-                s.max        = pw > s.min ? pw : s.min;
-            }
-            for (int k = 0; k < span; k++) {
-                col[c + k].min = s.min / span > col[c + k].min ? s.min / span : col[c + k].min;
-                col[c + k].max = s.max / span > col[c + k].max ? s.max / span : col[c + k].max;
-            }
-            c += span;
+    const int ncells = place_cells(rows, nrows, places, CELLS_MAX, &ncols);
+
+    /* Each column between its narrowest and widest content. */
+    for (int i = 0; i < ncells; i++) {
+        node_t   *cell = places[i].cell;
+        const int span = places[i].cspan;
+        span_t    s    = { 0, 0, 0 };
+        intrinsic(p, cell, &s, 0);
+        s.max          = s.line > s.max ? s.line : s.max;
+        const int edge = cell->style->padding[1] + cell->style->padding[3] + cell->style->border[1] + cell->style->border[3];
+        s.min += edge;
+        s.max += edge;
+        if (cell->style->width != LEN_AUTO && cell->style->width > 0) {
+            s.max = cell->style->width > s.min ? cell->style->width : s.min;
+        } else if (cell->style->width_pct > 0) {
+            const int pw = width * cell->style->width_pct / 100;
+            s.max        = pw > s.min ? pw : s.min;
         }
-        ncols = c > ncols ? c : ncols;
+        for (int k = 0; k < span; k++) {
+            const int c = places[i].col + k;
+            col[c].min  = s.min / span > col[c].min ? s.min / span : col[c].min;
+            col[c].max  = s.max / span > col[c].max ? s.max / span : col[c].max;
+        }
     }
-    (void)fixed_any;
     int sum_min = 0, sum_max = 0;
     for (int c = 0; c < ncols; c++) {
         col[c].max = col[c].max < col[c].min ? col[c].min : col[c].max;
         sum_min += col[c].min;
         sum_max += col[c].max;
     }
-    const style_t *ts = tbl->style;
-    int            tw = sum_max;
-    if (ts->width != LEN_AUTO && ts->width > 0) {
-        tw = ts->width;
-    } else if (ts->width_pct > 0) {
-        tw = width * ts->width_pct / 100;
-    }
-    tw = tw > width ? width : tw;
-    tw = tw < sum_min ? sum_min : tw;
+    /* The table's width was settled by its box (layout_block): fill it,
+     * unless what is in it cannot be that narrow. */
+    const int tw = width < sum_min ? sum_min : width;
     for (int c = 0; c < ncols; c++) {
         if (sum_max <= tw) {
             /* Room for every column's widest: what is left over, shared by width. */
@@ -1713,69 +1818,70 @@ static int table(lctx_t *x, node_t *tbl, int left, int top, int width)
             cw[c] = col[c].min;
         }
     }
+    int col_x[COLS_MAX + 1];
+    col_x[0] = left;
+    for (int c = 0; c < ncols; c++) {
+        col_x[c + 1] = col_x[c] + cw[c];
+    }
+
     int y = top;
     if (caption != NULL) {
         y += layout_block(x, caption, left, y, tw, 0);
     }
+    int at = 0; /* the next cell in places[] */
     for (int r = 0; r < nrows; r++) {
-        const int row_first = p->nitems;
-        int       row_h = 0, c = 0, cx = left;
-        int       cell_items[COLS_MAX][3]; /* first item, last, its height */
-        int       ncell = 0;
+        row_y[r]  = y;
+        int row_h = 0;
         /* The row's background, before its cells'. */
         int row_bg = -1;
         if (rows[r]->style->bg != 0 && (rows[r]->style->bg >> 24) > 0) {
             item_t *bg = add(p, IT_RECT);
             if (bg != NULL) {
                 bg->color = rows[r]->style->bg;
+                bg->node  = rows[r];
                 row_bg    = p->nitems - 1;
             }
         }
-        for (node_t *cell = rows[r]->first; cell != NULL && c < ncols; cell = cell->next) {
-            if (cell->type != NODE_ELEMENT || cell->style == NULL || cell->style->display != D_CELL) {
-                continue;
+        const int row_first = at;
+        for (; at < ncells && places[at].row == r; at++) {
+            const place_t *pl = &places[at];
+            const int      w  = col_x[pl->col + pl->cspan] - col_x[pl->col];
+            laid[at].first    = p->nitems;
+            laid[at].top      = y;
+            laid[at].h        = layout_block(x, pl->cell, col_x[pl->col], y, w, 0);
+            laid[at].last     = p->nitems;
+            if (pl->rspan == 1) {
+                row_h = laid[at].h > row_h ? laid[at].h : row_h;
             }
-            int span = number_attr(cell, "colspan", 1);
-            span     = span < 1 ? 1 : span > ncols - c ? ncols - c : span;
-            int w    = 0;
-            for (int k = 0; k < span; k++) {
-                w += cw[c + k];
-            }
-            const int first = p->nitems;
-            const int h     = layout_block(x, cell, cx, y, w, 0);
-            if (ncell < COLS_MAX) {
-                cell_items[ncell][0] = first;
-                cell_items[ncell][1] = p->nitems;
-                cell_items[ncell][2] = h;
-                ncell++;
-            }
-            row_h = h > row_h ? h : row_h;
-            cx += w;
-            c += span;
         }
-        /* Cells shorter than the row: their backgrounds stretched, their contents in the middle. */
-        for (int i = 0; i < ncell; i++) {
-            const int  dy    = (row_h - cell_items[i][2]) / 2;
-            const node_t *cell = NULL;
-            (void)cell;
-            for (int k = cell_items[i][0]; k < cell_items[i][1]; k++) {
-                item_t *it = &p->items[k];
-                if (k == cell_items[i][0] && it->kind == IT_RECT && it->y == y && it->h == cell_items[i][2]) {
-                    it->h = row_h; /* the cell's own background */
-                    continue;
-                }
-                it->y += dy;
+        /* A cell spanning down to this row: the rows it spans as tall as it, at least. */
+        for (int i = 0; i < at; i++) {
+            if (places[i].rspan > 1 && places[i].row + places[i].rspan - 1 == r) {
+                const int need = laid[i].top + laid[i].h - y;
+                row_h          = need > row_h ? need : row_h;
+            }
+        }
+        for (int i = row_first; i < at; i++) {
+            if (places[i].rspan == 1) {
+                fit_cell(p, places[i].cell, laid[i].first, laid[i].last, laid[i].top, laid[i].h, row_h);
+            }
+        }
+        for (int i = 0; i < at; i++) {
+            if (places[i].rspan > 1 && places[i].row + places[i].rspan - 1 == r) {
+                fit_cell(p, places[i].cell, laid[i].first, laid[i].last, laid[i].top, laid[i].h, y + row_h - laid[i].top);
             }
         }
         if (row_bg >= 0) {
             item_t *bg = &p->items[row_bg];
             bg->x = left, bg->y = y, bg->w = tw, bg->h = row_h;
         }
-        (void)row_first;
         y += row_h;
     }
     kfree(col);
     kfree(cw);
+    kfree(places);
+    kfree(row_y);
+    kfree(laid);
     kfree(rows);
     return y - top;
 }

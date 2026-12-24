@@ -222,10 +222,16 @@ static void add_sheet(css_t *css, load_t *l, const char *href, const char *base)
     }
     http_response_t r;
     const web_req_t q = {
-        .url = url, .site = l->r.url, .accept = "text/css,*/*;q=0.1", .max = 2u << 20, .timeout_ms = 8000, .cache = 1,
+        .url = url, .site = l->r.url, .accept = "text/css,*/*;q=0.1", .max = 4u << 20, .timeout_ms = 10000, .cache = 1,
     };
-    if (web_fetch(&q, &r) == 0 && r.status == 200 && r.body != NULL) {
+    const int e = web_fetch(&q, &r);
+    if (e == 0 && r.status == 200 && r.body != NULL) {
         css_add(css, (const char *)r.body, r.len);
+    } else {
+        /* Said on the serial line: a page that looks wrong often lost a sheet. */
+        char line[300];
+        ksnprintf(line, sizeof(line), "[web]   style sheet %.120s: %s (%d)\n", url, e != 0 ? r.error : "not 200", r.status);
+        serial_puts(line);
     }
     http_free(&r);
 }
@@ -242,7 +248,7 @@ static void sheets(css_t *css, load_t *l, node_t *n, const char *base, int *coun
             if (media == NULL || strstr(media, "print") == NULL) {
                 css_add(css, c->first->text, strlen(c->first->text));
             }
-        } else if (c->tag == TAG_LINK && *count < 16) {
+        } else if (c->tag == TAG_LINK && *count < 40) {
             const char *rel = node_attr(c, "rel"), *href = node_attr(c, "href"), *media = node_attr(c, "media");
             if (rel != NULL && strstr(rel, "stylesheet") != NULL && strstr(rel, "alternate") == NULL && href != NULL &&
                 (media == NULL || strstr(media, "print") == NULL)) {
@@ -3636,6 +3642,26 @@ static void context_menu(window_t *w, int x, int y)
     menu_open(w->frame.x + x, w->frame.y + TITLE_H + y, items, n, menu_pick, w);
 }
 
+/* What control is at (px, py) of the page: a field, or the <button> that
+ * what is there is inside - a button is a box of its own, not a field item. */
+static node_t *control_at(const page_t *p, int px, int py, int *link)
+{
+    node_t *f = NULL;
+    *link     = layout_hit(p, px, py, &f);
+    if (f == NULL) {
+        for (node_t *a = layout_node_at(p, px, py); a != NULL; a = a->parent) {
+            if (a->tag == TAG_BUTTON) {
+                f = a;
+                break;
+            }
+            if (a->tag == TAG_A && node_attr(a, "href") != NULL) {
+                break;
+            }
+        }
+    }
+    return f;
+}
+
 /* -- keys -- */
 
 /* A key into the focused text field: 1 if it was the field's. */
@@ -4136,8 +4162,11 @@ static void w_event(window_t *w, const gui_event_t *e)
             context_menu(w, e->x, e->y);
             break;
         }
-        node_t   *f    = NULL;
-        const int link = layout_hit(p, px, py, &f);
+        int     link;
+        node_t *f = control_at(p, px, py, &link);
+        if (f != NULL && f->tag == TAG_BUTTON) {
+            link = -1;
+        }
         if (f == NULL && link < 0) {
             node_t *at = layout_node_at(p, px, py);
             node_t *lt = at != NULL ? label_target(p, at) : NULL;
@@ -4225,7 +4254,8 @@ static void w_event(window_t *w, const gui_event_t *e)
             b->pressed_field = NULL;
             node_t *under = NULL;
             if (p != NULL && e->y >= top) {
-                layout_hit(p, e->x, e->y - top + b->scroll, &under);
+                int l;
+                under = control_at(p, e->x, e->y - top + b->scroll, &l);
             }
             if (under == f) {
                 activate(w, f, 0);
@@ -4561,7 +4591,10 @@ static void relayout(window_t *w, int front)
     layout_page(p, page_w(w));
     const uint64_t ms = (timer_now_ns() - t0) / 1000000;
     if (ms > 60) {
-        serial_printf("[web]   %s: laid out in %llu ms, %d items\n", b->url, (unsigned long long)ms, p->nitems);
+        char line[200];
+        ksnprintf(line, sizeof(line), "[web]   %.100s: laid out in %llu ms, %d items\n", b->url, (unsigned long long)ms,
+                  p->nitems);
+        serial_puts(line);
     }
     if (b->want_scroll < 0 && old_h > 0) {
         b->scroll      = (int)((int64_t)(-1 - b->want_scroll) * p->height / 10000);

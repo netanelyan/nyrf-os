@@ -32,7 +32,7 @@ enum {
     P_LIST_STYLE_TYPE, P_VISIBILITY, P_POSITION, P_LEFT, P_TOP, P_FLOAT, P_VERTICAL_ALIGN, P_TEXT_INDENT, P_CLIP,
     P_MARGIN_INLINE, P_PADDING_INLINE, P_MARGIN_BLOCK, P_PADDING_BLOCK, P_OPACITY, P_FLEX_DIRECTION, P_FLEX_WRAP,
     P_FLEX_FLOW, P_JUSTIFY_CONTENT, P_ALIGN_ITEMS, P_GAP, P_ROW_GAP, P_COLUMN_GAP, P_FLEX, P_FLEX_GROW, P_FLEX_SHRINK,
-    P_FLEX_BASIS, P_GRID_TEMPLATE_COLUMNS, P_CUSTOM, P_COUNT
+    P_FLEX_BASIS, P_GRID_TEMPLATE_COLUMNS, P_MAX_HEIGHT, P_OVERFLOW, P_CUSTOM, P_COUNT
 };
 
 static const struct {
@@ -66,7 +66,8 @@ static const struct {
     { "grid-gap", P_GAP }, { "row-gap", P_ROW_GAP }, { "column-gap", P_COLUMN_GAP }, { "grid-row-gap", P_ROW_GAP },
     { "grid-column-gap", P_COLUMN_GAP }, { "flex", P_FLEX }, { "flex-grow", P_FLEX_GROW },
     { "flex-shrink", P_FLEX_SHRINK }, { "flex-basis", P_FLEX_BASIS },
-    { "grid-template-columns", P_GRID_TEMPLATE_COLUMNS },
+    { "grid-template-columns", P_GRID_TEMPLATE_COLUMNS }, { "max-height", P_MAX_HEIGHT },
+    { "overflow", P_OVERFLOW }, { "overflow-y", P_OVERFLOW },
 };
 
 typedef struct decl {
@@ -468,6 +469,61 @@ static decl_t *parse_decls(css_t *c, const char *s, size_t n)
 
 /* -- @media ------------------------------------------------------------------------------------------ */
 
+static int calc_value(const char **pp, const char *e, int em, int vw, int *px, int *pct);
+
+/* Media Queries 4's ranges, spaces already out: width>=1012px,
+ * 640px<width<=1011.98px, height>500px. Width is the window's; height is
+ * taken as a laptop's, there being no one height to a scrolling page. */
+static int media_range(css_t *c, const char *f)
+{
+    const char *p = f, *e = f + strlen(f);
+    int         vals[3], ops[2], nv = 0, no = 0, feature = -1;
+    while (p < e && nv < 3) {
+        if (strncmp(p, "width", 5) == 0 || strncmp(p, "height", 6) == 0) {
+            feature = nv;
+            vals[nv++] = p[0] == 'w' ? c->vw : 700;
+            p += p[0] == 'w' ? 5 : 6;
+        } else {
+            int px, pct;
+            if (!calc_value(&p, e, 16, c->vw, &px, &pct)) {
+                return 0;
+            }
+            vals[nv++] = px;
+        }
+        if (p >= e) {
+            break;
+        }
+        /* <, <=, >, >=, = */
+        int op = 0;
+        if (*p == '<' || *p == '>') {
+            op = *p == '<' ? 1 : 3;
+            p++;
+            if (p < e && *p == '=') {
+                op++, p++;
+            }
+        } else if (*p == '=') {
+            op = 5, p++;
+        } else {
+            return 0;
+        }
+        if (no == 2) {
+            return 0;
+        }
+        ops[no++] = op;
+    }
+    if (feature < 0 || nv != no + 1) {
+        return 0;
+    }
+    for (int i = 0; i < no; i++) {
+        const int a = vals[i], b = vals[i + 1];
+        const int holds = ops[i] == 1 ? a < b : ops[i] == 2 ? a <= b : ops[i] == 3 ? a > b : ops[i] == 4 ? a >= b : a == b;
+        if (!holds) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static int media_matches(css_t *c, const char *q, size_t n)
 {
     /* A comma is "or"; within one, everything must hold. */
@@ -488,9 +544,13 @@ static int media_matches(css_t *c, const char *q, size_t n)
                 break;
             }
             if (*t == '(') {
-                const char *close = t;
-                while (close < end && *close != ')') {
-                    close++;
+                /* Its matching ')': calc(1120px - 1px) has one of its own. */
+                const char *close = t + 1;
+                for (int depth = 1; close < end; close++) {
+                    depth += *close == '(' ? 1 : *close == ')' ? -1 : 0;
+                    if (depth == 0) {
+                        break;
+                    }
                 }
                 char f[64];
                 size_t k = 0;
@@ -500,17 +560,24 @@ static int media_matches(css_t *c, const char *q, size_t n)
                     }
                 }
                 f[k] = '\0';
-                int v = 0;
-                for (const char *d = strchr(f, ':'); d != NULL && *++d >= '0' && *d <= '9';) {
-                    v = v * 10 + (*d - '0');
+                int         v  = 0, pc;
+                const char *d  = strchr(f, ':');
+                if (d != NULL) {
+                    d++;
+                    if (!calc_value(&d, f + k, 16, c->vw, &v, &pc)) {
+                        v = 0;
+                    }
                 }
-                if (strstr(f, "em") != NULL && strstr(f, "px") == NULL) {
-                    v *= 16;
-                }
-                if (strncmp(f, "min-width:", 10) == 0) {
+                if (strchr(f, '<') != NULL || strchr(f, '>') != NULL || (strchr(f, '=') != NULL && strchr(f, ':') == NULL)) {
+                    ok = media_range(c, f);
+                } else if (strncmp(f, "min-width:", 10) == 0) {
                     ok = c->vw >= v;
                 } else if (strncmp(f, "max-width:", 10) == 0) {
                     ok = c->vw <= v;
+                } else if (strncmp(f, "min-height:", 11) == 0) {
+                    ok = 700 >= v;
+                } else if (strncmp(f, "max-height:", 11) == 0) {
+                    ok = 700 <= v;
                 } else if (strncmp(f, "prefers-color-scheme:", 21) == 0) {
                     ok = strstr(f, "light") != NULL;
                 } else if (strncmp(f, "orientation:", 12) == 0) {
@@ -985,6 +1052,218 @@ uint32_t css_color(const char *s, int *ok)
     return 0;
 }
 
+/* -- calc(), min(), max(), clamp() ------------------------------------------------------------- */
+
+/* A value as px and a percentage of something not yet known, both x100;
+ * or a plain number, for * and /. */
+typedef struct {
+    int64_t px, pct;
+    int     scalar;
+} cv_t;
+
+static int calc_sum(const char **pp, const char *e, int em, int vw, cv_t *out, int depth);
+
+static void calc_space(const char **pp, const char *e)
+{
+    while (*pp < e && space(**pp)) {
+        (*pp)++;
+    }
+}
+
+static int calc_pure(const cv_t *v)
+{
+    return v->pct == 0 && !v->scalar;
+}
+
+/* min(), max() and clamp() of values with a percentage cannot be settled
+ * here: the px one is taken where there is one - min(100%, 60rem) is
+ * 60rem in a column narrower than that, which layout makes it anyway. */
+static int calc_func(const char **pp, const char *e, int em, int vw, cv_t *out, int depth, int kind)
+{
+    cv_t args[8];
+    int  n = 0;
+    for (;;) {
+        if (n == 8 || !calc_sum(pp, e, em, vw, &args[n], depth + 1)) {
+            return 0;
+        }
+        n++;
+        calc_space(pp, e);
+        if (*pp < e && **pp == ',') {
+            (*pp)++;
+            continue;
+        }
+        break;
+    }
+    if (*pp >= e || **pp != ')') {
+        return 0;
+    }
+    (*pp)++;
+    if (kind == 2 && n == 3) { /* clamp(min, value, max) */
+        cv_t v = args[1];
+        if (calc_pure(&v)) {
+            if (calc_pure(&args[0]) && v.px < args[0].px) {
+                v = args[0];
+            }
+            if (calc_pure(&args[2]) && v.px > args[2].px) {
+                v = args[2];
+            }
+        }
+        *out = v;
+        return 1;
+    }
+    int best = -1;
+    for (int i = 0; i < n; i++) {
+        if (calc_pure(&args[i]) && (best < 0 || (kind == 0 ? args[i].px < args[best].px : args[i].px > args[best].px))) {
+            best = i;
+        }
+    }
+    if (kind == 1) {
+        /* max(): a percentage wins over a smaller fixed size, as it would at most widths. */
+        for (int i = 0; i < n; i++) {
+            if (args[i].pct != 0) {
+                best = i;
+                break;
+            }
+        }
+    }
+    *out = args[best >= 0 ? best : 0];
+    return 1;
+}
+
+static int calc_atom(const char **pp, const char *e, int em, int vw, cv_t *out, int depth)
+{
+    calc_space(pp, e);
+    memset(out, 0, sizeof(*out));
+    if (*pp >= e || depth > 12) {
+        return 0;
+    }
+    const char *p = *pp;
+    if (*p == '(' || (e - p > 5 && strncmp(p, "calc(", 5) == 0)) {
+        *pp = p + (*p == '(' ? 1 : 5);
+        if (!calc_sum(pp, e, em, vw, out, depth + 1)) {
+            return 0;
+        }
+        calc_space(pp, e);
+        if (*pp < e && **pp == ')') {
+            (*pp)++;
+        }
+        return 1;
+    }
+    if (e - p > 4 && (strncmp(p, "min(", 4) == 0 || strncmp(p, "max(", 4) == 0)) {
+        *pp = p + 4;
+        return calc_func(pp, e, em, vw, out, depth, p[1] == 'i' ? 0 : 1);
+    }
+    if (e - p > 6 && strncmp(p, "clamp(", 6) == 0) {
+        *pp = p + 6;
+        return calc_func(pp, e, em, vw, out, depth, 2);
+    }
+    int iv, fv;
+    if (!num(pp, e, &iv, &fv)) {
+        return 0;
+    }
+    const int64_t x100 = (int64_t)iv * 100 + fv;
+    const char   *u    = *pp;
+    while (*pp < e && ((**pp >= 'a' && **pp <= 'z') || **pp == '%')) {
+        (*pp)++;
+    }
+    const size_t ul = (size_t)(*pp - u);
+    if (ul == 0) {
+        out->scalar = 1, out->px = x100;
+    } else if (ul == 1 && u[0] == '%') {
+        out->pct = x100;
+    } else if (ul == 2 && strncmp(u, "px", 2) == 0) {
+        out->px = x100;
+    } else if (ul == 2 && strncmp(u, "em", 2) == 0) {
+        out->px = x100 * em;
+    } else if (ul == 3 && strncmp(u, "rem", 3) == 0) {
+        out->px = x100 * 16;
+    } else if (ul == 2 && strncmp(u, "vw", 2) == 0) {
+        out->px = x100 * vw / 100;
+    } else if ((ul == 2 && strncmp(u, "vh", 2) == 0) || (ul == 3 && (strncmp(u, "dvh", 3) == 0 || strncmp(u, "svh", 3) == 0))) {
+        out->px = x100 * 7; /* a window's height, roughly: there is no one height here */
+    } else if (ul == 2 && strncmp(u, "pt", 2) == 0) {
+        out->px = x100 * 4 / 3;
+    } else if (ul == 2 && (strncmp(u, "ch", 2) == 0 || strncmp(u, "ex", 2) == 0)) {
+        out->px = x100 * em / 2;
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
+static int calc_prod(const char **pp, const char *e, int em, int vw, cv_t *out, int depth)
+{
+    if (!calc_atom(pp, e, em, vw, out, depth)) {
+        return 0;
+    }
+    for (;;) {
+        calc_space(pp, e);
+        if (*pp >= e || (**pp != '*' && **pp != '/')) {
+            return 1;
+        }
+        const char op = *(*pp)++;
+        cv_t       r;
+        if (!calc_atom(pp, e, em, vw, &r, depth)) {
+            return 0;
+        }
+        if (op == '*') {
+            const cv_t *num_side = r.scalar ? &r : out->scalar ? out : NULL;
+            if (num_side == NULL) {
+                return 0;
+            }
+            const cv_t v = num_side == &r ? *out : r;
+            out->px      = v.px * num_side->px / 100;
+            out->pct     = v.pct * num_side->px / 100;
+            out->scalar  = v.scalar;
+        } else {
+            if (!r.scalar || r.px == 0) {
+                return 0;
+            }
+            out->px  = out->px * 100 / r.px;
+            out->pct = out->pct * 100 / r.px;
+        }
+    }
+}
+
+static int calc_sum(const char **pp, const char *e, int em, int vw, cv_t *out, int depth)
+{
+    if (!calc_prod(pp, e, em, vw, out, depth)) {
+        return 0;
+    }
+    for (;;) {
+        calc_space(pp, e);
+        if (*pp >= e || (**pp != '+' && **pp != '-')) {
+            return 1;
+        }
+        const char op = *(*pp)++;
+        cv_t       r;
+        if (!calc_prod(pp, e, em, vw, &r, depth)) {
+            return 0;
+        }
+        out->px += op == '+' ? r.px : -r.px;
+        out->pct += op == '+' ? r.pct : -r.pct;
+        out->scalar = out->scalar && r.scalar;
+    }
+}
+
+/* A calc()-like value at *pp: 1 and its px and percent (whole numbers) if it is one. */
+static int calc_value(const char **pp, const char *e, int em, int vw, int *px, int *pct)
+{
+    cv_t v;
+    if (!calc_atom(pp, e, em, vw, &v, 0)) {
+        return 0;
+    }
+    *px  = (int)(v.px / 100);
+    *pct = (int)(v.pct / 100);
+    return 1;
+}
+
+static int is_calc(const char *v)
+{
+    return strncmp(v, "calc(", 5) == 0 || strncmp(v, "min(", 4) == 0 || strncmp(v, "max(", 4) == 0 ||
+           strncmp(v, "clamp(", 6) == 0;
+}
+
 /* A length in px: em of em_base, rem of 16, % of pct_base (or -1: not a
  * percentage, flagged in *pct). ok 0 if it is none. */
 static int length(const char **pp, const char *e, int em_base, int pct_base, int vw, int *pct, int *ok)
@@ -1001,6 +1280,21 @@ static int length(const char **pp, const char *e, int em_base, int pct_base, int
         *pp += 4;
         *ok = 2;
         return LEN_AUTO;
+    }
+    if (is_calc(*pp)) {
+        int px, pc;
+        if (!calc_value(pp, e, em_base, vw, &px, &pc)) {
+            return 0;
+        }
+        *ok = 1;
+        if (pc != 0 && pct_base >= 0) {
+            return px + pc * pct_base / 100;
+        }
+        if (pc != 0 && px == 0 && pct != NULL) {
+            *pct = pc;
+            return 0;
+        }
+        return px;
     }
     if (!num(pp, e, &iv, &fv)) {
         return 0;
@@ -1141,7 +1435,7 @@ static int has_word(const char *v, const char *w)
     return strstr(v, w) != NULL;
 }
 
-static void font_size_of(style_t *s, const style_t *parent, const char *v)
+static void font_size_of(style_t *s, const style_t *parent, const char *v, int vw)
 {
     static const struct {
         const char *k;
@@ -1163,12 +1457,8 @@ static void font_size_of(style_t *s, const style_t *parent, const char *v)
         return;
     }
     int         ok, pct;
-    const char *p = v;
-    if (strncmp(v, "clamp(", 6) == 0 || strncmp(v, "max(", 4) == 0 || strncmp(v, "min(", 4) == 0 ||
-        strncmp(v, "calc(", 5) == 0) {
-        p = strchr(v, '(') + 1; /* the first term is the usual answer */
-    }
-    const int px = length(&p, v + strlen(v), parent->font_size, parent->font_size, 1000, &pct, &ok);
+    const char *p  = v;
+    const int   px = length(&p, v + strlen(v), parent->font_size, parent->font_size, vw, &pct, &ok);
     if (ok == 1 && px > 0) {
         s->font_size = (int16_t)(px < 6 ? 6 : px > 120 ? 120 : px);
     }
@@ -1408,7 +1698,7 @@ static void apply(css_t *c, style_t *s, const style_t *parent, int prop, const c
         s->mono = has_word(v, "mono") || has_word(v, "courier") || has_word(v, "consolas") || has_word(v, "menlo");
         break;
     }
-    case P_FONT_SIZE: font_size_of(s, parent, v); break;
+    case P_FONT_SIZE: font_size_of(s, parent, v, c->vw); break;
     case P_FONT_WEIGHT: {
         int w = 400;
         if (strcmp(v, "bold") == 0 || strcmp(v, "bolder") == 0) {
@@ -1495,10 +1785,29 @@ static void apply(css_t *c, style_t *s, const style_t *parent, int prop, const c
     }
     case P_WIDTH: case P_MAX_WIDTH: case P_MIN_WIDTH: case P_HEIGHT: {
         const char *p = v;
-        if (strncmp(v, "calc(", 5) == 0 || strncmp(v, "min(", 4) == 0 || strncmp(v, "max(", 4) == 0 ||
-            strncmp(v, "fit-content", 11) == 0 || strncmp(v, "max-content", 11) == 0 || strncmp(v, "100%", 4) == 0) {
+        if (strncmp(v, "fit-content", 11) == 0 || strncmp(v, "max-content", 11) == 0 ||
+            strncmp(v, "min-content", 11) == 0) {
             if (prop == P_WIDTH) {
                 s->width = LEN_AUTO, s->width_pct = -1;
+            }
+            break;
+        }
+        if (is_calc(v)) {
+            int px, pc;
+            if (!calc_value(&p, e, em, c->vw, &px, &pc)) {
+                break;
+            }
+            if (prop == P_WIDTH) {
+                s->width     = pc != 0 ? LEN_AUTO : clamp16(px);
+                s->width_pct = (int16_t)(pc != 0 ? pc : -1);
+                s->width_add = clamp16(pc != 0 ? px : 0);
+            } else if (prop == P_MAX_WIDTH) {
+                s->max_width     = pc != 0 ? LEN_AUTO : clamp16(px);
+                s->max_width_pct = (int16_t)(pc != 0 ? pc : -1);
+            } else if (prop == P_MIN_WIDTH) {
+                s->min_width = pc != 0 ? LEN_AUTO : clamp16(px);
+            } else if (pc == 0) {
+                s->height = clamp16(px);
             }
             break;
         }
@@ -1515,6 +1824,7 @@ static void apply(css_t *c, style_t *s, const style_t *parent, int prop, const c
         if (prop == P_WIDTH) {
             s->width     = ok == 2 || pct >= 0 ? LEN_AUTO : clamp16(l);
             s->width_pct = (int16_t)(ok == 1 && pct >= 0 ? pct : -1);
+            s->width_add = 0;
             x->w1        = ok == 1 && pct < 0 && l <= 1;
         } else if (prop == P_MAX_WIDTH) {
             s->max_width     = pct >= 0 || ok == 2 ? LEN_AUTO : clamp16(l);
@@ -1527,6 +1837,17 @@ static void apply(css_t *c, style_t *s, const style_t *parent, int prop, const c
         }
         break;
     }
+    case P_MAX_HEIGHT: {
+        const char *p = v;
+        const int   l = length(&p, e, em, -1, c->vw, &pct, &ok);
+        s->max_height = ok == 1 && pct < 0 && l > 0 ? clamp16(l) : LEN_AUTO;
+        break;
+    }
+    case P_OVERFLOW:
+        /* overflow: hidden auto; the second word is overflow-y's. */
+        s->clip = strstr(v, "hidden") != NULL || strstr(v, "auto") != NULL || strstr(v, "scroll") != NULL ||
+                  strstr(v, "clip") != NULL;
+        break;
     case P_LINE_HEIGHT: {
         if (strcmp(v, "normal") == 0) {
             s->line_height = 0;
@@ -1599,7 +1920,10 @@ static void apply(css_t *c, style_t *s, const style_t *parent, int prop, const c
         break;
     case P_FLOAT: s->float_side = strcmp(v, "left") == 0 ? 1 : strcmp(v, "right") == 0 ? 2 : 0; break;
     case P_VERTICAL_ALIGN:
-        s->valign = strcmp(v, "super") == 0 ? 1 : strcmp(v, "sub") == 0 ? 2 : 0;
+        s->valign      = strcmp(v, "super") == 0 ? 1 : strcmp(v, "sub") == 0 ? 2 : 0;
+        s->cell_valign = strcmp(v, "top") == 0 || strcmp(v, "baseline") == 0 || strcmp(v, "text-top") == 0 ? 1
+                         : strcmp(v, "bottom") == 0 || strcmp(v, "text-bottom") == 0                   ? 2
+                                                                                                        : 0;
         break;
     case P_TEXT_INDENT: {
         const char *p = v;
@@ -1793,8 +2117,22 @@ static void defaults(style_t *s, const node_t *n, const style_t *parent)
             s->underline = 1;
         }
         break;
-    case TAG_IMG: case TAG_SVG: case TAG_INPUT: case TAG_BUTTON: case TAG_SELECT: case TAG_TEXTAREA:
+    case TAG_IMG: case TAG_SVG: case TAG_INPUT: case TAG_SELECT: case TAG_TEXTAREA:
         s->display = D_INLINE_BLOCK;
+        break;
+    case TAG_BUTTON:
+        /* A box its contents - an icon, words - are laid out in, dressed as
+         * the browser dresses one; a page's rules restyle it as they like. */
+        s->display   = D_INLINE_BLOCK;
+        s->font_size = (int16_t)(f * 13 / 16 < 11 ? 11 : f * 13 / 16);
+        s->align     = AL_CENTER;
+        s->bg        = 0xFFF1F2F5;
+        s->radius    = 6;
+        s->padding[0] = s->padding[2] = 4;
+        s->padding[1] = s->padding[3] = 10;
+        for (int i = 0; i < 4; i++) {
+            s->border[i] = 1, s->border_color[i] = 0xFFC3C7D0;
+        }
         break;
     default: break;
     }
@@ -1885,8 +2223,9 @@ static void attributes(css_t *c, style_t *s, const node_t *n, const style_t *par
                 s->border[i] = 1, s->border_color[i] = 0xFFC0C4CC;
             }
         }
-        if ((v = node_attr(n, "valign")) != NULL) {
-            (void)v;
+        /* valign, the cell's own or its row's. */
+        if ((v = node_attr(n, "valign")) != NULL || (n->parent != NULL && (v = node_attr(n->parent, "valign")) != NULL)) {
+            s->cell_valign = has_word(v, "top") || has_word(v, "baseline") ? 1 : has_word(v, "bottom") ? 2 : 0;
         }
         if (node_attr(n, "nowrap") != NULL) {
             s->white_space = WS_NOWRAP;
@@ -1953,7 +2292,7 @@ static void style_node(css_t *c, node_t *n, const style_t *parent, const var_t *
     s->underline   = parent->underline; /* text-decoration paints through descendants */
     s->strike      = parent->strike;
     s->display     = D_INLINE;
-    s->width = s->max_width = s->min_width = s->height = LEN_AUTO;
+    s->width = s->max_width = s->min_width = s->height = s->max_height = LEN_AUTO;
     s->width_pct = s->max_width_pct = -1;
     s->shrink    = 1;
     s->basis     = LEN_AUTO;

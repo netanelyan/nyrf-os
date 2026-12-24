@@ -536,6 +536,9 @@ static void zooms_load(void)
         }
         *e        = '\0';
         char *tab = strchr(line, '\t');
+        if (tab == NULL) {
+            tab = strchr(line, ' '); /* written by hand, perhaps */
+        }
         if (tab != NULL) {
             *tab  = '\0';
             int v = 0;
