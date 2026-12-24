@@ -2520,13 +2520,30 @@ static void draw_item(canvas_t *c, web_t *b, page_t *p, const item_t *it, int dy
 {
     const int x = it->x, y = it->y - dy;
     switch (it->kind) {
-    case IT_RECT:
-        if (it->radius > 0 && it->w > 2 * it->radius && it->h > 2 * it->radius) {
-            gfx_rrect(c, x, y, it->w, it->h, it->radius, argb(it->color));
+    case IT_RECT: {
+        const int r = it->radius > 0 && it->w > 2 * it->radius && it->h > 2 * it->radius ? it->radius : 0;
+        if (it->color2 != 0) {
+            /* A gradient, top to bottom. */
+            if (r > 0) {
+                gfx_rrect_gradient(c, x, y, it->w, it->h, r, argb(it->color), argb(it->color2));
+            } else {
+                gfx_gradient(c, x, y, it->w, it->h, argb(it->color), argb(it->color2));
+            }
+        } else if (r > 0) {
+            gfx_rrect(c, x, y, it->w, it->h, r, argb(it->color));
         } else {
             gfx_fill(c, x, y, it->w, it->h, argb(it->color));
         }
         break;
+    }
+    case IT_BORDER: {
+        /* A border with round corners: a stroke for each pixel of its width. */
+        for (int i = 0; i < it->size && it->w > 2 * i + 2 && it->h > 2 * i + 2; i++) {
+            const int r = it->radius - i > 0 ? it->radius - i : 0;
+            gfx_rrect_stroke(c, x + i, y + i, it->w - 2 * i, it->h - 2 * i, r, argb(it->color));
+        }
+        break;
+    }
     case IT_TEXT: {
         const int      hover = it->link >= 0 && it->link == b->hover_link;
         const uint32_t col   = GFX_RGB(it->color);

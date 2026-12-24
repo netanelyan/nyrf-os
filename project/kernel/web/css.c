@@ -32,7 +32,8 @@ enum {
     P_LIST_STYLE_TYPE, P_VISIBILITY, P_POSITION, P_LEFT, P_TOP, P_FLOAT, P_VERTICAL_ALIGN, P_TEXT_INDENT, P_CLIP,
     P_MARGIN_INLINE, P_PADDING_INLINE, P_MARGIN_BLOCK, P_PADDING_BLOCK, P_OPACITY, P_FLEX_DIRECTION, P_FLEX_WRAP,
     P_FLEX_FLOW, P_JUSTIFY_CONTENT, P_ALIGN_ITEMS, P_GAP, P_ROW_GAP, P_COLUMN_GAP, P_FLEX, P_FLEX_GROW, P_FLEX_SHRINK,
-    P_FLEX_BASIS, P_GRID_TEMPLATE_COLUMNS, P_MAX_HEIGHT, P_OVERFLOW, P_CUSTOM, P_COUNT
+    P_FLEX_BASIS, P_GRID_TEMPLATE_COLUMNS, P_MAX_HEIGHT, P_OVERFLOW, P_TEXT_TRANSFORM, P_BACKGROUND_IMAGE, P_CONTENT,
+    P_ALL, P_RIGHT, P_BOTTOM, P_CLEAR, P_INSET, P_CUSTOM, P_COUNT
 };
 
 static const struct {
@@ -67,7 +68,9 @@ static const struct {
     { "grid-column-gap", P_COLUMN_GAP }, { "flex", P_FLEX }, { "flex-grow", P_FLEX_GROW },
     { "flex-shrink", P_FLEX_SHRINK }, { "flex-basis", P_FLEX_BASIS },
     { "grid-template-columns", P_GRID_TEMPLATE_COLUMNS }, { "max-height", P_MAX_HEIGHT },
-    { "overflow", P_OVERFLOW }, { "overflow-y", P_OVERFLOW },
+    { "overflow", P_OVERFLOW }, { "overflow-y", P_OVERFLOW }, { "text-transform", P_TEXT_TRANSFORM },
+    { "background-image", P_BACKGROUND_IMAGE }, { "content", P_CONTENT }, { "all", P_ALL },
+    { "right", P_RIGHT }, { "bottom", P_BOTTOM }, { "clear", P_CLEAR }, { "inset", P_INSET },
 };
 
 typedef struct decl {
@@ -87,6 +90,9 @@ typedef struct {
     } attr[2];
     int     nattr;
     uint8_t first, last, link, root;
+    uint8_t first_type, last_type, only, empty;
+    uint8_t nth_kind;     /* 1 nth-child, 2 nth-last-child, 3 nth-of-type, 4 nth-last-of-type */
+    int16_t nth_a, nth_b; /* an+b */
     uint8_t not_kind; /* :not() of one simple selector: 1 tag, 2 class, 3 id, 4 attribute */
     const char *not_value;
     uint8_t comb; /* to the part on the left: ' ', '>', '+', '~' */
@@ -95,6 +101,7 @@ typedef struct {
 typedef struct rule {
     part_t      *parts;
     int          nparts;
+    uint8_t      pseudo; /* 1 ::before, 2 ::after: the rule styles generated content */
     uint32_t     spec, order;
     decl_t      *decls;
     struct rule *next;
@@ -109,6 +116,7 @@ struct css {
     rule_t  *bucket[BUCKETS];
     rule_t  *universal;
     uint32_t order;
+    uint8_t  pseudo; /* the selector being read ends in ::before (1) or ::after (2) */
 };
 
 /* Custom properties, inherited: each element's on top of its parent's. */
@@ -253,14 +261,84 @@ static int compound(css_t *c, const char **pp, const char *e, part_t *pt, uint32
             *spec += 256, any = 1;
         } else if (*p == ':') {
             p++;
-            if (p < e && *p == ':') {
-                return 0; /* a pseudo-element: generated content is not drawn */
-            }
+            const int two = p < e && *p == ':';
+            p += two;
             const char *name = ident(c, &p, e, 1);
             if (name == NULL) {
                 return 0;
             }
-            if (strcmp(name, "first-child") == 0) {
+            if (strcmp(name, "before") == 0 || strcmp(name, "after") == 0) {
+                /* Generated content: only at the end of a selector. */
+                while (p < e && space(*p)) {
+                    p++;
+                }
+                if (p < e) {
+                    return 0;
+                }
+                pt->not_kind = 0;
+                *pp          = p;
+                c->pseudo    = name[0] == 'b' ? 1 : 2;
+                return 1;
+            }
+            if (two) {
+                return 0; /* ::marker, ::placeholder, ::selection */
+            }
+            if (strcmp(name, "first-of-type") == 0) {
+                pt->first_type = 1;
+            } else if (strcmp(name, "last-of-type") == 0) {
+                pt->last_type = 1;
+            } else if (strcmp(name, "only-child") == 0) {
+                pt->only = 1;
+            } else if (strcmp(name, "empty") == 0) {
+                pt->empty = 1;
+            } else if ((strcmp(name, "nth-child") == 0 || strcmp(name, "nth-last-child") == 0 ||
+                        strcmp(name, "nth-of-type") == 0 || strcmp(name, "nth-last-of-type") == 0) &&
+                       p < e && *p == '(') {
+                /* an+b, odd, even */
+                pt->nth_kind = name[4] == 'c' ? 1 : name[4] == 'l' ? (name[9] == 'c' ? 2 : 4) : 3;
+                p++;
+                char   buf[24];
+                size_t k = 0;
+                while (p < e && *p != ')' && k + 1 < sizeof(buf)) {
+                    if (!space(*p)) {
+                        buf[k++] = lower(*p);
+                    }
+                    p++;
+                }
+                buf[k] = '\0';
+                if (p >= e || strstr(buf, " of ") != NULL) {
+                    return 0;
+                }
+                p++;
+                int a = 0, b = 0;
+                if (strcmp(buf, "odd") == 0) {
+                    a = 2, b = 1;
+                } else if (strcmp(buf, "even") == 0) {
+                    a = 2, b = 0;
+                } else {
+                    const char *q = buf, *nn = strchr(buf, 'n');
+                    if (nn != NULL) {
+                        const int sign = *q == '-' ? -1 : 1;
+                        q += *q == '-' || *q == '+';
+                        a = q == nn ? 1 : 0;
+                        while (q < nn && *q >= '0' && *q <= '9') {
+                            a = a * 10 + (*q++ - '0');
+                        }
+                        a *= sign;
+                        q = nn + 1;
+                    }
+                    const int sign = *q == '-' ? -1 : 1;
+                    q += *q == '-' || *q == '+';
+                    while (*q >= '0' && *q <= '9') {
+                        b = b * 10 + (*q++ - '0');
+                    }
+                    b *= sign;
+                }
+                pt->nth_a = (int16_t)a;
+                pt->nth_b = (int16_t)b;
+                *spec += 256, any = 1;
+                continue;
+            } else if (strcmp(name, "first-child") == 0) {
                 pt->first = 1;
             } else if (strcmp(name, "last-child") == 0) {
                 pt->last = 1;
@@ -334,6 +412,7 @@ static void add_rule(css_t *c, const char *sel, size_t n, decl_t *decls)
     uint32_t    spec = 0;
     const char *p = sel, *e = sel + n;
     uint8_t     comb = 0;
+    c->pseudo         = 0;
     while (p < e) {
         while (p < e && space(*p)) {
             p++;
@@ -371,6 +450,7 @@ static void add_rule(css_t *c, const char *sel, size_t n, decl_t *decls)
     r->spec   = spec;
     r->order  = c->order++;
     r->decls  = decls;
+    r->pseudo = c->pseudo;
     const part_t *k = &ps[np - 1];
     rule_t      **slot;
     if (k->id != NULL) {
@@ -802,6 +882,42 @@ static int match_part(const part_t *pt, const node_t *n)
     }
     if (pt->first && prev_element(n) != NULL) {
         return 0;
+    }
+    if (pt->first_type || pt->last_type || pt->only || pt->nth_kind || pt->empty) {
+        if (pt->empty) {
+            for (const node_t *ch = n->first; ch != NULL; ch = ch->next) {
+                if (ch->type == NODE_ELEMENT || (ch->text != NULL && ch->text[0] != '\0')) {
+                    return 0;
+                }
+            }
+        }
+        /* Where it stands among its siblings: all of them, and those of its type. */
+        int before = 0, after = 0, before_t = 0, after_t = 0, seen = 0;
+        for (const node_t *s = n->parent != NULL ? n->parent->first : n; s != NULL; s = s->next) {
+            if (s == n) {
+                seen = 1;
+                continue;
+            }
+            if (s->type != NODE_ELEMENT || (s->name != NULL && s->name[0] == ':')) {
+                continue;
+            }
+            const int same = strcmp(s->name, n->name) == 0;
+            if (!seen) {
+                before++, before_t += same;
+            } else {
+                after++, after_t += same;
+            }
+        }
+        if ((pt->first_type && before_t > 0) || (pt->last_type && after_t > 0) || (pt->only && (before || after))) {
+            return 0;
+        }
+        if (pt->nth_kind) {
+            const int k = pt->nth_kind == 1 ? before + 1 : pt->nth_kind == 2 ? after + 1 : pt->nth_kind == 3 ? before_t + 1 : after_t + 1;
+            const int a = pt->nth_a, b = pt->nth_b;
+            if (a == 0 ? k != b : (k - b) % a != 0 || (k - b) / a < 0) {
+                return 0;
+            }
+        }
     }
     if (pt->last) {
         for (const node_t *s = n->next; s != NULL; s = s->next) {
@@ -1464,13 +1580,138 @@ static void font_size_of(style_t *s, const style_t *parent, const char *v, int v
     }
 }
 
+/* inherit, initial, unset and revert. An inherited property takes its
+ * parent's for all but initial; the others are reset, or for inherit the
+ * parent's. revert keeps the browser's own, already in place. all: does
+ * the boxes' part of it, what pages mean when they reset a button. */
+static void keyword(style_t *s, const style_t *parent, int prop, const char *v)
+{
+    const int inherit = strcmp(v, "inherit") == 0, initial = strcmp(v, "initial") == 0, revert = strcmp(v, "revert") == 0;
+    if (revert) {
+        return;
+    }
+    switch (prop) {
+    case P_COLOR: s->color = initial ? 0x1D2027 : parent->color; break;
+    case P_FONT:
+    case P_FONT_SIZE:
+        s->font_size = initial ? 16 : parent->font_size;
+        if (prop == P_FONT) {
+            s->bold = initial ? 0 : parent->bold, s->italic = initial ? 0 : parent->italic, s->mono = initial ? 0 : parent->mono;
+            s->line_height = initial ? 0 : parent->line_height;
+        }
+        break;
+    case P_FONT_WEIGHT: s->bold = initial ? 0 : parent->bold; break;
+    case P_FONT_STYLE: s->italic = initial ? 0 : parent->italic; break;
+    case P_FONT_FAMILY: s->mono = initial ? 0 : parent->mono; break;
+    case P_TEXT_ALIGN: s->align = initial ? AL_LEFT : parent->align; break;
+    case P_LINE_HEIGHT: s->line_height = initial ? 0 : parent->line_height; break;
+    case P_WHITE_SPACE: s->white_space = initial ? WS_NORMAL : parent->white_space; break;
+    case P_TEXT_TRANSFORM: s->transform = initial ? 0 : parent->transform; break;
+    case P_VISIBILITY: s->hidden = initial ? 0 : parent->hidden; break;
+    case P_BACKGROUND:
+    case P_BACKGROUND_COLOR:
+        s->bg  = inherit ? parent->bg : 0;
+        s->bg2 = inherit ? parent->bg2 : 0;
+        break;
+    case P_PADDING:
+    case P_MARGIN:
+    case P_BORDER:
+        for (int i = 0; i < 4; i++) {
+            int16_t *box = prop == P_PADDING ? s->padding : prop == P_MARGIN ? s->margin : s->border;
+            box[i]       = inherit ? (prop == P_PADDING ? parent->padding[i] : prop == P_MARGIN ? parent->margin[i] : parent->border[i]) : 0;
+        }
+        break;
+    case P_ALL:
+        s->bg = s->bg2 = 0;
+        s->radius      = 0;
+        for (int i = 0; i < 4; i++) {
+            s->padding[i] = s->margin[i] = s->border[i] = 0;
+        }
+        s->font_size = parent->font_size, s->bold = parent->bold, s->color = parent->color, s->align = parent->align;
+        if (initial) {
+            s->display = D_INLINE;
+        }
+        break;
+    default: break;
+    }
+}
+
+/* linear-gradient(...): its first and last colours, top to bottom; a
+ * gradient across, or a radial one, as their mean. 1 if it is one. */
+static int gradient(const char *v, uint32_t *top, uint32_t *bottom)
+{
+    const int radial = strstr(v, "radial-gradient(") != NULL || strstr(v, "conic-gradient(") != NULL;
+    const char *g    = strstr(v, "linear-gradient(");
+    g                = g != NULL ? g : strstr(v, "radial-gradient(");
+    g                = g != NULL ? g : strstr(v, "conic-gradient(");
+    if (g == NULL) {
+        return 0;
+    }
+    g = strchr(g, '(') + 1;
+    uint32_t cols[8];
+    int      n = 0, across = 0, up = 0, depth = 0;
+    for (const char *a = g; *a != '\0' && depth >= 0 && n < 8;) {
+        while (*a == ' ') {
+            a++;
+        }
+        const char *ae = a;
+        while (*ae != '\0' && !(depth == 0 && (*ae == ',' || *ae == ')'))) {
+            depth += *ae == '(' ? 1 : *ae == ')' ? -1 : 0;
+            ae++;
+        }
+        char   arg[96];
+        size_t k = (size_t)(ae - a) < sizeof(arg) - 1 ? (size_t)(ae - a) : sizeof(arg) - 1;
+        memcpy(arg, a, k);
+        arg[k] = '\0';
+        if (strncmp(arg, "to ", 3) == 0 || strstr(arg, "deg") != NULL || strstr(arg, "turn") != NULL) {
+            across = strstr(arg, "right") != NULL || strstr(arg, "left") != NULL || strncmp(arg, "90deg", 5) == 0 ||
+                     strncmp(arg, "270deg", 6) == 0;
+            up = strstr(arg, "top") != NULL || strncmp(arg, "0deg", 4) == 0 || strncmp(arg, "360deg", 6) == 0;
+        } else {
+            /* A colour stop: the colour, and perhaps where. */
+            char  *sp = arg;
+            int    paren = 0;
+            while (*sp != '\0' && (paren > 0 || *sp != ' ')) {
+                paren += *sp == '(' ? 1 : *sp == ')' ? -1 : 0;
+                sp++;
+            }
+            *sp = '\0';
+            int            ok;
+            const uint32_t col = css_color(arg, &ok);
+            if (ok) {
+                cols[n++] = col;
+            }
+        }
+        if (*ae != ',') {
+            break;
+        }
+        a = ae + 1;
+    }
+    if (n == 0) {
+        return 0;
+    }
+    uint32_t a = cols[0], b = cols[n - 1];
+    if (up) {
+        const uint32_t t = a;
+        a                = b, b = t;
+    }
+    if (across || radial) {
+        const uint32_t m = ((a >> 1) & 0x7F7F7F7Fu) + ((b >> 1) & 0x7F7F7F7Fu);
+        a = b = m;
+    }
+    *top    = a;
+    *bottom = b;
+    return 1;
+}
+
 static void apply(css_t *c, style_t *s, const style_t *parent, int prop, const char *v, extra_t *x)
 {
     int         ok, pct;
     const char *e  = v + strlen(v);
     const int   em = s->font_size;
-    if (strcmp(v, "inherit") == 0) {
-        return; /* inherited ones are inherited already; the rest stay */
+    if (strcmp(v, "inherit") == 0 || strcmp(v, "initial") == 0 || strcmp(v, "unset") == 0 || strcmp(v, "revert") == 0) {
+        keyword(s, parent, prop, v);
+        return;
     }
     switch (prop) {
     case P_DISPLAY:
@@ -1647,11 +1888,24 @@ static void apply(css_t *c, style_t *s, const style_t *parent, int prop, const c
         }
         break;
     }
+    case P_BACKGROUND_IMAGE:
     case P_BACKGROUND:
     case P_BACKGROUND_COLOR: {
         if (strcmp(v, "none") == 0) {
-            s->bg = 0;
+            if (prop != P_BACKGROUND_IMAGE) {
+                s->bg = 0;
+            }
+            s->bg2 = 0;
             break;
+        }
+        uint32_t gt, gb;
+        if (prop != P_BACKGROUND_COLOR && gradient(v, &gt, &gb)) {
+            s->bg  = gt;
+            s->bg2 = gt != gb ? gb : 0;
+            break;
+        }
+        if (prop == P_BACKGROUND_IMAGE) {
+            break; /* url(): pictures behind boxes are not drawn */
         }
         /* The colour among the shorthand's words, if there is one. */
         const char *p = v;
@@ -1837,6 +2091,9 @@ static void apply(css_t *c, style_t *s, const style_t *parent, int prop, const c
         }
         break;
     }
+    case P_TEXT_TRANSFORM:
+        s->transform = strcmp(v, "uppercase") == 0 ? 1 : strcmp(v, "lowercase") == 0 ? 2 : strcmp(v, "capitalize") == 0 ? 3 : 0;
+        break;
     case P_MAX_HEIGHT: {
         const char *p = v;
         const int   l = length(&p, e, em, -1, c->vw, &pct, &ok);
@@ -1898,16 +2155,37 @@ static void apply(css_t *c, style_t *s, const style_t *parent, int prop, const c
         }
         break;
     case P_VISIBILITY: s->hidden = strcmp(v, "hidden") == 0 || strcmp(v, "collapse") == 0; break;
-    case P_POSITION: x->pos_abs = strcmp(v, "absolute") == 0 || strcmp(v, "fixed") == 0; break;
+    case P_POSITION:
+        x->pos_abs  = strcmp(v, "absolute") == 0 || strcmp(v, "fixed") == 0;
+        s->position = strcmp(v, "relative") == 0 ? POS_RELATIVE : strcmp(v, "absolute") == 0 ? POS_ABSOLUTE
+                      : strcmp(v, "fixed") == 0  ? POS_FIXED     : strcmp(v, "sticky") == 0   ? POS_STICKY
+                                                                                              : POS_STATIC;
+        break;
     case P_LEFT:
-    case P_TOP: {
+    case P_TOP:
+    case P_RIGHT:
+    case P_BOTTOM: {
         const char *p = v;
         const int   l = length(&p, e, em, -1, c->vw, &pct, &ok);
-        if (ok == 1 && pct < 0 && l <= -500) {
+        if ((prop == P_LEFT || prop == P_TOP) && ok == 1 && pct < 0 && l <= -500) {
             x->hidden_off = 1; /* moved off the page: hidden, for screen readers only */
+        }
+        const int side = prop == P_TOP ? 0 : prop == P_RIGHT ? 1 : prop == P_BOTTOM ? 2 : 3;
+        /* A percentage is of a box not known here: 0% is 0, the rest left alone. */
+        s->inset[side] = ok == 1 && (pct < 0 || pct == 0) ? clamp16(pct == 0 ? 0 : l) : LEN_AUTO;
+        break;
+    }
+    case P_INSET: {
+        int16_t box[4] = { LEN_AUTO, LEN_AUTO, LEN_AUTO, LEN_AUTO };
+        set_box(box, v, em, c->vw, 1);
+        for (int i = 0; i < 4; i++) {
+            s->inset[i] = box[i];
         }
         break;
     }
+    case P_CLEAR:
+        s->clear = strcmp(v, "left") == 0 ? 1 : strcmp(v, "right") == 0 ? 2 : strcmp(v, "both") == 0 ? 3 : 0;
+        break;
     case P_CLIP:
         if (strstr(v, "rect(0") != NULL || strstr(v, "rect(1px") != NULL) {
             x->hidden_off = 1;
@@ -2243,10 +2521,10 @@ typedef struct {
 
 #define HITS_MAX 384
 
-static void collect(rule_t *list, const node_t *n, hit_t *hits, int *nh)
+static void collect(rule_t *list, const node_t *n, hit_t *hits, int *nh, int pseudo)
 {
     for (rule_t *r = list; r != NULL; r = r->next) {
-        if (*nh < HITS_MAX && matches(r->parts, r->nparts - 1, n, 64)) {
+        if (r->pseudo == pseudo && *nh < HITS_MAX && matches(r->parts, r->nparts - 1, n, 64)) {
             int dup = 0;
             for (int i = 0; i < *nh && !dup; i++) {
                 dup = hits[i].r == r;
@@ -2271,14 +2549,60 @@ static void sort_hits(hit_t *h, int n)
     }
 }
 
-static void style_node(css_t *c, node_t *n, const style_t *parent, const var_t *pvars, hit_t *hits)
+/* The rules for n - its own, or those of its ::before or ::after - into
+ * hits, sorted by specificity then order: how many. */
+static int gather_rules(css_t *c, node_t *n, hit_t *hits, int pseudo)
 {
-    style_t *s = arena_alloc(c->a, sizeof(style_t));
-    if (s == NULL) {
-        return;
+    int nh = 0;
+    if (c == NULL) {
+        return 0;
     }
-    n->style = s;
-    /* Inherited: from the parent. The rest: initial. */
+    const char *id = node_attr(n, "id");
+    if (id != NULL) {
+        collect(c->bucket[hash('#', id, strlen(id))], n, hits, &nh, pseudo);
+    }
+    const char *cls = node_attr(n, "class");
+    for (const char *p = cls; p != NULL && *p != '\0';) {
+        while (*p != '\0' && space(*p)) {
+            p++;
+        }
+        const char *w = p;
+        while (*p != '\0' && !space(*p)) {
+            p++;
+        }
+        if (p > w) {
+            collect(c->bucket[hash('.', w, (size_t)(p - w))], n, hits, &nh, pseudo);
+        }
+    }
+    collect(c->bucket[hash('t', n->name, strlen(n->name))], n, hits, &nh, pseudo);
+    collect(c->universal, n, hits, &nh, pseudo);
+    sort_hits(hits, nh);
+    return nh;
+}
+
+/* The declarations of hits (and inline ones last) applied to s: font sizes
+ * first - em means them - then the rest; !important last. */
+static void cascade(css_t *c, style_t *s, const style_t *parent, hit_t *hits, int nh, const decl_t *inline_decls,
+                    const var_t *vars, extra_t *x)
+{
+    for (int round = 0; round < 4; round++) {
+        const int sizes = round % 2 == 0, important = round >= 2;
+        for (int i = 0; i <= nh; i++) {
+            for (const decl_t *d = i < nh ? hits[i].r->decls : inline_decls; d != NULL; d = d->next) {
+                if (d->prop == P_CUSTOM || d->prop == P_CONTENT || (int)d->important != important) {
+                    continue;
+                }
+                if ((d->prop == P_FONT_SIZE || d->prop == P_FONT) != sizes) {
+                    continue;
+                }
+                apply(c, s, parent, d->prop, substitute(c, d->value, vars, 0), x);
+            }
+        }
+    }
+}
+
+static void inherit_from(style_t *s, const style_t *parent)
+{
     s->font_size   = parent->font_size;
     s->line_height = parent->line_height;
     s->color       = parent->color;
@@ -2291,39 +2615,176 @@ static void style_node(css_t *c, node_t *n, const style_t *parent, const var_t *
     s->hidden      = parent->hidden;
     s->underline   = parent->underline; /* text-decoration paints through descendants */
     s->strike      = parent->strike;
+    s->transform   = parent->transform;
     s->display     = D_INLINE;
     s->width = s->max_width = s->min_width = s->height = s->max_height = LEN_AUTO;
     s->width_pct = s->max_width_pct = -1;
     s->shrink    = 1;
     s->basis     = LEN_AUTO;
     s->basis_pct = -1;
+    s->inset[0] = s->inset[1] = s->inset[2] = s->inset[3] = LEN_AUTO;
+}
+
+/* content: "words", attr(x), and the two put together; escapes like \201C.
+ * Into out: its length. Icon fonts' private characters are left out - there
+ * is no such font here to show them. */
+static size_t content_text(const char *v, const node_t *n, char *out, size_t cap)
+{
+    size_t o = 0;
+    for (const char *p = v; *p != '\0' && o + 5 < cap;) {
+        if (*p == '"' || *p == '\'') {
+            const char q = *p++;
+            while (*p != '\0' && *p != q && o + 5 < cap) {
+                if (*p == '\\' && p[1] != '\0') {
+                    p++;
+                    uint32_t cp = 0;
+                    int      k  = 0;
+                    while (k < 6 && hexv(*p) >= 0) {
+                        cp = cp * 16 + (uint32_t)hexv(*p++), k++;
+                    }
+                    if (k == 0) {
+                        cp = (uint8_t)*p++;
+                    } else if (*p == ' ') {
+                        p++;
+                    }
+                    if (cp == 0 || (cp >= 0xE000 && cp <= 0xF8FF) || cp > 0x10FFFF) {
+                        continue;
+                    }
+                    if (cp < 0x80) {
+                        out[o++] = (char)(cp == 0xA ? ' ' : cp);
+                    } else if (cp < 0x800) {
+                        out[o++] = (char)(0xC0 | cp >> 6), out[o++] = (char)(0x80 | (cp & 63));
+                    } else if (cp < 0x10000) {
+                        out[o++] = (char)(0xE0 | cp >> 12), out[o++] = (char)(0x80 | (cp >> 6 & 63)), out[o++] = (char)(0x80 | (cp & 63));
+                    }
+                    continue;
+                }
+                out[o++] = *p++;
+            }
+            p += *p != '\0';
+        } else if (strncmp(p, "attr(", 5) == 0) {
+            p += 5;
+            char        name[48];
+            size_t      k = 0;
+            while (*p != '\0' && *p != ')' && k + 1 < sizeof(name)) {
+                if (!space(*p)) {
+                    name[k++] = *p;
+                }
+                p++;
+            }
+            name[k]       = '\0';
+            p += *p == ')';
+            const char *a = node_attr(n, name);
+            for (; a != NULL && *a != '\0' && o + 1 < cap; a++) {
+                out[o++] = *a;
+            }
+        } else if (*p == ' ') {
+            p++;
+        } else {
+            return 0; /* counter(), url(), open-quote: not here */
+        }
+    }
+    out[o] = '\0';
+    return o;
+}
+
+static void style_node(css_t *c, node_t *n, const style_t *parent, const var_t *pvars, hit_t *hits);
+
+/* n's ::before or ::after, as a child element of its own, if its content has words. */
+static void generate(css_t *c, node_t *n, const style_t *s, const var_t *vars, hit_t *hits, int which)
+{
+    const int nh = gather_rules(c, n, hits, which);
+    if (nh == 0) {
+        return;
+    }
+    /* content, as the cascade would have it: the last of the most specific. */
+    const char *content = NULL;
+    for (int imp = 0; imp < 2; imp++) {
+        for (int i = 0; i < nh; i++) {
+            for (const decl_t *d = hits[i].r->decls; d != NULL; d = d->next) {
+                if (d->prop == P_CONTENT && (int)d->important == imp) {
+                    content = d->value;
+                }
+            }
+        }
+    }
+    if (content == NULL) {
+        return;
+    }
+    char         text[256];
+    const size_t len = content_text(substitute(c, content, vars, 0), n, text, sizeof(text));
+    int          ink = 0;
+    for (size_t i = 0; i < len; i++) {
+        ink |= !space(text[i]);
+    }
+    if (!ink) {
+        return; /* "" and the like: a decoration this does not draw */
+    }
+    style_t *ps = arena_alloc(c->a, sizeof(style_t));
+    node_t  *g  = arena_alloc(c->a, sizeof(node_t));
+    node_t  *t  = arena_alloc(c->a, sizeof(node_t));
+    if (ps == NULL || g == NULL || t == NULL) {
+        return;
+    }
+    inherit_from(ps, s);
+    extra_t x = { 0, 0, 0, 0 };
+    cascade(c, ps, s, hits, nh, NULL, vars, &x);
+    if (x.pos_abs || ps->display == D_NONE) {
+        return; /* placed over the box: not laid out in it */
+    }
+    g->type  = NODE_ELEMENT;
+    g->tag   = TAG_NONE;
+    g->name  = which == 1 ? "::before" : "::after";
+    g->style = ps;
+    t->type  = NODE_TEXT;
+    t->text  = arena_strndup(c->a, text, len);
+    t->style = ps;
+    t->parent = g;
+    g->first = g->last = t;
+    g->parent = n;
+    if (which == 1) {
+        g->next  = n->first;
+        n->first = g;
+        if (n->last == NULL) {
+            n->last = g;
+        }
+    } else {
+        if (n->last != NULL) {
+            n->last->next = g;
+        } else {
+            n->first = g;
+        }
+        n->last = g;
+    }
+}
+
+static void style_node(css_t *c, node_t *n, const style_t *parent, const var_t *pvars, hit_t *hits)
+{
+    style_t *s = arena_alloc(c->a, sizeof(style_t));
+    if (s == NULL) {
+        return;
+    }
+    n->style = s;
+    /* Inherited: from the parent. The rest: initial. */
+    inherit_from(s, parent);
     defaults(s, n, parent);
     attributes(c, s, n, parent);
 
-    /* The page's rules for it. */
-    int nh = 0;
-    if (c != NULL) {
-        const char *id = node_attr(n, "id");
-        if (id != NULL) {
-            collect(c->bucket[hash('#', id, strlen(id))], n, hits, &nh);
+    /* Generated content from an earlier styling (another zoom) goes first. */
+    for (node_t **ch = &n->first; *ch != NULL;) {
+        if ((*ch)->type == NODE_ELEMENT && (*ch)->name != NULL && (*ch)->name[0] == ':' && (*ch)->name[1] == ':') {
+            *ch = (*ch)->next;
+        } else {
+            ch = &(*ch)->next;
         }
-        const char *cls = node_attr(n, "class");
-        for (const char *p = cls; p != NULL && *p != '\0';) {
-            while (*p != '\0' && space(*p)) {
-                p++;
-            }
-            const char *w = p;
-            while (*p != '\0' && !space(*p)) {
-                p++;
-            }
-            if (p > w) {
-                collect(c->bucket[hash('.', w, (size_t)(p - w))], n, hits, &nh);
-            }
-        }
-        collect(c->bucket[hash('t', n->name, strlen(n->name))], n, hits, &nh);
-        collect(c->universal, n, hits, &nh);
-        sort_hits(hits, nh);
     }
+    n->last = NULL;
+    for (node_t *ch = n->first; ch != NULL; ch = ch->next) {
+        n->last = ch;
+    }
+
+    /* The page's rules for it. */
+    const int nh = gather_rules(c, n, hits, 0);
     decl_t *inline_decls = NULL;
     const char *st = node_attr(n, "style");
     if (st != NULL && c != NULL) {
@@ -2347,21 +2808,7 @@ static void style_node(css_t *c, node_t *n, const style_t *parent, const var_t *
         }
     }
     extra_t x = { 0, 0, 0, 0 };
-    /* Font sizes first - em means them - then the rest; !important last. */
-    for (int round = 0; round < 4; round++) {
-        const int sizes = round % 2 == 0, important = round >= 2;
-        for (int i = 0; i <= nh; i++) {
-            for (const decl_t *d = i < nh ? hits[i].r->decls : inline_decls; d != NULL; d = d->next) {
-                if (d->prop == P_CUSTOM || (int)d->important != important) {
-                    continue;
-                }
-                if ((d->prop == P_FONT_SIZE || d->prop == P_FONT) != sizes) {
-                    continue;
-                }
-                apply(c, s, parent, d->prop, substitute(c, d->value, vars, 0), &x);
-            }
-        }
-    }
+    cascade(c, s, parent, hits, nh, inline_decls, vars, &x);
     if (x.pos_abs && (x.hidden_off || (x.w1 && x.h1) || s->hidden)) {
         s->display = D_NONE; /* "visually hidden": for screen readers, not for the screen */
     }
@@ -2374,7 +2821,14 @@ static void style_node(css_t *c, node_t *n, const style_t *parent, const var_t *
         break;
     default: break;
     }
+    if (s->display != D_NONE && c != NULL && n->tag != TAG_SVG && n->tag != TAG_IMG && n->tag != TAG_INPUT) {
+        generate(c, n, s, vars, hits, 1);
+        generate(c, n, s, vars, hits, 2);
+    }
     for (node_t *ch = n->first; ch != NULL; ch = ch->next) {
+        if (ch->type == NODE_ELEMENT && ch->name != NULL && ch->name[0] == ':' && ch->name[1] == ':') {
+            continue; /* generated just now, already styled */
+        }
         if (ch->type == NODE_ELEMENT) {
             style_node(c, ch, s, vars, hits);
         } else {

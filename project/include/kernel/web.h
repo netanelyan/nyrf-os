@@ -61,6 +61,9 @@ typedef struct attr {
 
 typedef struct style style_t;
 
+/* Generated content (::before, ::after with a content of words) is in the
+ * tree as elements named "::before" and "::after", their tag TAG_NONE: a
+ * script walking the tree should pass them over. */
 typedef struct node {
     uint8_t      type;
     uint8_t      tag;
@@ -97,14 +100,20 @@ enum { AI_STRETCH, AI_START, AI_CENTER, AI_END };
 enum { AL_LEFT, AL_CENTER, AL_RIGHT, AL_JUSTIFY };
 enum { LS_DISC, LS_CIRCLE, LS_SQUARE, LS_DECIMAL, LS_NONE, LS_ALPHA, LS_ROMAN };
 enum { WS_NORMAL, WS_PRE, WS_NOWRAP, WS_PRE_WRAP };
+enum { POS_STATIC, POS_RELATIVE, POS_ABSOLUTE, POS_FIXED, POS_STICKY };
 
 #define LEN_AUTO (-32768)
 
 struct style {
     uint8_t  display, align, list, white_space;
     uint8_t  bold, italic, underline, strike, mono, hidden, valign; /* valign: 1 sup, 2 sub */
-    uint8_t  float_side;  /* 0, 1 left, 2 right: drawn in the flow, and only shrunk */
+    uint8_t  float_side;  /* 0, 1 left, 2 right: text flows around it */
+    uint8_t  clear;       /* 1 left, 2 right, 3 both */
+    uint8_t  position;    /* POS_* */
+    int16_t  inset[4];    /* top, right, bottom, left: px, or LEN_AUTO */
     uint8_t  cell_valign; /* a table cell's content: 0 middle, 1 top, 2 bottom */
+    uint8_t  transform;   /* text-transform: 1 uppercase, 2 lowercase, 3 capitalize */
+    uint32_t bg2;         /* a vertical gradient's bottom colour (bg its top); 0: none */
     int16_t  font_size;   /* px */
     int16_t  line_height; /* percent of the font size; 0: normal */
     uint32_t color;       /* 0xRRGGBB */
@@ -167,6 +176,7 @@ typedef struct {
     node_t     *field;        /* a form field */
     uint8_t     radius;
     node_t     *node;         /* what it was made from: a text node, or the element */
+    uint32_t    color2;       /* IT_RECT: a gradient's bottom colour; 0: flat */
 } item_t;
 
 typedef struct {

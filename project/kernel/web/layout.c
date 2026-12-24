@@ -68,7 +68,39 @@ typedef struct {
     int     depth;
     int     force_h; /* the next block's height at least this: a stretched flex item */
     node_t *tnode;   /* the text node whose words are being laid out */
+    /* Floats laid out so far, in page coordinates: lines and some boxes keep
+     * clear of those beside them. */
+    struct {
+        int x, y, w, h, side;
+    } fl[48];
+    int nfl;
+    /* The box an absolutely positioned one is placed against: the nearest
+     * positioned ancestor's, or the page's. */
+    int cb_left, cb_top, cb_w;
+    /* What this layout has measured already: flex items are laid out aside
+     * to be measured, and a flex box in a flex box would measure its items
+     * again for every level above it. */
+    struct mcache *mc;
+    struct icache *ic;
 } lctx_t;
+
+#define CACHE_SLOTS 4096
+
+struct mcache {
+    node_t *n;
+    int     avail, h;
+};
+
+struct icache {
+    node_t *n;
+    int     mn, mx;
+};
+
+static unsigned slot_of(const node_t *n, int k)
+{
+    const uintptr_t v = (uintptr_t)n >> 4;
+    return (unsigned)((v ^ (v >> 13) ^ (unsigned)k * 2654435761u) & (CACHE_SLOTS - 1));
+}
 
 static int block_at(lctx_t *x, node_t *n, int left, int top, int avail);
 
@@ -84,6 +116,7 @@ typedef struct {
     int space_breaks; /* the space waiting was in text that may wrap: a line may end there */
     int pending_margin;
     int ws;
+    int ll, lr; /* the line being filled: its edges, floats beside it allowed for */
 } flow_t;
 
 /* -- items ------------------------------------------------------------------------------------ */
@@ -266,8 +299,9 @@ static void finish_line(lctx_t *x, flow_t *f, int forced_lh)
         return;
     }
     const int asc = f->ascent, desc = f->descent;
-    const int used  = f->x - f->left;
-    const int shift = f->align == AL_CENTER ? (f->width - used) / 2 : f->align == AL_RIGHT ? f->width - used : 0;
+    const int used  = f->x - f->ll;
+    const int room  = f->lr - f->ll;
+    const int shift = f->align == AL_CENTER ? (room - used) / 2 : f->align == AL_RIGHT ? room - used : 0;
     for (int i = f->line_start; i < p->nitems; i++) {
         item_t *it = &p->items[i];
         it->x += shift > 0 ? shift : 0;
@@ -305,12 +339,42 @@ static void finish_line(lctx_t *x, flow_t *f, int forced_lh)
     f->space_pending = 0;
 }
 
+/* Where a line at f->y may go, between the floats beside it; moved down
+ * below them if what is left is too narrow to be of use. */
+static void line_bounds(lctx_t *x, flow_t *f)
+{
+    for (int guard = 0; guard < 12; guard++) {
+        int l = f->left, r = f->left + f->width, below = 1 << 30;
+        for (int i = 0; i < x->nfl; i++) {
+            const int fy = x->fl[i].y, fb = x->fl[i].y + x->fl[i].h;
+            if (fb <= f->y || fy >= f->y + 16 || x->fl[i].x >= r || x->fl[i].x + x->fl[i].w <= l) {
+                continue;
+            }
+            if (x->fl[i].side == 1) {
+                l = x->fl[i].x + x->fl[i].w > l ? x->fl[i].x + x->fl[i].w : l;
+            } else {
+                r = x->fl[i].x < r ? x->fl[i].x : r;
+            }
+            below = fb < below ? fb : below;
+        }
+        if (r - l >= 48 || r - l >= f->width || below == 1 << 30) {
+            f->ll = l;
+            f->lr = r > l ? r : l + 1;
+            return;
+        }
+        f->y = below;
+    }
+    f->ll = f->left;
+    f->lr = f->left + f->width;
+}
+
 static void begin_item(flow_t *f, lctx_t *x)
 {
     if (!f->any) {
         take_margin(f);
         f->line_start = x->p->nitems;
-        f->x          = f->left + f->indent;
+        line_bounds(x, f);
+        f->x = f->ll + f->indent;
     }
 }
 
@@ -327,13 +391,16 @@ static void word(lctx_t *x, flow_t *f, const style_t *s, const char *t, int n)
     const int sw = f->space_pending && f->any ? measure(s, " ", 1) : 0;
     int       w  = measure(s, t, n);
     const int wrap = f->ws == WS_NORMAL || f->ws == WS_PRE_WRAP;
-    if (f->any && (wrap || (f->space_pending && f->space_breaks)) && f->x + sw + w > f->left + f->width) {
+    if (f->any && (wrap || (f->space_pending && f->space_breaks)) && f->x + sw + w > f->lr) {
         finish_line(x, f, 0);
     }
     /* Longer than a whole line: cut where it fits. */
-    while (wrap && w > f->width && n > 1) {
+    while (wrap && w > (f->any ? f->lr - f->ll : f->width) && n > 1) {
         begin_item(f, x);
-        const int room = f->left + f->width - f->x;
+        if (w <= f->lr - f->ll) {
+            break; /* below the floats, it fits after all */
+        }
+        const int room = f->lr - f->x;
         int       fit  = 0;
         if (s->mono) {
             int c = 0;
@@ -515,7 +582,22 @@ static void text(lctx_t *x, flow_t *f, const style_t *s, const char *t)
             buf[o++] = t[i];
         }
     }
-    buf[o]        = '\0';
+    buf[o] = '\0';
+    if (s->transform != 0) {
+        /* text-transform, on ASCII letters: what pages use it for (headings, buttons). */
+        int start = 1;
+        for (size_t i = 0; i < o; i++) {
+            char *ch = &buf[i];
+            if (s->transform == 1 && *ch >= 'a' && *ch <= 'z') {
+                *ch = (char)(*ch - 32);
+            } else if (s->transform == 2 && *ch >= 'A' && *ch <= 'Z') {
+                *ch = (char)(*ch + 32);
+            } else if (s->transform == 3 && start && *ch >= 'a' && *ch <= 'z') {
+                *ch = (char)(*ch - 32);
+            }
+            start = *ch == ' ' || *ch == '-';
+        }
+    }
     const int was = f->ws;
     f->ws         = s->white_space;
     for (size_t i = 0; i < o;) {
@@ -544,7 +626,7 @@ static void inline_box(lctx_t *x, flow_t *f, int kind, int w, int h, int baselin
         return;
     }
     const int sw = f->space_pending && f->any ? 4 : 0;
-    if (f->any && f->ws != WS_NOWRAP && f->x + sw + w > f->left + f->width) {
+    if (f->any && f->ws != WS_NOWRAP && f->x + sw + w > f->lr) {
         finish_line(x, f, 0);
     }
     begin_item(f, x);
@@ -764,6 +846,149 @@ static int replaced_width(const page_t *pg, node_t *n)
     return zoom_px(pg, number_attr(n, "width", 0));
 }
 
+/* -- floats and positioned boxes ------------------------------------------------------------------ */
+
+static void intrinsic_width(const page_t *pg, node_t *n, int *minw, int *maxw);
+
+/* intrinsic_width, remembered for this layout. */
+static void iwidth(lctx_t *x, node_t *n, int *minw, int *maxw)
+{
+    if (x->ic != NULL) {
+        struct icache *c = &x->ic[slot_of(n, 0)];
+        if (c->n == n) {
+            *minw = c->mn, *maxw = c->mx;
+            return;
+        }
+        intrinsic_width(x->p, n, minw, maxw);
+        c->n = n, c->mn = *minw, c->mx = *maxw;
+        return;
+    }
+    intrinsic_width(x->p, n, minw, maxw);
+}
+
+static int margin_of(const style_t *st, int side)
+{
+    return st->margin[side] == LEN_AUTO ? 0 : st->margin[side];
+}
+
+/* A box's width as a float or an absolute box: what it asks, else as wide
+ * as its contents, at most room. */
+static int shrink_width(lctx_t *x, node_t *ch, int room)
+{
+    const style_t *st = ch->style;
+    int            mn, mx;
+    iwidth(x, ch, &mn, &mx);
+    int w = st->width != LEN_AUTO && st->width > 0 ? st->width
+            : st->width_pct > 0                    ? room * st->width_pct / 100 + st->width_add
+                                                   : mx;
+    const int maxw = st->max_width != LEN_AUTO ? st->max_width : st->max_width_pct > 0 ? room * st->max_width_pct / 100 : 0;
+    w              = maxw > 0 && w > maxw ? maxw : w;
+    w              = st->min_width != LEN_AUTO && w < st->min_width ? st->min_width : w;
+    return w > room ? room : w < 1 ? 1 : w;
+}
+
+/* The lowest bottom of the floats on side (1 left, 2 right, 3 either) that
+ * reach below y: where clear puts a box. */
+static int floats_bottom(const lctx_t *x, int side, int y)
+{
+    int b = y;
+    for (int i = 0; i < x->nfl; i++) {
+        if ((x->fl[i].side & side) && x->fl[i].y + x->fl[i].h > b) {
+            b = x->fl[i].y + x->fl[i].h;
+        }
+    }
+    return b;
+}
+
+/* The room beside the floats at [y, y + h) within [left, left + width). */
+static void room_beside(const lctx_t *x, int left, int width, int y, int h, int *l, int *r, int *below)
+{
+    *l     = left;
+    *r     = left + width;
+    *below = 1 << 30;
+    for (int i = 0; i < x->nfl; i++) {
+        const int fy = x->fl[i].y, fb = x->fl[i].y + x->fl[i].h;
+        if (fb <= y || fy >= y + h || x->fl[i].x >= *r || x->fl[i].x + x->fl[i].w <= *l) {
+            continue;
+        }
+        if (x->fl[i].side == 1) {
+            *l = x->fl[i].x + x->fl[i].w > *l ? x->fl[i].x + x->fl[i].w : *l;
+        } else {
+            *r = x->fl[i].x < *r ? x->fl[i].x : *r;
+        }
+        *below = fb < *below ? fb : *below;
+    }
+}
+
+/* A float: at the top of the line, beside the floats already there - below
+ * them if it does not fit - and its place kept for the lines after it. */
+static void place_float(lctx_t *x, flow_t *f, node_t *ch)
+{
+    const style_t *st = ch->style;
+    const int      ml = margin_of(st, 3), mr = margin_of(st, 1), mt = margin_of(st, 0), mb = margin_of(st, 2);
+    const int      w  = shrink_width(x, ch, f->width - ml - mr > 1 ? f->width - ml - mr : 1);
+    int            y  = f->y + (f->any ? 0 : f->pending_margin);
+    if (st->clear) {
+        y = floats_bottom(x, st->clear, y);
+    }
+    int l = f->left, r = f->left + f->width;
+    for (int guard = 0; guard < 12; guard++) {
+        int below;
+        room_beside(x, f->left, f->width, y, 1, &l, &r, &below);
+        if (r - l >= w + ml + mr || below == 1 << 30) {
+            break;
+        }
+        y = below;
+    }
+    const int bx = st->float_side == 1 ? l : r - w - ml - mr;
+    const int saved_link = x->link;
+    const int h = layout_block(x, ch, bx, y + mt, w + ml + mr, -1);
+    x->link     = saved_link;
+    if (x->nfl < 48) {
+        x->fl[x->nfl].x    = bx;
+        x->fl[x->nfl].y    = y;
+        x->fl[x->nfl].w    = w + ml + mr;
+        x->fl[x->nfl].h    = h + mt + mb;
+        x->fl[x->nfl].side = st->float_side;
+        x->nfl++;
+    }
+}
+
+/* An absolutely positioned box, out of the flow: against its containing
+ * block if it says where, else where it would have been. A box fixed to
+ * the window's foot - a cookie notice, a chat button - is not shown: a page
+ * here has no window's foot to keep it at. */
+static void place_abs(lctx_t *x, node_t *ch, int static_x, int static_y)
+{
+    const style_t *st    = ch->style;
+    const int      fixed = st->position == POS_FIXED;
+    if (fixed && st->inset[0] == LEN_AUTO && st->inset[2] != LEN_AUTO) {
+        return;
+    }
+    const int cbl = fixed ? 0 : x->cb_left, cbt = fixed ? 0 : x->cb_top, cbw = fixed ? x->p->width : x->cb_w;
+    const int ml = margin_of(st, 3), mr = margin_of(st, 1), mt = margin_of(st, 0);
+    int       w;
+    if (st->width == LEN_AUTO && st->width_pct <= 0 && st->inset[1] != LEN_AUTO && st->inset[3] != LEN_AUTO) {
+        w = cbw - st->inset[1] - st->inset[3] - ml - mr; /* left and right both: stretched between */
+    } else {
+        w = shrink_width(x, ch, cbw - ml - mr > 1 ? cbw - ml - mr : 1);
+    }
+    w            = w < 1 ? 1 : w;
+    const int bx = st->inset[3] != LEN_AUTO ? cbl + st->inset[3]
+                   : st->inset[1] != LEN_AUTO ? cbl + cbw - st->inset[1] - w - ml - mr
+                                              : static_x;
+    const int by = st->inset[0] != LEN_AUTO ? cbt + st->inset[0] : static_y;
+    const int saved_link = x->link, saved_fl = x->nfl;
+    layout_block(x, ch, bx, by + mt, w + ml + mr, -1);
+    x->link = saved_link;
+    x->nfl  = saved_fl; /* its floats are its own */
+}
+
+static int out_of_flow(const style_t *st)
+{
+    return st->position == POS_ABSOLUTE || st->position == POS_FIXED;
+}
+
 /* -- blocks ------------------------------------------------------------------------------------------- */
 
 static void flow(lctx_t *x, node_t *n, flow_t *f);
@@ -786,8 +1011,29 @@ static void place_block(lctx_t *x, flow_t *f, node_t *ch, int list_index)
     const style_t *st  = ch->style;
     const int      mt  = st->margin[0] == LEN_AUTO ? 0 : st->margin[0];
     const int      mb  = st->margin[2] == LEN_AUTO ? 0 : st->margin[2];
-    const int      gap = mt > f->pending_margin ? mt : f->pending_margin;
-    const int      h   = layout_block(x, ch, f->left, f->y + gap, f->width, list_index);
+    int            gap = mt > f->pending_margin ? mt : f->pending_margin;
+    if (st->clear) {
+        const int below = floats_bottom(x, st->clear, f->y + gap);
+        gap             = below - f->y > gap ? below - f->y : gap;
+    }
+    /* A table, a flex box, a box that clips: never under a float, beside it,
+     * or below it if there is not room. */
+    int left = f->left, width = f->width;
+    if (x->nfl > 0 && (st->display == D_TABLE || st->display == D_FLEX || st->display == D_GRID || st->clip)) {
+        for (int guard = 0; guard < 12; guard++) {
+            int l, r, below;
+            room_beside(x, f->left, f->width, f->y + gap, 24, &l, &r, &below);
+            if (below == 1 << 30 || r - l >= f->width) {
+                break;
+            }
+            if (r - l >= 200 || r - l >= f->width * 2 / 3) {
+                left = l, width = r - l;
+                break;
+            }
+            gap = below - f->y;
+        }
+    }
+    const int h = layout_block(x, ch, left, f->y + gap, width, list_index);
     f->y += gap + h;
     f->pending_margin = mb;
     f->line_start     = x->p->nitems;
@@ -831,6 +1077,14 @@ static void flow(lctx_t *x, node_t *n, flow_t *f)
         if (st == NULL || st->display == D_NONE) {
             continue;
         }
+        if (out_of_flow(st)) {
+            place_abs(x, ch, f->any ? f->x : f->left + f->indent, f->y + (f->any ? 0 : f->pending_margin));
+            continue;
+        }
+        if (st->float_side != 0) {
+            place_float(x, f, ch);
+            continue;
+        }
         if (ch->tag == TAG_SVG && !block_level(st->display)) {
             const int saved = x->link;
             image(x, f, ch);
@@ -864,7 +1118,7 @@ static void flow(lctx_t *x, node_t *n, flow_t *f)
                  * as tall as laying it out once - aside, then undone - says; laid out for
                  * real where the finished line puts it. */
                 int mn, mx;
-                intrinsic_width(x->p, ch, &mn, &mx);
+                iwidth(x, ch, &mn, &mx);
                 int w = st->width != LEN_AUTO && st->width > 0 ? st->width
                         : st->width_pct > 0                    ? f->width * st->width_pct / 100
                                                                : mx;
@@ -874,7 +1128,7 @@ static void flow(lctx_t *x, node_t *n, flow_t *f)
                 w = maxw > 0 && w > maxw ? maxw : w;
                 w = st->min_width != LEN_AUTO && w < st->min_width ? st->min_width : w;
                 w = w > f->width ? f->width : w < 1 ? 1 : w;
-                const int saved_items = x->p->nitems, saved_links = x->p->nlinks;
+                const int saved_items = x->p->nitems, saved_links = x->p->nlinks, saved_fl = x->nfl;
                 const int ml0 = st->margin[3] == LEN_AUTO ? 0 : st->margin[3], mr0 = st->margin[1] == LEN_AUTO ? 0 : st->margin[1];
                 w                     = w + ml0 + mr0 > f->width ? f->width - ml0 - mr0 : w;
                 w                     = w < 1 ? 1 : w;
@@ -890,6 +1144,7 @@ static void flow(lctx_t *x, node_t *n, flow_t *f)
                 }
                 x->p->nitems          = saved_items;
                 x->p->nlinks          = saved_links;
+                x->nfl                = saved_fl;
                 const int mlr = (st->margin[1] == LEN_AUTO ? 0 : st->margin[1]) + (st->margin[3] == LEN_AUTO ? 0 : st->margin[3]);
                 const int mt  = st->margin[0] == LEN_AUTO ? 0 : st->margin[0];
                 const int mtb = mt + (st->margin[2] == LEN_AUTO ? 0 : st->margin[2]);
@@ -1037,7 +1292,7 @@ static int layout_block(void *xv, node_t *n, int left, int top, int avail, int l
     if (st->display == D_TABLE && st->width == LEN_AUTO && st->width_pct <= 0) {
         /* A table with no width of its own: as wide as its contents want, if there is room. */
         int mn, mx;
-        intrinsic_width(p, n, &mn, &mx);
+        iwidth(x, n, &mn, &mx);
         mx = mx < mn ? mn : mx;
         w  = mx < w ? mx : w;
     }
@@ -1060,12 +1315,27 @@ static int layout_block(void *xv, node_t *n, int left, int top, int avail, int l
     }
     const int bl = st->border[3], br = st->border[1], bt = st->border[0], bb = st->border[2];
     const int pl = st->padding[3], pr = st->padding[1], pt = st->padding[0], pb = st->padding[2];
+    /* A positioned box is what its absolute descendants are placed against. */
+    const int saved_cb[3] = { x->cb_left, x->cb_top, x->cb_w };
+    if (st->position != POS_STATIC) {
+        x->cb_left = box_left + bl;
+        x->cb_top  = top + bt;
+        x->cb_w    = w - bl - br;
+    }
+    /* A box that holds its floats - it clips, it is a cell, a flex item, a
+     * block in a line - grows to them, and they stay inside it. */
+    const int holds = st->clip || st->display == D_CELL || st->display == D_INLINE_BLOCK || st->display == D_FLEX ||
+                      st->display == D_GRID || n->tag == TAG_BODY || n->tag == TAG_HTML ||
+                      (n->parent != NULL && n->parent->style != NULL &&
+                       (n->parent->style->display == D_FLEX || n->parent->style->display == D_GRID));
+    const int nfl0 = x->nfl;
 
     int bg_item = -1;
     if (st->bg != 0 && (st->bg >> 24) > 0 && !st->hidden) {
         item_t *r = add(p, IT_RECT);
         if (r != NULL) {
             r->color  = st->bg;
+            r->color2 = st->bg2;
             r->radius = st->radius;
             r->node   = n;
             bg_item   = p->nitems - 1;
@@ -1115,6 +1385,12 @@ static int layout_block(void *xv, node_t *n, int left, int top, int avail, int l
         flow(x, n, &f);
         finish_line(x, &f, 0);
         content_h = f.y - (top + bt + pt);
+        if (holds) {
+            for (int i = nfl0; i < x->nfl; i++) {
+                const int fb = x->fl[i].y + x->fl[i].h - (top + bt + pt);
+                content_h    = fb > content_h ? fb : content_h;
+            }
+        }
         /* The last child's bottom margin, kept inside a box that has its own edge. */
         if (pb > 0 || bb > 0 || st->bg != 0) {
             content_h += f.pending_margin;
@@ -1122,6 +1398,15 @@ static int layout_block(void *xv, node_t *n, int left, int top, int avail, int l
     }
     if (n->tag == TAG_HR) {
         content_h = 0;
+    }
+    if (content_h >= 0 && (is_flex || is_grid || st->display == D_TABLE)) {
+        /* Absolute children of a flex box, a grid, a table: out of its
+         * layout, placed now, from the content box's corner. */
+        for (node_t *ch = n->first; ch != NULL; ch = ch->next) {
+            if (ch->type == NODE_ELEMENT && ch->style != NULL && ch->style->display != D_NONE && out_of_flow(ch->style)) {
+                place_abs(x, ch, cl, top + bt + pt);
+            }
+        }
     }
     int h = bt + pt + content_h + pb + bb;
     if (st->height != LEN_AUTO && st->height > h && st->height < 4000) {
@@ -1142,7 +1427,7 @@ static int layout_block(void *xv, node_t *n, int left, int top, int avail, int l
         int o = first;
         for (int i = first; i < p->nitems; i++) {
             item_t *it = &p->items[i];
-            if (it->y >= clip_at) {
+            if (it->y >= clip_at || (it->kind == IT_TEXT && it->y + it->h > clip_at)) {
                 continue;
             }
             if (it->y + it->h > clip_at && (it->kind == IT_RECT || it->kind == IT_IMAGE)) {
@@ -1164,7 +1449,21 @@ static int layout_block(void *xv, node_t *n, int left, int top, int avail, int l
     }
     const int sides[4][4] = { { box_left, top, w, bt }, { box_left + w - br, top, br, h },
                               { box_left, top + h - bb, w, bb }, { box_left, top, bl, h } };
-    for (int i = 0; i < 4; i++) {
+    const int even = st->radius > 0 && st->border[0] > 0 && st->border[0] <= 4 && st->border[0] == st->border[1] &&
+                     st->border[0] == st->border[2] && st->border[0] == st->border[3] &&
+                     st->border_color[0] == st->border_color[1] && st->border_color[0] == st->border_color[2] &&
+                     st->border_color[0] == st->border_color[3] && (st->border_color[0] >> 24) > 0;
+    if (even && !st->hidden) {
+        item_t *r = add(p, IT_BORDER);
+        if (r != NULL) {
+            r->x = box_left, r->y = top, r->w = w, r->h = h;
+            r->color  = st->border_color[0];
+            r->radius = st->radius;
+            r->size   = st->border[0];
+            r->node   = n;
+        }
+    }
+    for (int i = 0; i < 4 && !even; i++) {
         if (st->border[i] > 0 && (st->border_color[i] >> 24) > 0 && !st->hidden) {
             item_t *r = add(p, IT_RECT);
             if (r != NULL) {
@@ -1191,6 +1490,19 @@ static int layout_block(void *xv, node_t *n, int left, int top, int avail, int l
             p->bg = st->bg;
         }
     }
+    if (st->position == POS_RELATIVE || st->position == POS_STICKY) {
+        /* Moved after it is laid out, its place in the flow kept. */
+        const int dx = st->position == POS_STICKY ? 0 : st->inset[3] != LEN_AUTO ? st->inset[3] : st->inset[1] != LEN_AUTO ? -st->inset[1] : 0;
+        const int dy = st->position == POS_STICKY ? 0 : st->inset[0] != LEN_AUTO ? st->inset[0] : st->inset[2] != LEN_AUTO ? -st->inset[2] : 0;
+        for (int i = bg_item >= 0 ? bg_item : first; (dx != 0 || dy != 0) && i < p->nitems; i++) {
+            p->items[i].x += dx;
+            p->items[i].y += dy;
+        }
+    }
+    x->cb_left = saved_cb[0], x->cb_top = saved_cb[1], x->cb_w = saved_cb[2];
+    if (holds) {
+        x->nfl = nfl0; /* its floats end with it */
+    }
     x->depth--;
     return h;
 }
@@ -1212,13 +1524,16 @@ static void intrinsic_text(const style_t *st, const char *t, span_t *s)
     }
     const int pre = st->white_space == WS_PRE || st->white_space == WS_NOWRAP;
     const int sw  = measure(st, " ", 1);
+    int       run = 0; /* unbreakable text so far: in this text only - the spaces around it may break */
     for (const char *p = t; *p != '\0';) {
         if (is_space(*p)) {
             if (*p == '\n' && st->white_space == WS_PRE) {
                 s->max  = s->line > s->max ? s->line : s->max;
                 s->line = 0;
+                run     = 0;
             } else if (s->line > 0) {
                 s->line += sw;
+                run += pre ? sw : 0;
             }
             p++;
             continue;
@@ -1232,7 +1547,8 @@ static void intrinsic_text(const style_t *st, const char *t, span_t *s)
         if (!pre) {
             s->min = w > s->min ? w : s->min;
         } else {
-            s->min = s->line > s->min ? s->line : s->min;
+            run += w;
+            s->min = run > s->min ? run : s->min;
         }
         p = e;
     }
@@ -1249,7 +1565,7 @@ static void intrinsic(const page_t *pg, node_t *n, span_t *s, int depth)
             continue;
         }
         const style_t *st = c->style;
-        if (st == NULL || st->display == D_NONE) {
+        if (st == NULL || st->display == D_NONE || out_of_flow(st)) {
             continue;
         }
         if (c->tag == TAG_BR) {
@@ -1400,7 +1716,7 @@ static int flex_items(node_t *n, fitem_t *it, int reverse)
             }
             continue;
         }
-        if (c->style == NULL || c->style->display == D_NONE) {
+        if (c->style == NULL || c->style->display == D_NONE || out_of_flow(c->style)) {
             continue;
         }
         if (k == FLEX_MAX) {
@@ -1422,11 +1738,19 @@ static int flex_in(lctx_t *x, node_t *n, fitem_t *items, int left, int top, int 
 /* How tall an item is at a width: laid out aside, then undone. */
 static int measure_block(lctx_t *x, node_t *c, int avail)
 {
+    struct mcache *slot = x->mc != NULL ? &x->mc[slot_of(c, avail)] : NULL;
+    if (slot != NULL && slot->n == c && slot->avail == avail) {
+        return slot->h;
+    }
     page_t   *p = x->p;
-    const int ni = p->nitems, nl = p->nlinks;
+    const int ni = p->nitems, nl = p->nlinks, nf = x->nfl;
     const int h  = layout_block(x, c, 0, 0, avail, -1);
     p->nitems    = ni;
     p->nlinks    = nl;
+    x->nfl       = nf;
+    if (slot != NULL) {
+        slot->n = c, slot->avail = avail, slot->h = h;
+    }
     return h;
 }
 
@@ -1475,7 +1799,7 @@ static int flex_in(lctx_t *x, node_t *n, fitem_t *items, int left, int top, int 
             int            avail = width, at = left;
             if (st->align_items != AI_STRETCH && is->width == LEN_AUTO && is->width_pct < 0) {
                 int mn, mx;
-                intrinsic_width(x->p, f->n, &mn, &mx);
+                iwidth(x, f->n, &mn, &mx);
                 avail = mx + f->ml + f->mr < width ? mx + f->ml + f->mr : width;
                 at    = st->align_items == AI_CENTER ? left + (width - avail) / 2
                         : st->align_items == AI_END  ? left + width - avail
@@ -1492,7 +1816,7 @@ static int flex_in(lctx_t *x, node_t *n, fitem_t *items, int left, int top, int 
         fitem_t       *f  = &items[i];
         const style_t *is = f->n->style;
         int            mn, mx;
-        intrinsic_width(x->p, f->n, &mn, &mx);
+        iwidth(x, f->n, &mn, &mx);
         int b = is->basis != LEN_AUTO       ? is->basis
                 : is->basis_pct >= 0        ? width * is->basis_pct / 100
                 : is->width != LEN_AUTO     ? is->width
@@ -1894,12 +2218,20 @@ void layout_page(page_t *p, int width)
     p->nlinks = 0;
     p->bg     = 0;
     p->width  = width;
-    lctx_t x  = { p, -1, 0, 0, NULL };
+    static lctx_t zero;
+    lctx_t        x = zero;
+    x.p             = p;
+    x.link          = -1;
+    x.cb_w          = width;
     if (p->doc.root == NULL || p->doc.root->style == NULL) {
         p->height = 0;
         return;
     }
+    x.mc = kzalloc(sizeof(struct mcache) * CACHE_SLOTS);
+    x.ic = kzalloc(sizeof(struct icache) * CACHE_SLOTS);
     p->height = layout_block(&x, p->doc.root, 0, 0, width, 0) + 8;
+    kfree(x.mc);
+    kfree(x.ic);
 }
 
 int layout_first_visible(const page_t *p, int top)
