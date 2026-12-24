@@ -361,7 +361,14 @@ static int rtw89_core_rx_parse_phy_sts(struct rtw89_dev *rtwdev,
         }
     }
 
-    rtw89_chip_convert_rpl_to_rssi(rtwdev, phy_ppdu);
+    /* The conversion lifts each path's time-domain level to the
+     * frequency-domain one, which an OFDM PPDU's report carries only
+     * when it was to this radio (rtw89_core_parse_phy_status_ie01);
+     * for any other, Linux's conversion would take the average from
+     * each path and leave about nothing (-110 dBm). The time-domain
+     * levels stand then, as the chip gave them. */
+    if (phy_ppdu->rpl_avg)
+        rtw89_chip_convert_rpl_to_rssi(rtwdev, phy_ppdu);
 
     return 0;
 }
