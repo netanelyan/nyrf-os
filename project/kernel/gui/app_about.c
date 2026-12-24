@@ -79,21 +79,3 @@ const app_t app_about = {
     .name = "About nyrf", .icon = ICON_ABOUT, .w = 460, .h = 424, .flags = APP_FIXED,
     .draw = a_draw, .tick = a_tick, .tick_ms = 1000,
 };
-
-const app_t *gui_app_by_name(const char *name)
-{
-    static const app_t *const all[] = { &app_terminal, &app_files, &app_monitor, &app_settings, &app_calc,
-                                        &app_about, &app_editor, &app_comet, &app_viewer, &app_web, &app_weather, &app_music, &app_clock, &app_feeds };
-    for (unsigned i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
-        const char *n = all[i]->name;
-        /* Case-blind, and on the first word: "about" opens "About nyrf". */
-        size_t k = 0;
-        while (name[k] != '\0' && n[k] != '\0' && (name[k] | 0x20) == (n[k] | 0x20)) {
-            k++;
-        }
-        if (name[k] == '\0' && (n[k] == '\0' || n[k] == ' ')) {
-            return all[i];
-        }
-    }
-    return NULL;
-}

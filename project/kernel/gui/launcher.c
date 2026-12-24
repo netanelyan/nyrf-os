@@ -32,8 +32,6 @@ static int      qlen;
 static result_t results[RESULTS];
 static int      nresults, selected, first;
 
-static const app_t *const apps[] = { &app_terminal, &app_web, &app_files, &app_editor, &app_monitor, &app_settings,
-                                     &app_calc, &app_weather, &app_music, &app_clock, &app_feeds, &app_viewer, &app_comet, &app_about };
 
 static char lower(char c)
 {
@@ -85,12 +83,12 @@ static void find_files(vfs_node_t *dir, char *path, size_t plen, int depth)
 static void search(void)
 {
     nresults = 0;
-    for (unsigned i = 0; i < sizeof(apps) / sizeof(apps[0]); i++) {
-        if (contains(apps[i]->name, query)) {
+    for (int i = 0; i < gui_app_count; i++) {
+        if (contains(gui_apps[i]->name, query)) {
             result_t *r = &results[nresults++];
-            r->app      = apps[i];
-            r->icon     = apps[i]->icon;
-            ksnprintf(r->name, sizeof(r->name), "%s", apps[i]->name);
+            r->app      = gui_apps[i];
+            r->icon     = gui_apps[i]->icon;
+            ksnprintf(r->name, sizeof(r->name), "%s", gui_apps[i]->name);
             ksnprintf(r->path, sizeof(r->path), "Application");
         }
     }

@@ -181,6 +181,9 @@ int gui_focused(const window_t *w);
 extern const app_t app_terminal, app_files, app_monitor, app_settings, app_about, app_calc, app_comet, app_viewer,
                    app_web, app_weather, app_music, app_clock, app_feeds;
 const app_t       *gui_app_by_name(const char *name);
+/* Every app, for the launcher (kernel/gui/apps.c): one is added there only. */
+extern const app_t *const gui_apps[];
+extern const int          gui_app_count;
 
 /* Wallpapers, by name; Settings and the shell pick one. */
 int         gui_wallpaper_count(void);
