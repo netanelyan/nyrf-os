@@ -187,6 +187,27 @@ of the same kind. Concretely:
   another OS's app closely (e.g. a calculator laid out exactly like iOS's)
   are reworked.
 
+What each app settled on, where the briefs above were silent:
+
+### Store
+
+- **Column**, 212 px, `ink-2`: tiny-caps group labels (CATALOGUE, YOURS),
+  28 px rows with an outlined `text-3` diamond, the selected row `ink-4`
+  with the 3 px `facet` bar and a filled diamond; a count right-aligned in
+  `text-3`, the number of updates in `amber` behind an amber diamond.
+- **Tiles**, min 232 x 128, 12 px apart, `ink-2` with an `edge`, 6 px cuts;
+  hovered `ink-3` with the edge in `facet`. State is a pip at the foot:
+  outlined `text-3` (not installed), `leaf` (installed), `amber` (newer),
+  outlined `facet` (built in). Small buttons are 26 px tall.
+- **Section headings** inside a page: a 3 px `facet` diamond, the name in
+  11 px caps `text-2`, the count in `text-3`.
+- **Sheet**, 460 px, `ink-1`, the two left corners cut 10 px, an `edge`
+  down its left with a 40 px `facet` stroke near the top as its one
+  bright edge; the page behind dims under `ink-0` at 60%. It slides in
+  over 160 ms, eased out. Close is an outlined diamond holding a cross.
+- **Progress** is diamonds 8 px across, 11 px apart: 8 on a tile, 12 in a
+  list row, 16 in the sheet.
+
 ## 7. Checking
 
 For every screen: screenshot it at 1280x800 and 1920x1080, light and dark;

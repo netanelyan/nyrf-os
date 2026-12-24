@@ -2107,6 +2107,6 @@ void spotify_command(int what)
 }
 
 const app_t app_spotify = {
-    .name = "Spotify", .icon = ICON_SPOTIFY, .w = 1100, .h = 700, .min_w = 820, .min_h = 560, .flags = APP_SEAMLESS,
+    .name = "Spotify Remote", .icon = ICON_SPOTIFY, .w = 1100, .h = 700, .min_w = 820, .min_h = 560, .flags = APP_SEAMLESS,
     .open = x_open, .draw = x_draw, .event = x_event, .tick = x_tick, .tick_ms = 100, .close = x_close,
 };

@@ -1879,23 +1879,32 @@ to Anthropic.
 
 **The Store** ([`app_store.c`](kernel/gui/app_store.c)) is where programs
 are found: the packages of every source (see Packages, above) and the apps
-built into nyrf, so it is also where Claude and Spotify are found.
-- **Discover** opens with a carousel - Claude, Spotify, a game - then the
-  apps built into nyrf and the packages by category (Games, Developer
-  tools, Utilities, Internet), as cards with Get, Open or Update on them.
-  Typing anywhere searches names, summaries and descriptions.
-- **A package's page** has its icon, what it is, its category, version and
-  size, Install (then Open and Remove, or Update when there is newer) with
-  a bar that fills as it downloads, is checked and unpacks, its
-  description and the details: versions, sizes, how it runs, what it
-  needs, where from. A built-in app's page says what it needs - for
-  Claude an API key from console.anthropic.com, for Spotify Premium and a
-  device to play on - and opens it.
+built into nyrf, so it is also where Claude and Spotify Remote are found.
+It is a catalogue, in Facet (see [DESIGN.md](DESIGN.md)): a column of
+categories at the left - Everything, Built into nyrf, Games, Developer
+tools, Utilities, Internet, then Installed and Sources - each marked with a
+diamond and showing how many it holds; a search field across the top
+(Ctrl+F, or just type); and the page, a grid of chamfered tiles.
+- **A tile** has the icon, the name, the category and version, one line of
+  what it is, and along its foot the state as a diamond pip - outlined for
+  not installed (with its size), leaf for installed, amber when the index
+  has newer - and one small button: Get, Open or Update. While it installs
+  the button gives way to a row of diamonds that fill.
+- **The detail sheet** slides over the page from the right when a tile is
+  clicked: icon, name, category, version and size, Install (then Open and
+  Remove, or Update when there is newer) with sixteen diamonds that fill
+  as it downloads, is checked and unpacks, its description, the details
+  (versions, sizes, what it needs, where from) and what it may touch -
+  where it installs, how it runs, and that it is checked by SHA-256 first.
+  A built-in app's sheet says what it needs - for Claude an API key from
+  console.anthropic.com, for Spotify Remote Premium and a device to play
+  on - and opens it. Esc, the diamond at its top right, or a click beside
+  it closes it.
 - **Installed** lists what is installed, each with Open and Remove, and
-  Update when the indexes have newer; Update all does them all. Its
-  sidebar entry carries the number waiting.
-- **Sources** lists the indexes, each with a remove button, a field to add
-  one, and Refresh now.
+  Update when the indexes have newer; Update all, at the top right, does
+  them all. Its entry in the column carries the number waiting, in amber.
+- **Sources** lists the indexes, each with a remove mark, a field to add
+  one, and Read them again.
 
 The work is a task of its own, one job at a time, its progress read every
 tick. The indexes are fetched once a boot when the Store opens (after
