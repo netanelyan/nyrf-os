@@ -865,8 +865,8 @@ time or all), highlighting for C, shell and Markdown, undo and redo,
 sharing the terminal's clipboard; Viewer, for pictures; Monitor (load over
 the last minute, every task's share, the timer's health); Settings (dark or
 light, wallpaper, accent colour, the terminal's theme, size and prompt,
-the screen's size and scale - kept in `~/.config/desktop`); Claude; Feeds;
-Music; Weather; Clock; Calculator; About; and Comet.
+the screen's size and scale - kept in `~/.config/desktop`); Claude; the
+Store; Feeds; Music; Weather; Clock; Calculator; About; and Comet.
 
 **Claude** ([`app_claude.c`](kernel/gui/app_claude.c)) is a chat with
 Claude, on the client in [`kernel/net/claude.c`](kernel/net/claude.c). It
@@ -922,6 +922,33 @@ tests: streaming, signed thinking, a refused key, a refusal, a long or slow
 answer, an answer using most of Markdown, and pictures described back.
 Every screen above was checked against it under QEMU; no request was made
 to Anthropic.
+
+**The Store** ([`app_store.c`](kernel/gui/app_store.c)) is where programs
+are found: the packages of every source (see Packages, above) and the apps
+built into nyrf, so it is also where Claude and Spotify are found.
+- **Discover** opens with a carousel - Claude, Spotify, a game - then the
+  apps built into nyrf and the packages by category (Games, Developer
+  tools, Utilities, Internet), as cards with Get, Open or Update on them.
+  Typing anywhere searches names, summaries and descriptions.
+- **A package's page** has its icon, what it is, its category, version and
+  size, Install (then Open and Remove, or Update when there is newer) with
+  a bar that fills as it downloads, is checked and unpacks, its
+  description and the details: versions, sizes, how it runs, what it
+  needs, where from. A built-in app's page says what it needs - for
+  Claude an API key from console.anthropic.com, for Spotify Premium and a
+  device to play on - and opens it.
+- **Installed** lists what is installed, each with Open and Remove, and
+  Update when the indexes have newer; Update all does them all. Its
+  sidebar entry carries the number waiting.
+- **Sources** lists the indexes, each with a remove button, a field to add
+  one, and Refresh now.
+
+The work is a task of its own, one job at a time, its progress read every
+tick. The indexes are fetched once a boot when the Store opens (after
+DHCP, if it is quicker than that). Icons come with the index and are kept
+in `~/.local/var/pkg/icons`. A program made for the terminal (terminal=1)
+opens in a new terminal with its command typed in; any other starts as the
+launcher starts one. Claude and the Store are in the dock.
 
 **Markdown and text fields** are shared pieces: `md_layout()` turns
 Markdown into runs and boxes at a width once, and `md_draw()` and
