@@ -83,7 +83,7 @@ _start (low)                      boot page tables, jump to the higher half, own
   -> sched_init, sched_self_test  this context becomes "main"; fairness,
                                   periods, deadline misses, switch cost
   -> vfs_init                     ramfs at /, the initrd unpacked into it
-  -> persist_init                 AHCI; /home/root restored from its disk, if any
+  -> persist_init                 AHCI, NVMe; /home/root restored from its disk, if any
   -> ioapic_init                  every pin masked until a driver opens it
   -> term_init                    the framebuffer becomes a 105x31 grid of 12x24 cells
   -> ps2kbd_init, ps2mouse_init, serial_input_init   IRQ 1, 12 and 4
@@ -383,6 +383,21 @@ before, ustar snapshots behind a `NYRFHOME` superblock, is read once and
 converted. Any other disk is never written: the disk booted from has a
 partition table, and is left alone. Delete `home.img` for a home directory
 as the initrd has it.
+
+**NVMe drives** count as disks too ([`kernel/dev/nvme.c`](kernel/dev/nvme.c)),
+since a laptop of today has no SATA. The controller is found on PCI and
+reset. It gets an admin queue pair, and Identify tells its model and
+namespaces. Each namespace with 512-byte sectors joins the AHCI disks in one
+list; one with 4 KiB sectors is listed and left alone. One I/O queue pair,
+made on the admin queue, carries reads and writes of up to 64 KiB, through
+the driver's own pages named in a PRP list. Like the AHCI driver it polls,
+watching each completion's phase bit. The same rule picks the home disk:
+an NVMe drive with a FAT32 volume across it, or a blank one, which is
+formatted. A drive with a partition table, such as one with Windows on it,
+is never written. Tested in QEMU (`-device nvme`): a blank 64 MiB drive
+was formatted and given the home on the first boot. On the next boot it was
+mounted again, and a note and a 1 MB song copied to it read back. The image
+opens on the host with `homefs.py`, every byte in place.
 
 **Archives** ([`cmd_archive.c`](kernel/shell/cmd_archive.c)), so files travel
 to and from other computers in the shapes they already come in: `gzip` and
@@ -985,7 +1000,7 @@ a calibration error that a 10 ms window cannot.
 | `kernel/shell/cmd_*.c` | the commands, one file per group |
 | `kernel/fs/vfs.c`, `ramfs.c`, `tar.c` | the VFS, the RAM filesystem at `/`, the initrd's unpacker |
 | `kernel/fs/fat32.c`, `persist.c` | FAT32 with long names; the home directory on a disk |
-| `kernel/dev/ahci.c` | PCI configuration, and SATA disks through AHCI |
+| `kernel/dev/ahci.c`, `nvme.c` | PCI configuration; SATA disks through AHCI, and NVMe drives |
 | `kernel/dev/xhci.c` | USB: the xHCI controller, keyboards, mice, tablets |
 | `kernel/gfx/gfx.c`, `raster.c`, `ttf.c` | surfaces and drawing; paths; TrueType and text |
 | `kernel/gfx/png.c`, `kernel/lib/zlib.c` | PNG both ways; inflate (raw, zlib, gzip) and deflate |

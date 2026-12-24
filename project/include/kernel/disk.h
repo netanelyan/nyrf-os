@@ -1,4 +1,5 @@
-/* Disks: PCI enumeration, and the SATA disks of an AHCI controller.
+/* Disks: PCI enumeration; the SATA disks of an AHCI controller, and the
+ * namespaces of an NVMe one (kernel/dev/nvme.c), in one list.
  *
  * PCI is read through the legacy configuration ports (0xCF8/0xCFC), which
  * every PC and QEMU's q35 have. The AHCI driver is the smallest that works:
@@ -20,14 +21,22 @@ void     pci_write(int bus, int dev, int fn, int off, uint32_t value);
 
 #define DISK_MAX 8
 
+#define DISK_AHCI 0
+#define DISK_NVME 1
+
 typedef struct {
-    int      port;
+    int      port; /* AHCI's port, or NVMe's namespace */
+    int      kind;
     uint64_t sectors;
     char     model[41];
 } disk_t;
 
-/* Finds the controller and the disks on it; returns how many. */
+/* Finds the controllers and the disks on them - AHCI's, then NVMe's;
+ * returns how many. */
 int           ahci_init(void);
+int           nvme_init(void);
+int           disk_add(const char *model, uint64_t sectors, int kind, int unit); /* its index, or -1 */
+int           nvme_rw(int nsid, uint64_t lba, uint32_t count, void *buf, int write);
 int           disk_count(void);
 const disk_t *disk_get(int i);
 /* 0 on success. count sectors from lba, to or from buf. */

@@ -10,6 +10,7 @@
  * the controller clears the bit when the disk is done. */
 
 #include <kernel/disk.h>
+#include <kernel/fmt.h>
 #include <kernel/cpu.h>
 #include <kernel/pmm.h>
 #include <kernel/serial.h>
@@ -264,21 +265,35 @@ int ahci_init(void)
             }
         }
     }
-    if (abar == NULL) {
-        return 0;
-    }
-    abar[0x04 / 4] |= GHC_AE;
-    const uint32_t pi = abar[0x0C / 4];
-    for (int p = 0; p < 32 && ndisks < DISK_MAX; p++) {
-        if (pi & (1u << p)) {
-            probe(p);
+    if (abar != NULL) {
+        abar[0x04 / 4] |= GHC_AE;
+        const uint32_t pi = abar[0x0C / 4];
+        for (int p = 0; p < 32 && ndisks < DISK_MAX; p++) {
+            if (pi & (1u << p)) {
+                probe(p);
+            }
         }
     }
+    nvme_init(); /* and the NVMe drives', after */
     for (int i = 0; i < ndisks; i++) {
-        serial_printf("[disk]  %u: %s, %u MiB, AHCI port %u\n", (unsigned)i, disks[i].model,
-                      (unsigned)(disks[i].sectors / 2048), (unsigned)disks[i].port);
+        serial_printf("[disk]  %u: %s, %u MiB, %s %u\n", (unsigned)i, disks[i].model, (unsigned)(disks[i].sectors / 2048),
+                      disks[i].kind == DISK_NVME ? "NVMe namespace" : "AHCI port", (unsigned)disks[i].port);
     }
     return ndisks;
+}
+
+int disk_add(const char *model, uint64_t sectors, int kind, int unit)
+{
+    if (ndisks == DISK_MAX) {
+        return -1;
+    }
+    disk_t *d = &disks[ndisks];
+    memset(d, 0, sizeof(*d));
+    ksnprintf(d->model, sizeof(d->model), "%s", model);
+    d->sectors = sectors;
+    d->kind    = kind;
+    d->port    = unit;
+    return ndisks++;
 }
 
 int disk_count(void)
@@ -297,6 +312,9 @@ int disk_read(int i, uint64_t lba, uint32_t count, void *buf)
 {
     if (i < 0 || i >= ndisks || lba + count > disks[i].sectors) {
         return -1;
+    }
+    if (disks[i].kind == DISK_NVME) {
+        return nvme_rw(disks[i].port, lba, count, buf, 0);
     }
     port_t  *pt = &ports[i];
     uint8_t *o  = buf;
@@ -320,6 +338,9 @@ int disk_write(int i, uint64_t lba, uint32_t count, const void *buf)
 {
     if (i < 0 || i >= ndisks || lba + count > disks[i].sectors) {
         return -1;
+    }
+    if (disks[i].kind == DISK_NVME) {
+        return nvme_rw(disks[i].port, lba, count, (void *)buf, 1);
     }
     port_t        *pt = &ports[i];
     const uint8_t *s  = buf;
