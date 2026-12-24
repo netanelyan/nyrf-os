@@ -230,6 +230,25 @@ What each app settled on, where the briefs above were silent:
   bullets are diamonds in `text-2`; quotes have a `facet-2` bar; links are
   the accent.
 
+### Spotify Remote
+
+- **Deck** at the left, 400 px of `ink-2` (340 in a narrow window): the
+  device as a 32 px chip, the cover as large as fits, cut 10 px on all
+  four corners with an `edge`; the title SemiBold 20 and the artists
+  `text-2` 14 under it, left-aligned. Saving a song is an outlined diamond
+  with a plus, filled with the accent once saved - not a heart.
+- **Transport**: shuffle and repeat 26 px outlined diamonds, back and on
+  38 px, play a 60 px `facet` diamond with the glyph in `ink-0`; a control
+  that is on gets an accent tint and outline. Seek and volume are 3 px
+  bars, the fill's end cut, a 10 px diamond at it while dragged or hovered.
+- **Library**: views as chips (the active one `facet` text and underline);
+  rows 48 px, covers 36 px cut 4 (artists 12); the song that plays has the
+  3 px accent bar and a diamond where its number was. Headings as in the
+  Store. A playlist's header is its cover at 112 px and a small filled
+  diamond "Play".
+- **Devices** are a 360 px sheet from the right, the playing one `ink-4`
+  with the accent bar and a filled diamond.
+
 ## 7. Checking
 
 For every screen: screenshot it at 1280x800 and 1920x1080, light and dark;

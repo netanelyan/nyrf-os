@@ -1927,19 +1927,25 @@ in `~/.local/var/pkg/icons`. A program made for the terminal (terminal=1)
 opens in a new terminal with its command typed in; any other starts as the
 launcher starts one. Claude and the Store are in the dock.
 
-**Spotify** ([`app_spotify.c`](kernel/gui/app_spotify.c)) is a remote for
-Spotify Connect. Spotify's audio is protected (Widevine), so nyrf cannot
+**Spotify Remote** ([`app_spotify.c`](kernel/gui/app_spotify.c)) is a
+remote for Spotify Connect, and looks like nyrf rather than like Spotify:
+Facet's ink and accent, no green and no Spotify logo, the controls as
+diamonds. Spotify's audio is protected (Widevine), so nyrf cannot
 play it; what it can do is what a phone's Spotify does for a speaker - say
 what to play, where. It needs **Spotify Premium**, which Spotify requires
 of anything that controls playback, and Spotify open on a phone, a
 computer or a speaker.
-- **Now playing**, along the bottom: the cover (a JPEG, decoded by
-  `jpeg.c`), the title and artists, like and unlike, shuffle, back, play or
-  pause, on, repeat (off, the list, the song), a bar to seek on that runs on
-  by the clock between polls, the device it plays on and its volume. The
-  devices button lists every device Spotify knows, and picking one moves
+- **The deck**, at the left: where it plays, as a chip; the cover (a JPEG,
+  decoded by `jpeg.c`) large, in a frame cut at two corners; the title and
+  artists left-aligned under it, with a diamond that saves the song to
+  Liked Songs or takes it out; a 3 px bar with a chamfered end to seek on,
+  which runs on by the clock between polls; then shuffle, back, play or
+  pause (the filled diamond), on and repeat (off, the list, the song); and
+  the volume. The devices chip opens a sheet over the library listing
+  every device Spotify knows, the one playing marked; picking one moves
   the playing there.
-- **Home** has what was played lately and your playlists; **Search** finds
+- **The library**, at the right, has its views as chips: **Home** has what
+  was played lately and your playlists, as rows; **Search** finds
   songs, albums, artists and playlists; a playlist's or an album's page
   lists its songs under its cover with a play button; **Liked Songs** and
   the **Queue** are pages too. A click on a song plays it in its context

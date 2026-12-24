@@ -1,4 +1,4 @@
-/* Spotify: a remote for Spotify Connect, over the Web API.
+/* Spotify Remote: a remote for Spotify Connect, over the Web API.
  *
  * Spotify's audio is protected (Widevine), so nyrf cannot play it. What it
  * can do is what a phone's Spotify does for a speaker: say what to play,
@@ -24,7 +24,15 @@
  * refreshes the token and asks again; a 429 waits as long as Retry-After
  * says; a 403 is Premium; a 404 from the player is no device. Between
  * polls the progress bar runs on by the clock. What plays shows in the
- * top bar, as Music's does, when Music is not playing itself. */
+ * top bar, as Music's does, when Music is not playing itself.
+ *
+ * It looks like nyrf, not like Spotify (DESIGN.md 6): Facet's ink, no
+ * green. The deck at the left holds what plays - the cover large in a
+ * frame cut at two corners, the song left-aligned under it, a 3 px bar
+ * with a chamfered end for where it is, and the controls as diamonds,
+ * play the filled one. The library at the right has its views as chips -
+ * Home, Search, Liked Songs, Queue - and everything in it as Facet rows.
+ * Choosing the device to play on is a sheet that slides over it. */
 
 #include "widgets.h"
 
@@ -43,7 +51,6 @@
 surface_t *jpeg_decode(const uint8_t *data, size_t len, const char **why);
 
 #define CONFIG      NYSH_HOME "/.config/spotify"
-#define GREEN       0x1ed760
 #define SIDEBAR_W   232
 #define BAR_H       92
 #define POLL_MS     3000
@@ -902,7 +909,7 @@ static void worker_main(void *arg)
 
 enum {
     H_NONE, H_NAV, H_PLAYLIST, H_PLAY, H_PREV, H_NEXT, H_SHUFFLE, H_REPEAT, H_BAR, H_VOL, H_LIKE, H_DEVICES, H_ROW,
-    H_CARD, H_BIGPLAY, H_FIELD, H_SAVE, H_DEV, H_SEARCH, H_BACK, H_BANNER
+    H_CARD, H_BIGPLAY, H_FIELD, H_SAVE, H_DEV, H_SEARCH, H_BACK, H_BANNER, H_SCRIM, H_SHEET, H_SHEET_X, H_DEVROW
 };
 
 typedef struct {
@@ -931,6 +938,7 @@ typedef struct {
     uint64_t    status_ms;
     uint32_t    art_clock;
     int         want_devices_menu;
+    int         sheet; /* the devices' sheet is open */
     uint32_t    pushed; /* commands asked for */
 } sw_t;
 
@@ -1049,37 +1057,6 @@ static const surface_t *art(sw_t *s, const char *url)
 }
 
 /* A cover in r, or a block of colour from the name while it comes. */
-static void cover(canvas_t *c, sw_t *s, const char *url, const char *name, rect_t r, int round)
-{
-    const surface_t *a = art(s, url);
-    if (a != NULL) {
-        gfx_blit_scaled(c, r, a, rect_make(0, 0, a->w, a->h), 255);
-        if (round) {
-            /* An artist's: a circle, the corners painted over. */
-            for (int y = 0; y < r.h; y++) {
-                const int dy = 2 * y + 1 - r.h, rr = r.w * r.w;
-                for (int x = 0; x < r.w; x++) {
-                    const int dx = 2 * x + 1 - r.w;
-                    if (dx * dx + dy * dy > rr) {
-                        gfx_fill(c, r.x + x, r.y + y, 1, 1, GFX_RGB(UI_WINDOW));
-                    }
-                }
-            }
-        }
-        return;
-    }
-    uint32_t h = 2166136261u;
-    for (const char *p = name; *p != '\0'; p++) {
-        h = (h ^ (uint8_t)*p) * 16777619u;
-    }
-    static const uint32_t hues[] = { 0x3d8bd8, 0xe07a5f, 0x4fd18b, 0xffb454, 0xb58cff, 0x30cfd0 };
-    if (round) {
-        gfx_circle(c, FX(r.x) + FX(r.w) / 2, FX(r.y) + FX(r.h) / 2, FX(r.w) / 2, gfx_rgba(hues[h % 6], 120));
-    } else {
-        gfx_rrect_gradient(c, r.x, r.y, r.w, r.h, 4, gfx_rgba(hues[h % 6], 150), gfx_rgba(hues[h % 6], 60));
-    }
-}
-
 static void mmss(char *out, size_t cap, uint32_t ms)
 {
     ksnprintf(out, cap, "%u:%02u", ms / 60000, ms / 1000 % 60);
@@ -1159,23 +1136,6 @@ static void glyph_repeat(canvas_t *c, int cx, int cy, int one, uint32_t color)
     }
 }
 
-static void glyph_heart(canvas_t *c, int cx, int cy, int on, uint32_t color)
-{
-    path_t p;
-    path_init(&p, segs, 512);
-    path_circle(&p, FX(cx - 3) - 64, FX(cy - 2), FX(4) - 32);
-    path_circle(&p, FX(cx + 3) + 64, FX(cy - 2), FX(4) - 32);
-    tri(&p, cx - 8, cy - 1, cx + 8, cy - 1, cx, cy + 8);
-    path_fill(c, &p, color);
-    if (!on) {
-        path_init(&p, segs, 512);
-        path_circle(&p, FX(cx - 3) - 64, FX(cy - 2), FX(4) - 32 - 330);
-        path_circle(&p, FX(cx + 3) + 64, FX(cy - 2), FX(4) - 32 - 330);
-        tri(&p, cx - 6, cy - 1, cx + 6, cy - 1, cx, cy + 6);
-        path_fill(c, &p, GFX_RGB(UI_BAR));
-    }
-}
-
 static void glyph_speaker(canvas_t *c, int x, int cy, uint32_t color)
 {
     path_t p;
@@ -1185,188 +1145,290 @@ static void glyph_speaker(canvas_t *c, int x, int cy, uint32_t color)
     path_fill(c, &p, color);
 }
 
-static void glyph_device(canvas_t *c, int cx, int cy, uint32_t color)
+/* -- drawing: Facet's pieces ------------------------------------------------------------------------------- */
+
+#define ON_ACCENT (ui_light ? UI_TEXT : UI_GLASS) /* a glyph on a facet fill */
+
+/* A cover in a chamfered frame: the picture, its corners cut by painting
+ * the panel's own ink over them, and a one-pixel edge. With no picture yet,
+ * a quiet tile tinted from the name, with an outlined diamond. */
+static void framed(canvas_t *c, sw_t *s, const char *url, const char *name, rect_t r, int cut, uint32_t bg)
 {
-    gfx_rrect_stroke(c, cx - 9, cy - 7, 13, 14, 2, color);
-    gfx_rrect_stroke(c, cx + 5, cy - 4, 6, 11, 2, color);
-    gfx_circle(c, FX(cx - 2), FX(cy + 3), FX(2), color);
+    const surface_t *a = art(s, url);
+    if (a != NULL) {
+        gfx_blit_scaled(c, r, a, rect_make(0, 0, a->w, a->h), 255);
+        path_t p;
+        path_init(&p, segs, 512);
+        tri(&p, r.x, r.y, r.x + cut, r.y, r.x, r.y + cut);
+        tri(&p, r.x + r.w, r.y, r.x + r.w, r.y + cut, r.x + r.w - cut, r.y);
+        tri(&p, r.x, r.y + r.h, r.x, r.y + r.h - cut, r.x + cut, r.y + r.h);
+        tri(&p, r.x + r.w, r.y + r.h, r.x + r.w - cut, r.y + r.h, r.x + r.w, r.y + r.h - cut);
+        path_fill(c, &p, GFX_RGB(bg));
+    } else {
+        uint32_t h = 2166136261u;
+        for (const char *q = name; *q != '\0'; q++) {
+            h = (h ^ (uint8_t)*q) * 16777619u;
+        }
+        const uint32_t hues[] = { ui_accent, UI_FACET2, UI_AMBER, UI_LEAF, UI_EMBER };
+        gfx_chamfer(c, r.x, r.y, r.w, r.h, cut, CORNERS_ALL, GFX_RGB(UI_CARD));
+        gfx_chamfer(c, r.x, r.y, r.w, r.h, cut, CORNERS_ALL, gfx_rgba(hues[h % 5], 46));
+        if (r.w >= 24) {
+            gfx_diamond_stroke(c, r.x + r.w / 2, r.y + r.h / 2, r.w / 6, gfx_rgba(hues[h % 5], 200));
+        }
+    }
+    gfx_chamfer_stroke(c, r.x, r.y, r.w, r.h, cut, CORNERS_ALL, GFX_RGB(UI_LINE));
 }
 
-/* -- drawing: the parts ------------------------------------------------------------------------------- */
-
-static void draw_bar(window_t *w, canvas_t *c, sw_t *s)
+/* A transport control: a diamond, filled or outlined, its glyph inside. */
+static void control(canvas_t *c, int cx, int cy, int r, int filled, int hover, int on)
 {
-    const int cw = w->content->w, ch = w->content->h, y = ch - BAR_H;
-    gfx_fill(c, 0, y, cw, BAR_H, GFX_RGB(UI_BAR));
-    gfx_fill(c, 0, y, cw, 1, GFX_RGB(UI_LINE));
-    const state_t *st = &s->st;
-    /* What plays. */
-    if (st->active && st->title[0] != '\0') {
-        cover(c, s, st->art, st->album, rect_make(16, y + 16, 60, 60), 0);
-        const int tw = cw / 2 - 260 - 92 > 120 ? cw / 2 - 260 - 92 : 120;
-        text_draw_ex(c, face_bold, 13, 92, y + 40, GFX_RGB(UI_TEXT), st->title, 0, tw - 30);
-        text_draw_ex(c, face_regular, 12, 92, y + 59, GFX_RGB(UI_TEXT2), st->artists, 0, tw - 30);
-        const int hx = 92 + (text_width(face_bold, 13, st->title) < tw - 30 ? text_width(face_bold, 13, st->title) : tw - 30) + 18;
-        glyph_heart(c, hx, y + 35, st->liked, st->liked ? GFX_RGB(GREEN) : GFX_RGB(is_hover(s, H_LIKE, 0) ? UI_TEXT : UI_TEXT3));
-        hit_add(s, rect_make(hx - 12, y + 22, 24, 24), H_LIKE, 0);
+    if (filled) {
+        gfx_diamond(c, cx, cy, r, hover ? gfx_lerp(GFX_RGB(ui_accent), GFX_RGB(UI_TEXT), 40) : GFX_RGB(ui_accent));
     } else {
-        gfx_rrect(c, 16, y + 16, 60, 60, 6, gfx_rgba(UI_INK, 18));
-        text_draw(c, face_bold, 13, 92, y + 40, GFX_RGB(UI_TEXT2), st->active ? "Nothing playing" : "No device playing");
-        text_draw(c, face_regular, 12, 92, y + 59, GFX_RGB(UI_TEXT3), "Pick a device on the right");
+        if (hover || on) {
+            gfx_diamond(c, cx, cy, r, on ? gfx_rgba(ui_accent, 50) : GFX_RGB(UI_HOVER));
+        }
+        gfx_diamond_stroke(c, cx, cy, r, GFX_RGB(on ? ui_accent : hover ? UI_TEXT2 : UI_TEXT3));
     }
-    /* The controls, and where in the song. */
-    const int cx = cw / 2, cy = y + 32;
-    const uint32_t on = GFX_RGB(GREEN), dim = GFX_RGB(UI_TEXT2), hi = GFX_RGB(UI_TEXT);
-    glyph_shuffle(c, cx - 96, cy, st->shuffle ? on : is_hover(s, H_SHUFFLE, 0) ? hi : dim);
-    if (st->shuffle) {
-        gfx_circle(c, FX(cx - 96), FX(cy + 13), FX(2), on);
+}
+
+/* A 3 px bar filled f of 1000, its filled end cut at 45 degrees; a small
+ * diamond marks the end while it is being moved. */
+static void thin_bar(canvas_t *c, rect_t r, int f, int lit)
+{
+    const int cy = r.y + r.h / 2;
+    f            = f < 0 ? 0 : f > 1000 ? 1000 : f;
+    gfx_fill(c, r.x, cy - 1, r.w, 3, GFX_RGB(UI_LINE));
+    const int fw = r.w * f / 1000;
+    if (fw > 0) {
+        gfx_chamfer(c, r.x, cy - 1, fw + 2, 3, 2, CORNER_TR | CORNER_BR, GFX_RGB(lit ? ui_accent : UI_TEXT2));
     }
-    hit_add(s, rect_make(cx - 112, cy - 16, 32, 32), H_SHUFFLE, 0);
-    glyph_skip(c, cx - 48, cy, -1, is_hover(s, H_PREV, 0) ? hi : dim);
-    hit_add(s, rect_make(cx - 64, cy - 16, 32, 32), H_PREV, 0);
-    gfx_circle(c, FX(cx), FX(cy), FX(17), is_hover(s, H_PLAY, 0) ? GFX_RGB(0xFFFFFF) : GFX_RGB(UI_TEXT));
-    glyph_play(c, cx + (st->playing ? 0 : 1), cy, st->playing, GFX_RGB(UI_BAR), 7);
-    hit_add(s, rect_make(cx - 18, cy - 18, 36, 36), H_PLAY, 0);
-    glyph_skip(c, cx + 48, cy, 1, is_hover(s, H_NEXT, 0) ? hi : dim);
-    hit_add(s, rect_make(cx + 32, cy - 16, 32, 32), H_NEXT, 0);
-    glyph_repeat(c, cx + 96, cy, st->repeat == 2, st->repeat ? on : is_hover(s, H_REPEAT, 0) ? hi : dim);
-    if (st->repeat) {
-        gfx_circle(c, FX(cx + 96), FX(cy + 13), FX(2), on);
+    if (lit) {
+        gfx_diamond(c, r.x + fw, cy, 5, GFX_RGB(ui_accent));
     }
-    hit_add(s, rect_make(cx + 80, cy - 16, 32, 32), H_REPEAT, 0);
-    const rect_t bar = rect_make(cx - 230, y + 62, 460, 14);
+}
+
+/* -- drawing: the deck (what plays, and the controls) ------------------------------------------------------ */
+
+#define DECK_W   400
+#define LIB_TOP  64
+#define SHEET_W  360
+
+static int deck_w(const window_t *w)
+{
+    return w->content->w >= 960 ? DECK_W : 340;
+}
+
+static void draw_deck(window_t *w, canvas_t *c, sw_t *s)
+{
+    const int dw = deck_w(w), ch = w->content->h;
+    gfx_fill(c, 0, 0, dw, ch, GFX_RGB(UI_BAR));
+    gfx_fill(c, dw - 1, 0, 1, ch, GFX_RGB(UI_LINE));
+    const state_t *st = &s->st;
+    const int      x  = 32, cwid = dw - 64;
+    /* Where it plays: a chip at the top that opens the device sheet. */
+    const rect_t dv = rect_make(x, 20, cwid, 32);
+    gfx_chamfer(c, dv.x, dv.y, dv.w, dv.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(is_hover(s, H_DEVICES, 0) ? UI_HOVER : UI_CARD));
+    gfx_chamfer_stroke(c, dv.x, dv.y, dv.w, dv.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(UI_LINE));
+    if (st->active) {
+        gfx_diamond(c, dv.x + 16, dv.y + 16, 4, GFX_RGB(ui_accent));
+    } else {
+        gfx_diamond_stroke(c, dv.x + 16, dv.y + 16, 4, GFX_RGB(UI_TEXT3));
+    }
+    char line[96];
+    if (st->active && st->device_name[0] != '\0') {
+        ksnprintf(line, sizeof(line), "Playing on %s", st->device_name);
+    } else {
+        ksnprintf(line, sizeof(line), "No device playing: choose one");
+    }
+    text_draw_ex(c, face_regular, 12, dv.x + 30, dv.y + 20, GFX_RGB(st->active ? UI_TEXT : UI_TEXT2), line, 0, dv.w - 60);
+    text_draw_right(c, face_regular, 12, dv.x + dv.w - 12, dv.y + 20, GFX_RGB(UI_TEXT3), "Devices");
+    hit_add(s, dv, H_DEVICES, 0);
+
+    /* The cover, large, in a frame cut at two corners like a window's. */
+    int side = ch - 68 - 260;
+    side     = side > cwid ? cwid : side < 120 ? 120 : side;
+    const rect_t cr = rect_make(x, 68, side, side);
+    if (st->active && st->title[0] != '\0') {
+        framed(c, s, st->art, st->album, cr, FACET_WINDOW, UI_BAR);
+    } else {
+        gfx_chamfer(c, cr.x, cr.y, cr.w, cr.h, FACET_WINDOW, CORNERS_ALL, GFX_RGB(UI_CARD));
+        gfx_chamfer_stroke(c, cr.x, cr.y, cr.w, cr.h, FACET_WINDOW, CORNERS_ALL, GFX_RGB(UI_LINE));
+        gfx_diamond_stroke(c, cr.x + cr.w / 2, cr.y + cr.h / 2, cr.w / 6, GFX_RGB(UI_TEXT3));
+        gfx_diamond_stroke(c, cr.x + cr.w / 2, cr.y + cr.h / 2, cr.w / 6 - 8, GFX_RGB(UI_TEXT3));
+    }
+    int y = cr.y + cr.h + 34;
+    /* The song, left-aligned under it; saving it is the diamond at the right. */
+    if (st->active && st->title[0] != '\0') {
+        text_draw_ex(c, face_bold, 20, x, y, GFX_RGB(UI_TEXT), st->title, 0, cwid - 40);
+        text_draw_ex(c, face_regular, 14, x, y + 24, GFX_RGB(UI_TEXT2), st->artists, 0, cwid - 40);
+        const int lx = x + cwid - 12, ly = y - 6;
+        control(c, lx, ly, 11, 0, is_hover(s, H_LIKE, 0), st->liked);
+        if (st->liked) {
+            gfx_diamond(c, lx, ly, 5, GFX_RGB(ui_accent));
+        } else {
+            ui_glyph(c, GLYPH_PLUS, lx, ly, 9, GFX_RGB(is_hover(s, H_LIKE, 0) ? UI_TEXT : UI_TEXT3));
+        }
+        hit_add(s, rect_make(lx - 14, ly - 14, 28, 28), H_LIKE, 0);
+    } else {
+        text_draw(c, face_bold, 20, x, y, GFX_RGB(UI_TEXT2), st->active ? "Nothing playing" : "No device playing");
+        text_draw_ex(c, face_regular, 13, x, y + 24, GFX_RGB(UI_TEXT3), "Open Spotify on a phone, a computer or a speaker",
+                     0, cwid);
+    }
+    y += 50;
+    /* Where in the song. */
+    const rect_t   bar = rect_make(x, y, cwid, 14);
     const uint32_t pos = s->drag == 1 ? (uint32_t)((uint64_t)s->drag_val * st->duration / 1000) : position(s);
     const int      f   = st->duration > 0 ? (int)((uint64_t)pos * 1000 / st->duration) : 0;
-    gfx_rrect(c, bar.x, bar.y + 5, bar.w, 4, 2, gfx_rgba(UI_INK, 40));
-    gfx_rrect(c, bar.x, bar.y + 5, bar.w * f / 1000, 4, 2, is_hover(s, H_BAR, 0) || s->drag == 1 ? on : hi);
-    if (is_hover(s, H_BAR, 0) || s->drag == 1) {
-        gfx_circle(c, FX(bar.x + bar.w * f / 1000), FX(bar.y + 7), FX(6), GFX_RGB(0xFFFFFF));
-    }
+    thin_bar(c, bar, f, is_hover(s, H_BAR, 0) || s->drag == 1);
     hit_add(s, bar, H_BAR, 0);
     char a[16], b[16];
     mmss(a, sizeof(a), pos);
     mmss(b, sizeof(b), st->duration);
-    text_draw_right(c, face_regular, 11, bar.x - 10, bar.y + 11, GFX_RGB(UI_TEXT3), a);
-    text_draw(c, face_regular, 11, bar.x + bar.w + 10, bar.y + 11, GFX_RGB(UI_TEXT3), b);
-    /* Which device, and how loud. */
-    const rect_t dv = rect_make(cw - 236, y + 28, 32, 32);
-    if (is_hover(s, H_DEVICES, 0)) {
-        gfx_rrect(c, dv.x, dv.y, dv.w, dv.h, 8, gfx_rgba(UI_INK, 24));
-    }
-    glyph_device(c, dv.x + 16, dv.y + 16, st->active ? on : hi);
-    hit_add(s, dv, H_DEVICES, 0);
-    const rect_t vol = rect_make(cw - 160, y + 38, 128, 12);
+    text_draw_ex(c, face_regular, 11, x, y + 30, GFX_RGB(UI_TEXT3), a, TEXT_TABULAR, 0);
+    text_draw_right(c, face_regular, 11, x + cwid, y + 30, GFX_RGB(UI_TEXT3), b);
+    /* The controls, as diamonds; play is the filled one. */
+    const int cy = y + 74, mx = x + cwid / 2;
+    control(c, mx - 132, cy, 13, 0, is_hover(s, H_SHUFFLE, 0), st->shuffle);
+    glyph_shuffle(c, mx - 132, cy, GFX_RGB(st->shuffle ? ui_accent : UI_TEXT2));
+    hit_add(s, rect_make(mx - 148, cy - 16, 32, 32), H_SHUFFLE, 0);
+    control(c, mx - 70, cy, 19, 0, is_hover(s, H_PREV, 0), 0);
+    glyph_skip(c, mx - 70, cy, -1, GFX_RGB(UI_TEXT));
+    hit_add(s, rect_make(mx - 90, cy - 20, 40, 40), H_PREV, 0);
+    control(c, mx, cy, 30, 1, is_hover(s, H_PLAY, 0), 0);
+    glyph_play(c, mx + (st->playing ? 0 : 2), cy, st->playing, GFX_RGB(ON_ACCENT), 8);
+    hit_add(s, rect_make(mx - 30, cy - 30, 60, 60), H_PLAY, 0);
+    control(c, mx + 70, cy, 19, 0, is_hover(s, H_NEXT, 0), 0);
+    glyph_skip(c, mx + 70, cy, 1, GFX_RGB(UI_TEXT));
+    hit_add(s, rect_make(mx + 50, cy - 20, 40, 40), H_NEXT, 0);
+    control(c, mx + 132, cy, 13, 0, is_hover(s, H_REPEAT, 0), st->repeat != 0);
+    glyph_repeat(c, mx + 132, cy, st->repeat == 2, GFX_RGB(st->repeat ? ui_accent : UI_TEXT2));
+    hit_add(s, rect_make(mx + 116, cy - 16, 32, 32), H_REPEAT, 0);
+    /* How loud. */
+    const int    vy  = cy + 58;
+    const rect_t vol = rect_make(x + 28, vy - 7, cwid - 28 - 44, 14);
     const int    v   = s->drag == 2 ? s->drag_val / 10 : st->volume;
-    glyph_speaker(c, vol.x - 24, vol.y + 6, dim);
-    gfx_rrect(c, vol.x, vol.y + 4, vol.w, 4, 2, gfx_rgba(UI_INK, 40));
-    gfx_rrect(c, vol.x, vol.y + 4, vol.w * v / 100, 4, 2, is_hover(s, H_VOL, 0) || s->drag == 2 ? on : hi);
+    glyph_speaker(c, x, vy, GFX_RGB(UI_TEXT2));
+    thin_bar(c, vol, v * 10, is_hover(s, H_VOL, 0) || s->drag == 2);
     hit_add(s, vol, H_VOL, 0);
-    if (st->active && st->device_name[0] != '\0') {
-        char line[96];
-        ksnprintf(line, sizeof(line), "Playing on %s", st->device_name);
-        text_draw_ex(c, face_regular, 11, cw - 196, y + 76, on, line, 0, 180);
-    }
+    char vv[8];
+    ksnprintf(vv, sizeof(vv), "%d", v);
+    text_draw_right(c, face_regular, 11, x + cwid, vy + 4, GFX_RGB(UI_TEXT3), vv);
 }
+
+/* -- drawing: the library (Home, Search, a playlist's songs, the queue) ------------------------------------- */
 
 static const char *const nav[] = { "Home", "Search", "Liked Songs", "Queue" };
 static const int         nav_view[] = { V_HOME, V_SEARCH, V_LIKED, V_QUEUE };
 
-static void draw_sidebar(window_t *w, canvas_t *c, sw_t *s)
+/* The library's views as chips across its top (DESIGN.md: tabs are chips). */
+static void draw_chips(window_t *w, canvas_t *c, sw_t *s)
 {
-    const int ch = w->content->h - BAR_H;
-    ui_sidebar(c, rect_make(0, 0, SIDEBAR_W, ch));
-    icon_draw(c, ICON_SPOTIFY, 18, 16, 26);
-    text_draw(c, face_bold, 17, 52, 35, GFX_RGB(UI_TEXT), "Spotify");
-    for (int i = 0; i < 4; i++) {
-        const rect_t r = rect_make(10, 60 + i * 34, SIDEBAR_W - 20, 32);
-        ui_sidebar_item(c, r, 0, nav[i], s->view == nav_view[i], is_hover(s, H_NAV, i));
-        hit_add(s, r, H_NAV, i);
+    const int lx = deck_w(w), cw = w->content->w;
+    gfx_fill(c, lx, 0, cw - lx, LIB_TOP, GFX_RGB(UI_WINDOW));
+    if (s->scroll > 0) {
+        gfx_fill(c, lx, LIB_TOP - 1, cw - lx, 1, GFX_RGB(UI_LINE));
     }
-    ui_section(c, 22, 216, "YOUR PLAYLISTS");
-    const list_t *h = s->home;
-    for (int i = 0; h != NULL && i < h->nextra; i++) {
-        const int y = 228 + i * 30;
-        if (y + 30 > ch - 8) {
-            break;
+    int x = lx + 28;
+    for (int i = 0; i < 4; i++) {
+        const int    tw = text_width(face_regular, 13, nav[i]) + 28;
+        const rect_t r  = rect_make(x, 18, tw, 30);
+        const int    on = s->view == nav_view[i] || (i == 0 && (s->view == V_PLAYLIST || s->view == V_ALBUM));
+        gfx_chamfer(c, r.x, r.y, r.w, r.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(is_hover(s, H_NAV, i) ? UI_HOVER : UI_CARD));
+        if (on) {
+            gfx_fill(c, r.x + FACET_CHIP, r.y + r.h - 2, r.w - 2 * FACET_CHIP, 2, GFX_RGB(ui_accent));
         }
-        const rect_t r = rect_make(10, y, SIDEBAR_W - 20, 28);
-        ui_sidebar_item(c, r, 0, h->extra[i].name, s->view == V_PLAYLIST && strcmp(s->view_id, h->extra[i].id) == 0,
-                        is_hover(s, H_PLAYLIST, i));
-        hit_add(s, r, H_PLAYLIST, i);
+        text_draw(c, on ? face_bold : face_regular, 13, r.x + 14, r.y + 20, GFX_RGB(on ? ui_accent : UI_TEXT2), nav[i]);
+        hit_add(s, r, H_NAV, i);
+        x += tw + 8;
     }
 }
 
-/* A card: the cover square, then its name and what it is. */
-static void card(canvas_t *c, sw_t *s, const item_t *it, rect_t r, int index)
+/* A row of a list: a song (playing it marks it with the accent diamond),
+ * or an album, an artist or a playlist to open. */
+static void row(canvas_t *c, sw_t *s, const item_t *it, int kind, int index, int num, int x, int y, int w)
 {
-    const int hov = is_hover(s, H_CARD, index);
+    const int hov = is_hover(s, kind, index), now = s->st.active && strcmp(it->id, s->st.id) == 0;
     if (hov) {
-        gfx_rrect(c, r.x - 8, r.y - 8, r.w + 16, r.h + 16, 10, gfx_rgba(UI_INK, 14));
+        gfx_chamfer(c, x - 10, y, w + 20, 48, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_CARD));
     }
-    cover(c, s, it->image, it->name, rect_make(r.x, r.y, r.w, r.w), it->kind == I_ARTIST);
-    text_draw_ex(c, face_bold, 13, r.x, r.y + r.w + 22, GFX_RGB(UI_TEXT), it->name, 0, r.w);
+    if (now) {
+        gfx_fill(c, x - 10, y + FACET_BUTTON, 3, 48 - 2 * FACET_BUTTON, GFX_RGB(ui_accent));
+    }
+    const int song = it->kind == I_TRACK;
+    if (song) {
+        if (now) {
+            if (s->st.playing) {
+                gfx_diamond(c, x + 14, y + 24, 5, GFX_RGB(ui_accent));
+            } else {
+                gfx_diamond_stroke(c, x + 14, y + 24, 5, GFX_RGB(ui_accent));
+            }
+        } else if (hov) {
+            glyph_play(c, x + 14, y + 24, 0, GFX_RGB(UI_TEXT), 5);
+        } else {
+            char n[16];
+            ksnprintf(n, sizeof(n), "%d", num);
+            text_draw_right(c, face_regular, 12, x + 22, y + 28, GFX_RGB(UI_TEXT3), n);
+        }
+    } else {
+        gfx_diamond_stroke(c, x + 14, y + 24, 4, GFX_RGB(hov ? ui_accent : UI_TEXT3));
+    }
+    framed(c, s, it->thumb[0] ? it->thumb : it->image, it->name, rect_make(x + 34, y + 6, 36, 36),
+           it->kind == I_ARTIST ? 12 : 4, hov ? UI_CARD : UI_WINDOW);
     char sub[120];
     if (it->kind == I_PLAYLIST) {
-        ksnprintf(sub, sizeof(sub), "%s", it->sub[0] ? it->sub : "Playlist");
+        ksnprintf(sub, sizeof(sub), "Playlist  \xC2\xB7  %s", it->sub[0] ? it->sub : "yours");
     } else if (it->kind == I_ALBUM) {
-        ksnprintf(sub, sizeof(sub), "Album \xC2\xB7 %s", it->sub);
+        ksnprintf(sub, sizeof(sub), "Album  \xC2\xB7  %s", it->sub);
+    } else if (it->kind == I_ARTIST) {
+        ksnprintf(sub, sizeof(sub), "Artist");
     } else {
         ksnprintf(sub, sizeof(sub), "%s", it->sub);
     }
-    text_draw_ex(c, face_regular, 12, r.x, r.y + r.w + 40, GFX_RGB(UI_TEXT3), sub, 0, r.w);
-    if (hov) {
-        gfx_circle(c, FX(r.x + r.w - 26), FX(r.y + r.w - 26), FX(20), GFX_RGB(GREEN));
-        glyph_play(c, r.x + r.w - 25, r.y + r.w - 26, 0, GFX_RGB(0x0b0c10), 7);
-    }
-    hit_add(s, rect_make(r.x - 8, r.y - 8, r.w + 16, r.h + 16), H_CARD, index);
-}
-
-/* A song a row: number (or bars, if it plays), cover, name, artists, album, length. */
-static void row(canvas_t *c, sw_t *s, const item_t *it, int index, int num, int x, int y, int w)
-{
-    const int hov = is_hover(s, H_ROW, index), now = s->st.active && strcmp(it->id, s->st.id) == 0;
-    if (hov) {
-        gfx_rrect(c, x - 8, y, w + 16, 52, 8, gfx_rgba(UI_INK, 18));
-    }
-    char n[16];
-    if (now && s->st.playing) {
-        const uint64_t ms = now_ms();
-        for (int k = 0; k < 3; k++) {
-            const int hgt = 4 + (int)((ms / 110 + (uint64_t)k * 4) % 9);
-            gfx_rrect(c, x + 6 + k * 5, y + 33 - hgt, 3, hgt, 1, GFX_RGB(GREEN));
-        }
-    } else if (hov) {
-        glyph_play(c, x + 14, y + 26, 0, GFX_RGB(UI_TEXT), 5);
+    const int nw = w - 84 - 64;
+    text_draw_ex(c, now ? face_bold : face_regular, 14, x + 82, y + 22, GFX_RGB(now ? ui_accent : UI_TEXT), it->name, 0, nw);
+    text_draw_ex(c, face_regular, 12, x + 82, y + 39, GFX_RGB(UI_TEXT3), sub, 0, nw);
+    if (song) {
+        char d[16];
+        mmss(d, sizeof(d), it->dur);
+        text_draw_right(c, face_regular, 12, x + w, y + 28, GFX_RGB(UI_TEXT3), d);
     } else {
-        ksnprintf(n, sizeof(n), "%d", num);
-        text_draw_right(c, face_regular, 13, x + 24, y + 31, GFX_RGB(UI_TEXT3), n);
+        ui_glyph(c, GLYPH_CHEVRON, x + w - 6, y + 24, 10, GFX_RGB(UI_TEXT3));
     }
-    cover(c, s, it->thumb[0] ? it->thumb : it->image, it->name, rect_make(x + 40, y + 6, 40, 40), 0);
-    const int nw = (w - 96 - 70) * 55 / 100;
-    text_draw_ex(c, face_regular, 14, x + 94, y + 24, GFX_RGB(now ? GREEN : UI_TEXT), it->name, 0, nw);
-    text_draw_ex(c, face_regular, 12, x + 94, y + 42, GFX_RGB(UI_TEXT3), it->sub, 0, nw);
-    char d[16];
-    mmss(d, sizeof(d), it->dur);
-    text_draw_right(c, face_regular, 12, x + w, y + 31, GFX_RGB(UI_TEXT3), d);
-    hit_add(s, rect_make(x - 8, y, w + 16, 52), H_ROW, index);
+    hit_add(s, rect_make(x - 10, y, w + 20, 48), kind, index);
 }
 
-static int cards(canvas_t *c, sw_t *s, const item_t *items, int n, int base, int x, int y, int w)
+static int rows_of(canvas_t *c, sw_t *s, const item_t *items, int n, int kind, int base, int x, int y, int w)
 {
-    const int cols = (w + 24) / (164 + 24) > 0 ? (w + 24) / (164 + 24) : 1;
-    const int cw   = (w - (cols - 1) * 24) / cols;
     for (int i = 0; i < n; i++) {
-        card(c, s, &items[i], rect_make(x + (i % cols) * (cw + 24), y + (i / cols) * (cw + 76), cw, cw + 52), base + i);
+        row(c, s, &items[i], kind, base + i, i + 1, x, y + i * 50, w);
     }
-    return n > 0 ? ((n + cols - 1) / cols) * (cw + 76) : 0;
+    return n * 50;
+}
+
+/* A heading inside the library: a small diamond and small capitals. */
+static int heading(canvas_t *c, int x, int y, const char *title)
+{
+    char up[48];
+    int  k = 0;
+    for (; title[k] != '\0' && k < (int)sizeof(up) - 1; k++) {
+        up[k] = title[k] >= 'a' && title[k] <= 'z' ? (char)(title[k] - 32) : title[k];
+    }
+    up[k] = '\0';
+    gfx_diamond(c, x + 3, y + 13, 3, GFX_RGB(ui_accent));
+    text_draw(c, face_bold, 11, x + 14, y + 17, GFX_RGB(UI_TEXT2), up);
+    return 32;
 }
 
 static void draw_banner(canvas_t *c, sw_t *s, int x, int y, int w)
 {
-    const uint32_t tint = s->error == E_PREMIUM ? 0xffb454 : s->error == E_NODEVICE ? GREEN : 0xe5484d;
-    gfx_rrect(c, x, y, w, 52, 12, gfx_rgba(tint, 30));
-    gfx_rrect_stroke(c, x, y, w, 52, 12, gfx_rgba(tint, 100));
-    text_draw_ex(c, face_regular, 13, x + 18, y + 31, GFX_RGB(UI_TEXT), s->error_text, 0, w - (s->error == E_NODEVICE ? 150 : 36));
+    const uint32_t tint = s->error == E_PREMIUM ? UI_AMBER : s->error == E_NODEVICE ? ui_accent : UI_EMBER;
+    gfx_chamfer(c, x, y, w, 52, FACET_CARD, CORNERS_ALL, GFX_RGB(UI_BAR));
+    gfx_chamfer_stroke(c, x, y, w, 52, FACET_CARD, CORNERS_ALL, GFX_RGB(UI_LINE));
+    gfx_fill(c, x + 1, y + FACET_CARD, 2, 52 - 2 * FACET_CARD, GFX_RGB(tint));
+    gfx_diamond(c, x + 22, y + 26, 4, GFX_RGB(tint));
+    text_draw_ex(c, face_regular, 13, x + 36, y + 31, GFX_RGB(UI_TEXT), s->error_text, 0,
+                 w - (s->error == E_NODEVICE ? 160 : 52));
     if (s->error == E_NODEVICE) {
         const rect_t b = rect_make(x + w - 120, y + 10, 104, 32);
         ui_button(c, b, "Devices", 1, is_hover(s, H_BANNER, 0));
@@ -1374,32 +1436,37 @@ static void draw_banner(canvas_t *c, sw_t *s, int x, int y, int w)
     }
 }
 
-static void draw_main(window_t *w, canvas_t *c, sw_t *s)
+static void draw_library(window_t *w, canvas_t *c, sw_t *s)
 {
-    const int cw = w->content->w, ch = w->content->h - BAR_H;
-    const int x0 = SIDEBAR_W + 32, pw = cw - SIDEBAR_W - 64;
-    canvas_t  mc = canvas_sub(c, 0, 0, cw, ch);
-    int       y  = 28 - s->scroll;
+    const int cw = w->content->w, ch = w->content->h, lx = deck_w(w);
+    const int x0 = lx + 38, pw = cw - lx - 76;
+    canvas_t  mc = canvas_sub(c, lx, LIB_TOP, cw - lx, ch - LIB_TOP);
+    mc.ox -= lx;
+    mc.oy -= LIB_TOP;
+    int y = LIB_TOP + 12 - s->scroll;
     const list_t *l = s->list != NULL && s->list->view == s->view ? s->list : NULL;
     if (s->error != E_NONE && s->error != E_SIGNIN) {
-        draw_banner(&mc, s, x0, y, pw);
+        draw_banner(&mc, s, x0 - 10, y, pw + 20);
         y += 68;
     } else if (!s->st.active && s->st_gen > 0) {
         s->error = E_NODEVICE;
         ksnprintf(s->error_text, sizeof(s->error_text),
                   "Nothing is playing on any device. Open Spotify on your phone, computer or a speaker, then pick it here.");
-        draw_banner(&mc, s, x0, y, pw);
+        draw_banner(&mc, s, x0 - 10, y, pw + 20);
         s->error = E_NONE;
         y += 68;
     }
-    const int top = y;
     if (s->view == V_SEARCH) {
-        const rect_t f = rect_make(x0, y, pw < 420 ? pw : 420, 40);
-        gfx_rrect(&mc, f.x, f.y, f.w, f.h, 20, GFX_RGB(UI_FIELD));
-        gfx_rrect_stroke(&mc, f.x, f.y, f.w, f.h, 20, s->focus == 1 ? GFX_RGB(GREEN) : gfx_rgba(UI_INK, 30));
-        tf_draw(&mc, &s->query, rect_make(f.x + 20, f.y, f.w - 40, f.h), "What do you want to listen to?", s->focus == 1);
+        const rect_t f = rect_make(x0 - 10, y, pw + 20 < 440 ? pw + 20 : 440, 34);
+        gfx_chamfer(&mc, f.x, f.y, f.w, f.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_FIELD));
+        gfx_chamfer_stroke(&mc, f.x, f.y, f.w, f.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(s->focus == 1 ? ui_accent : UI_LINE));
+        if (s->focus == 1) {
+            gfx_fill(&mc, f.x + 1, f.y + FACET_BUTTON, 2, f.h - 2 * FACET_BUTTON, GFX_RGB(ui_accent));
+        }
+        tf_draw(&mc, &s->query, rect_make(f.x + 14, f.y, f.w - 28, f.h), "Songs, albums, artists, playlists",
+                s->focus == 1 && gui_focused(w));
         hit_add(s, f, H_SEARCH, 0);
-        y += 64;
+        y += 54;
         if (l == NULL || l->query[0] == '\0') {
             text_draw(&mc, face_regular, 13, x0, y + 10, GFX_RGB(UI_TEXT3),
                       s->list != NULL && s->view == V_SEARCH && tf_text(&s->query)[0] ? "Searching\xE2\x80\xA6" : "Type, then Enter.");
@@ -1416,77 +1483,67 @@ static void draw_main(window_t *w, canvas_t *c, sw_t *s)
                 if (n == 0) {
                     continue;
                 }
-                text_draw(&mc, face_bold, 18, x0, y + 20, GFX_RGB(UI_TEXT), titles[sec]);
-                y += 36;
-                if (sec == 0) {
-                    for (int i = 0; i < n && i < 6; i++) {
-                        row(&mc, s, &l->items[first + i], first + i, i + 1, x0, y, pw);
-                        y += 54;
-                    }
-                } else {
-                    y += cards(&mc, s, &l->items[first], n, first, x0, y, pw);
-                }
-                y += 16;
+                y += heading(&mc, x0, y, titles[sec]);
+                y += rows_of(&mc, s, &l->items[first], sec == 0 && n > 6 ? 6 : n, sec == 0 ? H_ROW : H_CARD, first,
+                             x0, y, pw) + 16;
             }
             if (l->n == 0) {
                 text_draw(&mc, face_regular, 13, x0, y + 10, GFX_RGB(UI_TEXT3), "Nothing found.");
             }
         }
     } else if (s->view == V_HOME) {
-        rtc_time_t t;
-        timer_localtime(&t);
-        text_draw(&mc, face_bold, 28, x0, y + 30, GFX_RGB(UI_TEXT),
-                  t.hour < 5 || t.hour >= 18 ? "Good evening" : t.hour < 12 ? "Good morning" : "Good afternoon");
-        y += 60;
         if (l != NULL && l->n > 0) {
-            text_draw(&mc, face_bold, 18, x0, y + 20, GFX_RGB(UI_TEXT), "Played lately");
-            y += 36;
-            y += cards(&mc, s, l->items, l->n < 6 ? l->n : 6, 0, x0, y, pw) + 12;
+            y += heading(&mc, x0, y, "Played lately");
+            y += rows_of(&mc, s, l->items, l->n < 8 ? l->n : 8, H_CARD, 0, x0, y, pw) + 16;
         }
         if (l != NULL && l->nextra > 0) {
-            text_draw(&mc, face_bold, 18, x0, y + 20, GFX_RGB(UI_TEXT), "Your playlists");
-            y += 36;
-            y += cards(&mc, s, l->extra, l->nextra, 1000, x0, y, pw);
+            y += heading(&mc, x0, y, "Your playlists");
+            y += rows_of(&mc, s, l->extra, l->nextra, H_CARD, 1000, x0, y, pw);
         }
         if (l == NULL) {
             text_draw(&mc, face_regular, 13, x0, y + 10, GFX_RGB(UI_TEXT3), "Fetching your music\xE2\x80\xA6");
         }
     } else {
         /* A list of songs under a header: a playlist, an album, Liked Songs, the queue. */
-        const int hh = s->view == V_QUEUE ? 40 : 200;
         if (s->view != V_QUEUE) {
-            const uint32_t hue = s->view == V_LIKED ? 0x5038a0 : 0x2b3450;
-            gfx_rrect_gradient(&mc, x0 - 16, y - 8, pw + 32, hh + 16, 14, gfx_rgba(hue, 200), gfx_rgba(hue, 40));
+            const rect_t cr = rect_make(x0, y, 112, 112);
             if (s->view == V_LIKED) {
-                gfx_rrect_gradient(&mc, x0 + 8, y + 8, 168, 168, 8, GFX_RGB(0x4c2fd4), GFX_RGB(0x9fc8ff));
-                glyph_heart(&mc, x0 + 92, y + 92, 1, GFX_RGB(0xFFFFFF));
+                gfx_chamfer(&mc, cr.x, cr.y, cr.w, cr.h, FACET_CARD, CORNERS_ALL, gfx_rgba(ui_accent, 60));
+                gfx_chamfer_stroke(&mc, cr.x, cr.y, cr.w, cr.h, FACET_CARD, CORNERS_ALL, GFX_RGB(ui_accent));
+                gfx_diamond(&mc, cr.x + 56, cr.y + 56, 22, GFX_RGB(ui_accent));
             } else if (l != NULL) {
-                cover(&mc, s, l->image, l->title, rect_make(x0 + 8, y + 8, 168, 168), 0);
+                framed(&mc, s, l->image, l->title, cr, FACET_CARD, UI_WINDOW);
             }
-            text_draw(&mc, face_bold, 11, x0 + 200, y + 64, GFX_RGB(UI_TEXT2),
-                      s->view == V_ALBUM ? "ALBUM" : s->view == V_LIKED ? "YOUR LIBRARY" : "PLAYLIST");
-            text_draw_ex(&mc, face_bold, 34, x0 + 200, y + 106, GFX_RGB(UI_TEXT), l != NULL ? l->title : "", 0, pw - 220);
-            text_draw_ex(&mc, face_regular, 13, x0 + 200, y + 132, GFX_RGB(UI_TEXT2), l != NULL ? l->sub : "", 0, pw - 220);
-            const rect_t pb = rect_make(x0 + 200, y + 146, 44, 44);
-            gfx_circle(&mc, FX(pb.x + 22), FX(pb.y + 22), FX(22), is_hover(s, H_BIGPLAY, 0) ? GFX_RGB(0x3be477) : GFX_RGB(GREEN));
-            glyph_play(&mc, pb.x + 23, pb.y + 22, 0, GFX_RGB(0x0b0c10), 8);
-            hit_add(s, pb, H_BIGPLAY, 0);
+            const int tx = x0 + 136;
+            text_draw(&mc, face_bold, 11, tx, y + 24, GFX_RGB(UI_TEXT3),
+                      s->view == V_ALBUM ? "ALBUM" : s->view == V_LIKED ? "SAVED IN YOUR LIBRARY" : "PLAYLIST");
+            text_draw_ex(&mc, face_bold, 24, tx, y + 56, GFX_RGB(UI_TEXT), s->view == V_LIKED ? "Liked Songs" : l != NULL ? l->title : "",
+                         0, pw - 136);
+            text_draw_ex(&mc, face_regular, 13, tx, y + 78, GFX_RGB(UI_TEXT2), l != NULL ? l->sub : "", 0, pw - 136);
+            const int pcx = tx + 16, pcy = y + 100;
+            control(&mc, pcx, pcy, 14, 1, is_hover(s, H_BIGPLAY, 0), 0);
+            glyph_play(&mc, pcx + 1, pcy, 0, GFX_RGB(ON_ACCENT), 5);
+            text_draw(&mc, face_bold, 13, pcx + 22, pcy + 5, GFX_RGB(is_hover(s, H_BIGPLAY, 0) ? ui_accent : UI_TEXT), "Play");
+            hit_add(s, rect_make(pcx - 16, pcy - 16, 90, 32), H_BIGPLAY, 0);
+            y += 112 + 24;
         } else {
-            text_draw(&mc, face_bold, 28, x0, y + 34, GFX_RGB(UI_TEXT), "Queue");
+            text_draw(&mc, face_bold, 20, x0, y + 24, GFX_RGB(UI_TEXT), "Queue");
+            y += 44;
         }
-        y += hh + 20;
         if (l == NULL) {
             text_draw(&mc, face_regular, 13, x0, y + 10, GFX_RGB(UI_TEXT3), "Fetching\xE2\x80\xA6");
         } else {
             int num = 1;
             for (int i = 0; i < l->n; i++) {
                 if (s->view == V_QUEUE && (i == 0 || (i == 1 && l->items[0].section == 0))) {
-                    text_draw(&mc, face_bold, 15, x0, y + 22, GFX_RGB(UI_TEXT2), i == 0 && l->items[0].section == 0 ? "Now playing" : "Next up");
-                    y += 34;
+                    y += heading(&mc, x0, y, i == 0 && l->items[0].section == 0 ? "Now playing" : "Next up");
                     num = 1; /* the queue counts from what comes next */
                 }
-                row(&mc, s, &l->items[i], i, num++, x0, y, pw);
-                y += 54;
+                if (y > -60 && y < ch + 60) {
+                    row(&mc, s, &l->items[i], H_ROW, i, num, x0, y, pw);
+                }
+                num++;
+                y += 50;
             }
             if (l->n == 0) {
                 text_draw(&mc, face_regular, 13, x0, y + 10, GFX_RGB(UI_TEXT3),
@@ -1494,9 +1551,71 @@ static void draw_main(window_t *w, canvas_t *c, sw_t *s)
             }
         }
     }
-    (void)top;
-    s->content_h = y + s->scroll + 40;
-    ui_scrollbar(c, rect_make(cw - 8, 4, 4, ch - 8), s->content_h, ch, s->scroll);
+    s->content_h = y + s->scroll + 40 - LIB_TOP;
+    /* What is under the chips is not the list's. */
+    for (int i = 0; i < s->nhits; i++) {
+        if (s->hits[i].r.x >= lx && s->hits[i].r.y < LIB_TOP && s->hits[i].kind != H_NAV) {
+            s->hits[i].r = rect_intersect(s->hits[i].r, rect_make(lx, LIB_TOP, cw - lx, ch - LIB_TOP));
+        }
+    }
+    ui_scrollbar(c, rect_make(cw - 8, LIB_TOP + 4, 4, ch - LIB_TOP - 8), s->content_h, ch - LIB_TOP, s->scroll);
+}
+
+/* The device picker: a sheet over the library, from the right. */
+static void draw_devices(window_t *w, canvas_t *c, sw_t *s)
+{
+    const int cw = w->content->w, ch = w->content->h, lx = deck_w(w);
+    const int sw = cw - lx - 24 < SHEET_W ? cw - lx - 24 : SHEET_W, sx = cw - sw;
+    gfx_fill(c, 0, 0, cw, ch, gfx_rgba(UI_GLASS, 150));
+    hit_add(s, rect_make(0, 0, cw, ch), H_SCRIM, 0);
+    gfx_chamfer(c, sx, -1, sw + 2, ch + 2, FACET_WINDOW, CORNER_TL | CORNER_BL, GFX_RGB(UI_WINDOW));
+    gfx_chamfer_stroke(c, sx, -1, sw + 2, ch + 2, FACET_WINDOW, CORNER_TL | CORNER_BL, GFX_RGB(UI_LINE));
+    gfx_fill(c, sx, 40, 2, 40, GFX_RGB(ui_accent));
+    hit_add(s, rect_make(sx, 0, sw, ch), H_SHEET, 0);
+    const int x = sx + 28, iw = sw - 56;
+    text_draw(c, face_bold, 17, x, 46, GFX_RGB(UI_TEXT), "Play on");
+    text_draw_ex(c, face_regular, 12, x, 68, GFX_RGB(UI_TEXT3), "Spotify Connect devices signed in to your account", 0, iw);
+    /* Close: an outlined diamond with a cross. */
+    const int ccx = sx + sw - 30, ccy = 40;
+    if (is_hover(s, H_SHEET_X, 0)) {
+        gfx_diamond(c, ccx, ccy, 11, GFX_RGB(UI_CARD));
+    }
+    gfx_diamond_stroke(c, ccx, ccy, 11, GFX_RGB(UI_TEXT3));
+    {
+        path_t p;
+        path_init(&p, segs, 512);
+        path_stroke(&p, FX(ccx - 3), FX(ccy - 3), FX(ccx + 3), FX(ccy + 3), 300);
+        path_stroke(&p, FX(ccx + 3), FX(ccy - 3), FX(ccx - 3), FX(ccy + 3), 300);
+        path_fill(c, &p, GFX_RGB(UI_TEXT2));
+    }
+    hit_add(s, rect_make(ccx - 14, ccy - 14, 28, 28), H_SHEET_X, 0);
+    int y = 96;
+    for (int i = 0; i < s->k->ndevices && i < DEVICES_MAX; i++) {
+        const device_t *d   = &s->k->devices[i];
+        const rect_t    r   = rect_make(x - 10, y, iw + 20, 52);
+        const int       hov = is_hover(s, H_DEVROW, i);
+        gfx_chamfer(c, r.x, r.y, r.w, r.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(d->active ? UI_HOVER : hov ? UI_CARD : UI_BAR));
+        if (d->active) {
+            gfx_fill(c, r.x, r.y + FACET_BUTTON, 3, r.h - 2 * FACET_BUTTON, GFX_RGB(ui_accent));
+            gfx_diamond(c, x + 8, y + 26, 5, GFX_RGB(ui_accent));
+        } else {
+            gfx_diamond_stroke(c, x + 8, y + 26, 5, GFX_RGB(hov ? UI_TEXT2 : UI_TEXT3));
+        }
+        text_draw_ex(c, d->active ? face_bold : face_regular, 14, x + 26, y + 24, GFX_RGB(UI_TEXT), d->name, 0, iw - 40);
+        char line[64];
+        ksnprintf(line, sizeof(line), "%s%s", d->type, d->active ? "  \xC2\xB7  playing here" : "");
+        text_draw_ex(c, face_regular, 12, x + 26, y + 41, GFX_RGB(d->active ? ui_accent : UI_TEXT3), line, 0, iw - 40);
+        hit_add(s, r, H_DEVROW, i);
+        y += 58;
+    }
+    if (s->k->ndevices == 0) {
+        gfx_diamond_stroke(c, x + 8, y + 18, 4, GFX_RGB(UI_TEXT3));
+        text_draw_ex(c, face_regular, 13, x + 22, y + 23, GFX_RGB(UI_TEXT2), "No devices yet: open Spotify on one.", 0,
+                     iw - 22);
+        y += 44;
+    }
+    text_draw_ex(c, face_regular, 12, x, ch - 28, GFX_RGB(UI_TEXT3),
+                 "The music plays on the device, not here.", 0, iw);
 }
 
 /* -- signing in ------------------------------------------------------------------------------------------ */
@@ -1535,10 +1654,13 @@ static void para(canvas_t *c, int x, int y, int w, int size, uint32_t color, con
 static void draw_signin(window_t *w, canvas_t *c, sw_t *s)
 {
     const rect_t r = si_card(w);
-    ui_card(c, r);
+    gfx_chamfer(c, r.x, r.y, r.w, r.h, FACET_CARD, CORNERS_ALL, GFX_RGB(UI_BAR));
+    gfx_chamfer_stroke(c, r.x, r.y, r.w, r.h, FACET_CARD, CORNERS_ALL, GFX_RGB(UI_LINE));
+    gfx_fill(c, r.x + 1, r.y + 36, 2, 48, GFX_RGB(ui_accent));
     icon_draw(c, ICON_SPOTIFY, r.x + 30, r.y + 28, 48);
-    text_draw(c, face_bold, 22, r.x + 92, r.y + 62, GFX_RGB(UI_TEXT), "Connect Spotify");
-    para(c, r.x + 30, r.y + 106, r.w - 60, 13, UI_TEXT2,
+    text_draw(c, face_bold, 22, r.x + 92, r.y + 54, GFX_RGB(UI_TEXT), "Spotify Remote");
+    text_draw(c, face_regular, 13, r.x + 92, r.y + 74, GFX_RGB(UI_TEXT3), "Connect it to your Spotify account, once");
+    para(c, r.x + 30, r.y + 110, r.w - 60, 13, UI_TEXT2,
          "nyrf is a remote for Spotify Connect: it shows what plays on your phone, computer or speaker, and "
          "controls it - play, skip, seek, volume, your playlists and Liked Songs. Spotify's music is protected, "
          "so nyrf cannot play it itself. Controlling playback needs Spotify Premium.");
@@ -1555,11 +1677,15 @@ static void draw_signin(window_t *w, canvas_t *c, sw_t *s)
     ui_section(c, r.x + 30, r.y + 398, "REFRESH TOKEN");
     const rect_t f2 = rect_make(r.x + 30, r.y + 406, r.w - 60, 36);
     for (int i = 0; i < 2; i++) {
-        const rect_t f = i ? f2 : f1;
-        gfx_rrect(c, f.x, f.y, f.w, f.h, 9, GFX_RGB(UI_FIELD));
-        gfx_rrect_stroke(c, f.x, f.y, f.w, f.h, 9, s->focus == 2 + i ? GFX_RGB(GREEN) : gfx_rgba(UI_INK, 30));
+        const rect_t f  = i ? f2 : f1;
+        const int    on = s->focus == 2 + i;
+        gfx_chamfer(c, f.x, f.y, f.w, f.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_FIELD));
+        gfx_chamfer_stroke(c, f.x, f.y, f.w, f.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(on ? ui_accent : UI_LINE));
+        if (on) {
+            gfx_fill(c, f.x + 1, f.y + FACET_BUTTON, 2, f.h - 2 * FACET_BUTTON, GFX_RGB(ui_accent));
+        }
         tf_draw(c, i ? &s->f_refresh : &s->f_client, rect_make(f.x + 12, f.y, f.w - 24, f.h),
-                i ? "AQD... (Ctrl+V pastes)" : "32 letters and numbers", s->focus == 2 + i && gui_focused(w));
+                i ? "AQD... (Ctrl+V pastes)" : "32 letters and numbers", on && gui_focused(w));
         hit_add(s, f, H_FIELD, i);
     }
     const rect_t save = rect_make(r.x + 30, r.y + 466, 170, 36);
@@ -1569,8 +1695,8 @@ static void draw_signin(window_t *w, canvas_t *c, sw_t *s)
     ui_button(c, dev, "Open developer.spotify.com", 0, is_hover(s, H_SAVE, 1));
     hit_add(s, dev, H_SAVE, 1);
     if (s->status[0] != '\0') {
-        text_draw_ex(c, face_regular, 12, r.x + 30, r.y + 532, GFX_RGB(s->error != E_NONE ? 0xff8a7a : UI_TEXT2), s->status, 0,
-                     r.w - 60);
+        text_draw_ex(c, face_regular, 12, r.x + 30, r.y + 532, GFX_RGB(s->error != E_NONE ? UI_EMBER : UI_TEXT2), s->status,
+                     0, r.w - 60);
     }
 }
 
@@ -1588,9 +1714,20 @@ static void x_draw(window_t *w, canvas_t *c)
         draw_signin(w, c, s);
         return;
     }
-    draw_main(w, c, s);
-    draw_sidebar(w, c, s);
-    draw_bar(w, c, s);
+    draw_library(w, c, s);
+    draw_chips(w, c, s);
+    draw_deck(w, c, s);
+    if (s->sheet) {
+        draw_devices(w, c, s);
+    }
+    /* What was just done, at the library's foot. */
+    if (s->status[0] != '\0' && now_ms() - s->status_ms < 2500) {
+        const int tw = text_width(face_regular, 13, s->status) + 52, bx = deck_w(w) + 28, by = w->content->h - 60;
+        gfx_chamfer(c, bx, by, tw, 40, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_CARD));
+        gfx_chamfer_stroke(c, bx, by, tw, 40, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_LINE));
+        gfx_diamond(c, bx + 20, by + 20, 4, GFX_RGB(UI_LEAF));
+        text_draw(c, face_regular, 13, bx + 34, by + 25, GFX_RGB(UI_TEXT), s->status);
+    }
 }
 
 static void start_worker(window_t *w)
@@ -1733,25 +1870,6 @@ static void pick(void *ctx, int id)
     gui_redraw(w);
 }
 
-static void devices_menu(window_t *w)
-{
-    sw_t       *s = W(w);
-    menu_item_t items[DEVICES_MAX + 2];
-    static char labels[DEVICES_MAX][60];
-    int         n = 0;
-    for (int i = 0; i < s->k->ndevices && i < DEVICES_MAX; i++) {
-        const device_t *d = &s->k->devices[i];
-        ksnprintf(labels[i], sizeof(labels[i]), "%s%.32s  \xC2\xB7  %s", d->active ? "\xE2\x9C\x93 " : "    ", d->name, d->type);
-        items[n++] = (menu_item_t){ labels[i], 100 + i, 0 };
-    }
-    if (n == 0) {
-        items[n++] = (menu_item_t){ "No devices: open Spotify on one", 0, MENU_DISABLED };
-    }
-    menu_win = w;
-    const int h = n * 28 + 12;
-    menu_open(w->frame.x + w->content->w - 260, w->frame.y + TITLE_H + w->content->h - BAR_H - h + 20, items, n, pick, w);
-}
-
 static int hit_at(const sw_t *s, int x, int y, int *index)
 {
     for (int i = s->nhits - 1; i >= 0; i--) {
@@ -1833,6 +1951,15 @@ static void x_event(window_t *w, const gui_event_t *e)
         case H_BANNER:
             push(s, C_DEVICES, 0, NULL, NULL, NULL);
             s->want_devices_menu = 1;
+            s->sheet             = 1;
+            break;
+        case H_SCRIM:
+        case H_SHEET_X: s->sheet = 0; break;
+        case H_DEVROW:
+            if (i >= 0 && i < s->k->ndevices) {
+                push(s, C_TRANSFER, 0, s->k->devices[i].id, NULL, NULL);
+                s->sheet = 0;
+            }
             break;
         case H_ROW:
             if (e->button & MOUSE_RIGHT) {
@@ -1923,7 +2050,7 @@ static void x_event(window_t *w, const gui_event_t *e)
         gui_redraw(w);
         break;
     case GUI_WHEEL: {
-        const int max = s->content_h - (w->content->h - BAR_H);
+        const int max = s->content_h - (w->content->h - LIB_TOP);
         s->scroll += e->wheel * 60;
         s->scroll = s->scroll > max ? max : s->scroll;
         s->scroll = s->scroll < 0 ? 0 : s->scroll;
@@ -1932,7 +2059,9 @@ static void x_event(window_t *w, const gui_event_t *e)
     }
     case GUI_KEY: {
         textfield_t *f = s->focus == 1 ? &s->query : s->focus == 2 ? &s->f_client : s->focus == 3 ? &s->f_refresh : NULL;
-        if (e->key == 0x06 || e->key == 0x0B) { /* Ctrl+F, Ctrl+K */
+        if (e->key == 0x1B && s->sheet) {
+            s->sheet = 0;
+        } else if (e->key == 0x06 || e->key == 0x0B) { /* Ctrl+F, Ctrl+K */
             s->view  = V_SEARCH;
             s->focus = 1;
         } else if (f != NULL) {
@@ -2023,7 +2152,7 @@ static void x_tick(window_t *w)
     }
     if (devices && s->want_devices_menu) {
         s->want_devices_menu = 0;
-        devices_menu(w);
+        changed              = 1; /* the sheet lists them */
     }
     if (s->signed_in && !s->k->error && s->st.active) {
         changed |= s->st.playing; /* the bar runs on */
@@ -2085,7 +2214,7 @@ int spotify_status(char *title, size_t tcap, char *artist, size_t acap, int *pla
         *playing = s->st.playing;
     }
     if (color != NULL) {
-        *color = GREEN;
+        *color = ui_accent;
     }
     return 1;
 }
