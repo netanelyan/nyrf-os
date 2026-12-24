@@ -106,6 +106,7 @@ void switcher_paint(canvas_t *c);
 #define ICON_MUSIC    17
 #define ICON_CLOCK    18
 #define ICON_FEEDS    19
+#define ICON_IDE      20 /* Code's */
 #define ICON_CLAUDE   21
 #define ICON_STORE    22
 #define ICON_SPOTIFY  23

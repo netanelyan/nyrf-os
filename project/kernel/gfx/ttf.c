@@ -850,6 +850,49 @@ int text_draw(canvas_t *c, face_t *f, int size, int x, int y, uint32_t color, co
     return text_draw_ex(c, f, size, x, y, color, s, 0, 0);
 }
 
+int32_t text_advance26(face_t *f, int size, uint32_t cp)
+{
+    if (f == NULL) {
+        return font_8_16.width * 64;
+    }
+    return adv26(f, size, cmap_lookup(f, cp));
+}
+
+int text_has_glyph(face_t *f, uint32_t cp)
+{
+    return f != NULL && cmap_lookup(f, cp) != 0;
+}
+
+int text_draw_cells(canvas_t *c, face_t *f, int size, int32_t x26, int y, uint32_t color, const char *s, int n,
+                    int32_t cell26)
+{
+    const char *end   = s + n;
+    int         cells = 0;
+    if (f == NULL) {
+        return bitmap_text(c, x26 >> 6, y, color, s, end, 1) / font_8_16.width;
+    }
+    while (s < end) {
+        const uint32_t cp  = next_cp(&s, end);
+        face_t        *use = f;
+        uint32_t       gid = cmap_lookup(f, cp);
+        if (gid == 0 && cp != ' ' && face_regular != NULL && cmap_lookup(face_regular, cp) != 0) {
+            use = face_regular; /* a character the code font lacks: Inter's, in the cell */
+            gid = cmap_lookup(use, cp);
+        } else if (gid == 0 && cp != ' ') {
+            gid = cmap_lookup(f, 0xFFFD);
+        }
+        if (cp != ' ' && gid != 0) {
+            const int32_t  at = x26 + cells * cell26;
+            const glyph_t *g  = glyph_get(use, size, gid, (at & 63) >> 4, 0);
+            if (g->a != NULL) {
+                gfx_mask(c, (at >> 6) + g->bx, y + g->by, g->a, g->w, g->h, g->w, color);
+            }
+        }
+        cells++;
+    }
+    return cells;
+}
+
 int text_draw_centered(canvas_t *c, face_t *f, int size, int x, int y, uint32_t color, const char *s)
 {
     return text_draw(c, f, size, x - text_width(f, size, s) / 2, y, color, s);

@@ -91,5 +91,7 @@ extern const app_t app_editor;
 void editor_open_path(const char *path);
 /* Shows a directory in Files. */
 void files_open_path(const char *path);
+/* A file, or a folder as the workspace, in Code (kernel/gui/app_code.c). */
+void code_open_path(const char *path);
 
 #endif /* NYRF_GUI_WIDGETS_H */

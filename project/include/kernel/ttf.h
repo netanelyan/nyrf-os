@@ -55,4 +55,13 @@ int text_draw_right(canvas_t *c, face_t *f, int size, int x, int y, uint32_t col
 /* How many bytes of s fit in max_w pixels; for wrapping and for hit-testing. */
 int text_fit(face_t *f, int size, const char *s, int max_w);
 
+/* For code, in a monospaced face: each character of the n bytes of s in a
+ * cell of its own, cell26 apart (26.6 pixels) from x26, at baseline y -
+ * not kerned, so that columns stay columns; a character the face lacks is
+ * drawn from Inter. Returns the cells drawn; tabs are the caller's. */
+int     text_draw_cells(canvas_t *c, face_t *f, int size, int32_t x26, int y, uint32_t color, const char *s, int n,
+                        int32_t cell26);
+int32_t text_advance26(face_t *f, int size, uint32_t cp); /* in 26.6 pixels */
+int     text_has_glyph(face_t *f, uint32_t cp);
+
 #endif /* NYRF_TTF_H */

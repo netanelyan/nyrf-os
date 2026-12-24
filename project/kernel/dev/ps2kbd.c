@@ -215,15 +215,17 @@ static void decode(uint8_t byte, uint64_t tsc)
     } else if (caps_lock && ch >= 'A' && ch <= 'Z') {
         ch = (char)(ch - 'A' + 'a');
     }
+    uint8_t letter = 0;
     if (ctrl_down && ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z'))) {
-        ch = (char)(ch & 0x1F);             /* Ctrl+C = 0x03, Ctrl+L = 0x0C */
+        ch     = (char)(ch & 0x1F);         /* Ctrl+C = 0x03, Ctrl+L = 0x0C */
+        letter = MOD_LETTER;                /* so Ctrl+H is not taken for Backspace */
     }
 
     if (ch == '\t' && shift_down) {
-        input_push(KEY_SHIFT_TAB, pressed, INPUT_SOURCE_KEYBOARD, tsc);
+        input_push_flags(KEY_SHIFT_TAB, pressed, INPUT_SOURCE_KEYBOARD, tsc, letter);
         return;
     }
-    input_push((uint16_t)(uint8_t)ch, pressed, INPUT_SOURCE_KEYBOARD, tsc);
+    input_push_flags((uint16_t)(uint8_t)ch, pressed, INPUT_SOURCE_KEYBOARD, tsc, letter);
 }
 
 void ps2kbd_byte(uint8_t byte, uint64_t tsc)

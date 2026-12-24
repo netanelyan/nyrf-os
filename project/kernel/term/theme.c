@@ -95,8 +95,27 @@ static const theme_t latte = {
               0x6C6F85, 0xD20F39, 0x40A02B, 0xDF8E1D, 0x1E66F5, 0xEA76CB, 0x179299, 0xBCC0CC },
 };
 
+/* VS Code's integrated terminal, in Dark Modern and Light Modern: Code's
+ * terminal panel uses these, so that it is one surface with the panel. */
+static const theme_t vscode = {
+    .name = "vscode", .credit = "VS Code Dark Modern (MIT)", .light = 0,
+    .bg = 0x181818, .fg = 0xCCCCCC, .cursor = 0xAEAFAD,
+    .bar_bg = 0x1F1F1F, .bar_fg = 0x9D9D9D,
+    .ansi = { 0x000000, 0xCD3131, 0x0DBC79, 0xE5E510, 0x2472C8, 0xBC3FBC, 0x11A8CD, 0xE5E5E5,
+              0x666666, 0xF14C4C, 0x23D18B, 0xF5F543, 0x3B8EEA, 0xD670D6, 0x29B8DB, 0xE5E5E5 },
+};
+
+static const theme_t vscode_light = {
+    .name = "vscode-light", .credit = "VS Code Light Modern (MIT)", .light = 1,
+    .bg = 0xF8F8F8, .fg = 0x3B3B3B, .cursor = 0x005FB8,
+    .bar_bg = 0xEEEEEE, .bar_fg = 0x616161,
+    .ansi = { 0x000000, 0xCD3131, 0x107C10, 0x949800, 0x0451A5, 0xBC05BC, 0x0598BC, 0x555555,
+              0x666666, 0xCD3131, 0x14CE14, 0xB5BA00, 0x0451A5, 0xBC05BC, 0x0598BC, 0xA5A5A5 },
+};
+
 const theme_t *const theme_list[] = { &nyrf,     &catppuccin, &tokyonight, &gruvbox, &nord,  &dracula,
-                                      &rosepine, &onedark,    &kanagawa,   &everforest, &latte };
+                                      &rosepine, &onedark,    &kanagawa,   &everforest, &latte, &vscode,
+                                      &vscode_light };
 const int            theme_count  = (int)(sizeof(theme_list) / sizeof(theme_list[0]));
 
 const theme_t *theme_by_name(const char *name)

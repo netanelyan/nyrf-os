@@ -56,6 +56,9 @@ typedef struct {
 #define APP_FIXED    0x02 /* not resizable */
 #define APP_KEEP     0x04 /* closing hides the window instead of ending it */
 #define APP_MULTI    0x08 /* more than one window: gui_open_new() */
+/* Alt combinations (but Alt+Tab and Alt+F4) and Ctrl+Space are the app's
+ * rather than the desktop's: an editor binds them. */
+#define APP_OWN_KEYS 0x10
 
 typedef struct app {
     const char *name;
@@ -173,6 +176,7 @@ void      gui_notify(const char *title, const char *body);
 #define GUI_REQ_CLOSE_TERMINAL 4 /* the window of the terminal ptr: its shell said exit */
 #define GUI_REQ_SCREENSHOT     5 /* into the path a; Print Screen's */
 #define GUI_REQ_USERWIN        6 /* a program's window to open, close or retitle (userwin.c) */
+#define GUI_REQ_CODE           7 /* a file or a folder, the path a, in Code */
 int gui_request(int kind, int arg, const char *a, const char *b);
 int gui_request_ptr(int kind, void *ptr);
 
@@ -180,7 +184,8 @@ int gui_request_ptr(int kind, void *ptr);
 int gui_focused(const window_t *w);
 
 extern const app_t app_terminal, app_files, app_monitor, app_settings, app_about, app_calc, app_comet, app_viewer,
-                   app_web, app_weather, app_music, app_clock, app_feeds, app_claude, app_store, app_spotify;
+                   app_web, app_weather, app_music, app_clock, app_feeds, app_claude, app_store, app_spotify,
+                   app_code;
 const app_t       *gui_app_by_name(const char *name);
 /* A program the desktop can start by that name - an .app entry, read from
  * its file (kernel/gui/entries.c). From any task. */

@@ -222,6 +222,8 @@ extern const command_t cmds_hw[];
 extern const int       cmds_hw_count;
 extern const command_t cmds_pkg[];
 extern const int       cmds_pkg_count;
+extern const command_t cmds_code[];
+extern const int       cmds_code_count;
 extern const int       cmds_edit_count;
 extern const int       cmds_fs_count;
 
@@ -279,6 +281,9 @@ void nysh_unlock(void);
  * When its window closes (KEY_CLOSE) it ends, and calls on_exit(ctx) on its
  * way out - after the last thing it draws - to free what was made for it. */
 int nysh_spawn(term_t *t, input_queue_t *q, void (*on_exit)(void *ctx), void *ctx);
+/* The same, starting in dir (NULL: home), and with quiet set without the
+ * banner - for a terminal inside an app, such as Code's. */
+int nysh_spawn_in(term_t *t, input_queue_t *q, const char *dir, int quiet, void (*on_exit)(void *ctx), void *ctx);
 
 /* Runs a line as if typed: expansion, sequencing, commands. Returns the last
  * command's status. */

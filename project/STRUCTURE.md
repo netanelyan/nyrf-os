@@ -143,6 +143,19 @@ project/
     ├── gui/field.c               text fields, one line or several, wrapped
     ├── gui/app_*.c               Terminal, Files, Text, Viewer, Monitor,
     │                             Settings, Calculator, About, Comet
+    ├── gui/app_code.c            Code: the workbench - layout, tabs, groups,
+    │                             status bar, keys, state, dialogs
+    ├── gui/code/                 Code's parts, sharing code.h:
+    │     buf.c                   gap buffer, documents, undo, saving, folds
+    │     lang.c, regex.c         tokenizers for 13 languages; a backtracking regex
+    │     view.c                  the editor: cursors, edits, keys, mouse, drawing
+    │     find.c, palette.c       the find widget; the palette and Quick Open
+    │     side.c, panel.c         Explorer, Search, Outline, Run; terminals,
+    │                             Problems, Output, References, running
+    │     diag.c, intel.c         problems from cc; C index, completion,
+    │                             signatures, hovers, definitions, rename
+    │     ai.c, chat.c            Claude: suggestions, inline edits, the chat
+    │     settings.c, ui.c        settings and their page; themes, icons, fields
     ├── gui/apps.c                every app, in one list: the launcher's and open's
     ├── gui/userwin.c             programs' windows: their pixels, events, text, sound
     ├── gui/entries.c             .app entries: programs the desktop can start
@@ -687,3 +700,12 @@ compositor with a back buffer and damage tracking, windows, apps, TrueType
 text - and the system has files, from an initrd, and a home directory kept on
 disk. Next: the reference game as a scheduled task, drawing into a window on
 a period of its own; then user mode, and a filesystem on the disk.
+
+Code (`kernel/gui/code/`) keeps one rule: the desktop task only draws and
+handles keys. Anything that may take long - cc's checks, the C index, a
+search in files, Claude's replies, saving a large file - is a `code_job_t`
+on a task of its own, which fills its own memory and sets `done`; the
+desktop's tick takes the result. A job whose owner has gone is `orphan`
+and frees itself. Its known gaps: the chat's Markdown is its own rather than
+`kernel/gui/markdown.c`; references and rename go by tokens, not types; the
+C parser does not expand macros.

@@ -97,6 +97,11 @@ static int take(ring_t *q, input_event_t *ev, uint64_t timeout_ticks)
 
 void input_push(uint16_t key, int pressed, uint8_t source, uint64_t tsc)
 {
+    input_push_flags(key, pressed, source, tsc, 0);
+}
+
+void input_push_flags(uint16_t key, int pressed, uint8_t source, uint64_t tsc, uint8_t flags)
+{
     if (key < KEY_MAX) {
         if (pressed) {
             key_state[key / 64] |= 1ULL << (key % 64);
@@ -106,7 +111,7 @@ void input_push(uint16_t key, int pressed, uint8_t source, uint64_t tsc)
     }
     const input_event_t e = {
         .key = key, .pressed = (uint8_t)(pressed != 0), .source = source,
-        .data = source == INPUT_SOURCE_KEYBOARD ? mods : 0, .tsc = tsc,
+        .data = source == INPUT_SOURCE_KEYBOARD ? (uint32_t)(mods | flags) : 0, .tsc = tsc,
     };
     put(routed && source != INPUT_SOURCE_SERIAL ? &gui_q : &shell_q, &e);
 }

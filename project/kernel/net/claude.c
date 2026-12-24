@@ -509,6 +509,10 @@ static int attempt(const claude_req_t *q, claude_reply_t *r, int fallbacks, int 
         result = -1;
     } else if (s.failed) {
         result = -1;
+    } else if (!s.done) {
+        /* No message_stop: the connection went before the reply was over. */
+        ksnprintf(r->error, sizeof(r->error), "the connection was lost before the reply was finished");
+        result = -1;
     }
     http_free(&hr);
 

@@ -51,6 +51,11 @@
 #define MOD_CTRL  0x02
 #define MOD_ALT   0x04
 #define MOD_SUPER 0x08
+/* Not a modifier but a fact about the key, in the same byte: the control
+ * code came from Ctrl and a letter. Ctrl+H and Backspace are both 0x08,
+ * Ctrl+J and Enter both \n, Ctrl+I and Tab both \t; an editor that binds
+ * them apart looks here. */
+#define MOD_LETTER 0x80
 
 /* Not keys either, and not from a device: a task telling the desktop that
  * something needs drawing (KEY_WAKE), and the desktop telling the shell that
@@ -93,6 +98,8 @@ typedef struct {
 /* Producer side, interrupt context only. Drops the event, and counts it, if
  * the queue is full. */
 void input_push(uint16_t key, int pressed, uint8_t source, uint64_t tsc);
+/* The same, with MOD_LETTER (or another flag) added to the modifiers. */
+void input_push_flags(uint16_t key, int pressed, uint8_t source, uint64_t tsc, uint8_t flags);
 
 /* Consumer side, task context. Waits up to `timeout_ticks` (0 = poll) for an
  * event. Returns 1 with *ev filled, or 0 if none arrived in time. */

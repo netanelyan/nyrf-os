@@ -571,6 +571,9 @@ static void run_requests(void)
         case GUI_REQ_CLOSE_TERMINAL:
             terminal_close_of(r->ptr);
             break;
+        case GUI_REQ_CODE:
+            code_open_path(r->text[0]);
+            break;
         case GUI_REQ_SCREENSHOT:
             gui_screenshot(r->text[0]);
             break;

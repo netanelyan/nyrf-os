@@ -386,6 +386,9 @@ static void open_item(window_t *w, int i);
 #define M_NEWFILE  5
 #define M_TERMINAL 6
 #define M_EMPTY    7
+#define M_CODE     8
+
+static void open_in_code(window_t *w, int i);
 
 static void pick(void *ctx, int id)
 {
@@ -399,6 +402,7 @@ static void pick(void *ctx, int id)
     case M_NEWFILE:  make_new(w, 0); break;
     case M_TERMINAL: in_terminal(w); break;
     case M_EMPTY:    empty_trash(w); break;
+    case M_CODE:     open_in_code(w, f->menu_item); break;
     default: break;
     }
 }
@@ -412,11 +416,12 @@ static void context_menu(window_t *w, int i, int x, int y)
     if (i >= 0) {
         const menu_item_t items[] = {
             { "Open", M_OPEN, 0 },
+            { "Open with Code", M_CODE, 0 },
             { "Rename", M_RENAME, 0 },
             { NULL, 0, MENU_SEPARATOR },
             { in_trash ? "Delete Permanently" : "Move to Trash", M_TRASH, MENU_DANGER },
         };
-        menu_open(sx, sy, items, 4, pick, w);
+        menu_open(sx, sy, items, 5, pick, w);
     } else if (in_trash) {
         const menu_item_t items[] = { { "Empty Trash", M_EMPTY, f->n == 0 ? MENU_DISABLED : MENU_DANGER } };
         menu_open(sx, sy, items, 1, pick, w);
@@ -426,9 +431,23 @@ static void context_menu(window_t *w, int i, int x, int y)
             { "New Text File", M_NEWFILE, 0 },
             { NULL, 0, MENU_SEPARATOR },
             { "Open in Terminal", M_TERMINAL, 0 },
+            { "Open Folder in Code", M_CODE, 0 },
         };
-        menu_open(sx, sy, items, 4, pick, w);
+        menu_open(sx, sy, items, 5, pick, w);
     }
+}
+
+/* A file in Code; or, from the empty part of a folder, the folder itself. */
+static void open_in_code(window_t *w, int i)
+{
+    files_t *f = F(w);
+    char     path[VFS_PATH_MAX];
+    if (i < 0 || i >= f->n) {
+        ksnprintf(path, sizeof(path), "%s", f->path);
+    } else {
+        ksnprintf(path, sizeof(path), "%s%s%s", f->path, strcmp(f->path, "/") == 0 ? "" : "/", f->items[i].name);
+    }
+    code_open_path(path);
 }
 
 static void open_item(window_t *w, int i)
