@@ -615,7 +615,7 @@ static void run_requests(void)
             } else if (vfs_lookup(r->text[0], NULL, &node) == VFS_OK) {
                 if (node->type == VFS_DIR) {
                     files_open_path(r->text[0]);
-                } else if (viewer_handles(node->name)) {
+                } else if ((launcher_recent_add(r->text[0]), viewer_handles(node->name))) {
                     viewer_open_path(r->text[0]);
                 } else if (music_handles(node->name)) {
                     music_open_path(r->text[0]);
@@ -642,6 +642,9 @@ static void run_requests(void)
             break;
         case GUI_REQ_USERWIN:
             uwin_request(r->ptr);
+            break;
+        case GUI_REQ_ICONS:
+            desktop_show_icon_sheet(r->arg);
             break;
         default:
             break;
@@ -679,11 +682,15 @@ static void mouse(const input_event_t *ev)
         wm_mouse(x, y, now, down, up, wheel, click_count);
         return;
     }
+    if (deskitems_dragging() && !menu_is_open()) {
+        deskitems_mouse(x, y, now, down, up, click_count); /* an item carried, or a band */
+        return;
+    }
     if (desktop_mouse(x, y, now, down, up, wheel)) {
         return;
     }
-    if (!wm_mouse(x, y, now, down, up, wheel, click_count) && (down & MOUSE_RIGHT)) {
-        desktop_context_menu(x, y); /* nothing there but the wallpaper */
+    if (!wm_mouse(x, y, now, down, up, wheel, click_count)) {
+        deskitems_mouse(x, y, now, down, up, click_count); /* nothing there but the desktop */
     }
 }
 
@@ -694,7 +701,7 @@ static void event(const input_event_t *ev)
     } else if (ev->key == KEY_WAKE) {
         /* only to wake the loop */
     } else {
-        /* Typing hides the pointer, as macOS does, until it moves. */
+        /* Typing in the terminal hides the pointer until it moves. */
         if (ev->pressed && !cursor_hidden && ev->key < 0x100 && win_focus != NULL &&
             win_focus->app == &app_terminal) {
             gui_damage_top(cursor_rect());

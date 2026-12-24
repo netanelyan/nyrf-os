@@ -225,6 +225,17 @@ static int cmd_fps(int argc, char **argv)
     return 0;
 }
 
+/* Every icon at every size it is drawn at, over the desktop, to look the
+ * set over; a click or Escape puts it away. */
+static int cmd_icons(int argc, char **argv)
+{
+    if (!need_desktop("icons")) {
+        return 1;
+    }
+    gui_request(GUI_REQ_ICONS, !(argc > 1 && strcmp(argv[1], "off") == 0), NULL, NULL);
+    return 0;
+}
+
 static int cmd_beep(int argc, char **argv)
 {
     int hz = 880, ms = 200;
@@ -266,6 +277,7 @@ const command_t cmds_gui[] = {
     { "beep",      "[hz] [ms]",       "a tone, on the sound card",              "desktop", cmd_beep, NULL, 0 },
     { "comet",     "[stats]",         "the game; or how on time its frames are", "desktop", cmd_comet, NULL, 0 },
     { "volume",    "[percent]",       "how loud sounds are",                    "desktop", cmd_volume, NULL, 0 },
+    { "icons",     "[off]",           "every icon at every size, over the desktop", "desktop", cmd_icons, NULL, 0 },
     { "fps",       "[reset]",         "the desktop's frames: how many, how long each took", "desktop", cmd_fps, NULL, 0 },
     { "screenshot", "[file.png]",    "the screen, as a PNG in ~/Pictures",     "desktop", cmd_screenshot, NULL, 0 },
     { "exit",      "",               "close this terminal window",             "desktop", cmd_exit, NULL, 0 },

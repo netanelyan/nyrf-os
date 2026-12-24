@@ -11,8 +11,8 @@ extern surface_t *gui_screen;
 extern int        scr_w, scr_h;
 
 /* A rectangle of the screen to compose again. gui_damage() is for the
- * scene - the wallpaper and the windows - which the dock's glass shows
- * through; gui_damage_top() for what is drawn above it. */
+ * scene - the wallpaper and the windows; gui_damage_top() for what is
+ * drawn above it (the rail, popups, the pointer). */
 void gui_damage(rect_t r);
 void gui_damage_top(rect_t r);
 
@@ -55,29 +55,51 @@ window_t *wm_find(const app_t *app);
 /* The window's frame and shadow: what changes on screen when it does. */
 rect_t wm_bounds(const window_t *w);
 
-/* -- desktop.c: wallpaper, top bar, dock ------------------------------------------------- */
+/* -- desktop.c: wallpaper, the rail, notifications --------------------------------------- */
+
+#define RAIL_W 64 /* the rail down the left edge: the launcher, apps, status, clock */
 
 void desktop_init(void);
-void desktop_paint_below(canvas_t *c); /* wallpaper and widgets */
-void desktop_paint_above(canvas_t *c); /* top bar, dock, popups, toasts */
+void desktop_paint_below(canvas_t *c); /* wallpaper and the desktop's items */
+void desktop_paint_above(canvas_t *c); /* the rail, popups, toasts */
 int  desktop_mouse(int x, int y, uint8_t buttons, uint8_t down, uint8_t up, int wheel);
 int  desktop_key(const input_event_t *ev);
 uint64_t desktop_tick(uint64_t now);
 void desktop_scene_changed(rect_t r);
 void desktop_prepare(void);            /* before a frame is composed */
-rect_t desktop_work_area(void);        /* below the top bar, above the dock */
-rect_t desktop_dock_icon(const app_t *app);
+rect_t desktop_work_area(void);        /* right of the rail: what windows have */
+rect_t desktop_dock_icon(const app_t *app); /* the app's tile in the rail */
 void   desktop_launch_bounce(const app_t *app);
 /* A right click on the desktop itself. */
 void   desktop_context_menu(int x, int y);
+void   desktop_rail_damage(void);      /* focus or the windows changed: the rail again */
+/* The desktop's items changed under r: the layer under the windows is
+ * made again there (deskitems.c draws into it). */
+void   desktop_items_changed(rect_t r);
+void   desktop_show_icon_sheet(int on); /* every icon, over everything: `icons` */
 
-/* -- launcher.c: search for apps and files ---------------------------------------------- */
+/* -- deskitems.c: the folders and files on the desktop ---------------------------------- */
+
+void deskitems_init(void);
+void deskitems_paint(canvas_t *c);     /* into the layer under the windows */
+void deskitems_paint_above(canvas_t *c); /* what a drag carries, over them */
+int  deskitems_mouse(int x, int y, uint8_t buttons, uint8_t down, uint8_t up, int clicks);
+int  deskitems_dragging(void);
+int  deskitems_key(const input_event_t *ev);
+void deskitems_menu(int x, int y);
+void deskitems_poll(void);             /* now and then: ~/Desktop looked at again */
+void deskitems_relayout(void);         /* the work area changed */
+
+/* -- launcher.c: the panel from the rail, for apps and files ----------------------------- */
 
 int  launcher_open(void);
 void launcher_show(int on);
 void launcher_paint(canvas_t *c);
 int  launcher_key(const input_event_t *ev);
 int  launcher_mouse(int x, int y, uint8_t down);
+int  launcher_pointer(int x, int y, uint8_t down, int wheel); /* the same, the wheel too */
+uint64_t launcher_tick(uint64_t now);  /* while it slides: soon */
+void launcher_recent_add(const char *path); /* a file opened: Recent files */
 
 /* switcher.c: Alt+Tab, every window as it looks now */
 int  switcher_key(const input_event_t *ev);
@@ -111,12 +133,29 @@ void switcher_paint(canvas_t *c);
 #define ICON_STORE    22
 #define ICON_SPOTIFY  23
 #define ICON_APP      24 /* a program's window with no icon of its own */
-#define ICON_COUNT    25
+/* The folders the system keeps, facet-tinted with a mark on them, and
+ * one more kind of file. */
+#define ICON_FOLDER_HOME      25
+#define ICON_FOLDER_DOCUMENTS 26
+#define ICON_FOLDER_DOWNLOADS 27
+#define ICON_FOLDER_MUSIC     28
+#define ICON_FOLDER_PICTURES  29
+#define ICON_FOLDER_PROJECTS  30
+#define ICON_TRASH            31
+#define ICON_AUDIO            32 /* a song in a file list */
+#define ICON_COUNT    33
 #define ICON_PICTURES 64 /* and up: pictures, icon_register()'s */
 
 /* An icon size x size, from a cache; NULL if memory is short. */
 const surface_t *icon_get(int id, int size);
 void icon_draw(canvas_t *c, int id, int x, int y, int size);
+/* The icon for a file or folder by its path: the kept folders (home,
+ * Documents, Downloads, Music, Pictures, projects, the Trash) by where
+ * they are, files by their extension. */
+int icon_for_path(const char *path, int is_dir);
+/* Every icon at every size it is drawn at, on a card: `icons` in the shell. */
+rect_t icon_sheet_rect(int scr_w, int scr_h);
+void   icon_sheet_paint(canvas_t *c, rect_t r);
 /* A picture as an icon - a program's own - by its path: its id, or 0 if
  * there is no room. The surface is the icon's from then on. */
 int icon_register(const char *path, surface_t *s);
