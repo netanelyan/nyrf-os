@@ -150,9 +150,28 @@ tools/                            check.py (the make check harness), drive.py (a
                                   install-linux.sh; test/: host tests of the RTL8168
                                   driver (a simulated chip), the HID parser and
                                   gestures, and the ACPI search for I2C devices
-rootfs/                           the initrd: /etc/nyshrc, /home/root, the fonts
-userland/                         user programs: lib/ (crt0, libc, math, gui), bin/ (into /bin),
-                                  apps/<name>/ (a program of several files), include/gui.h (windows)
+rootfs/                           the initrd: /etc/nyshrc, /home/root, the fonts;
+                                  usr/lib/python/ (Python's modules written in Python),
+                                  usr/share/py-tests/ and lua-tests/ (run.py, run.lua and
+                                  test files with the reference's .out), usr/src/py/ and
+                                  usr/src/lua/ (sample programs)
+userland/                         user programs: lib/ (crt0, libc, math, gui, readline),
+                                  bin/ (into /bin), apps/<name>/ (a program of several
+                                  files), include/gui.h (windows)
+userland/lang/                    what both interpreters stand on: plat (files, time, keys,
+                                  setjmp, stack switching; nyrf or POSIX), gc (mark and
+                                  sweep, conservative over the C stack), dtoa (exact float
+                                  <-> text), dmath (exp, log, pow, trig in double-double)
+userland/python/                  python: parser (tokens, INDENT/DEDENT, f-strings, tree),
+                                  compile (scopes, bytecode), vm (frames, calls,
+                                  generators, exceptions), object (types, attributes,
+                                  classes, descriptors), num, str, list, dict, exc,
+                                  builtins, modules (sys, os, math, time, random, nyrf),
+                                  json, import, match, main (the command and its prompt)
+userland/lua/                     lua: lex, parse (tree, names resolved), code (bytecode),
+                                  vm (calls, metamethods, errors, coroutines), object
+                                  (strings, tables, GC hooks), lib* (base, string, table,
+                                  math, io, os, utf8, nyrf), main (the command and prompt)
 ```
 
 ## Read them in this order
