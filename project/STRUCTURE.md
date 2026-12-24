@@ -105,12 +105,26 @@ project/
     ├── gui/app_web.c             Web: the browser
     ├── gui/app_*.c               Terminal, Files, Text, Viewer, Monitor,
     │                             Settings, Calculator, About, Comet
+    ├── gui/app_code.c            Code: the workbench - layout, tabs, groups,
+    │                             status bar, keys, state, dialogs
+    ├── gui/code/                 Code's parts, sharing code.h:
+    │     buf.c                   gap buffer, documents, undo, saving, folds
+    │     lang.c, regex.c         tokenizers for 13 languages; a backtracking regex
+    │     view.c                  the editor: cursors, edits, keys, mouse, drawing
+    │     find.c, palette.c       the find widget; the palette and Quick Open
+    │     side.c, panel.c         Explorer, Search, Outline, Run; terminals,
+    │                             Problems, Output, References, running
+    │     diag.c, intel.c         problems from cc; C index, completion,
+    │                             signatures, hovers, definitions, rename
+    │     ai.c, chat.c            Claude: suggestions, inline edits, the chat
+    │     settings.c, ui.c        settings and their page; themes, icons, fields
     ├── lib/string.c, fmt.c       mem*/str* and a freestanding vsnprintf
     ├── lib/zlib.c                inflate (raw, zlib, gzip), deflate, CRC-32, Adler-32
     ├── lib/crypto.c              SHA-2, HMAC, HKDF, X25519, ChaCha20-Poly1305, AES-GCM
     └── link.ld                   loaded at 0x100000, linked at
                                   0xFFFFFFFF80100000; section layout
-tools/                            check.py (the make check harness), bdf2c.py, homefs.py (reads home.img)
+tools/                            check.py (the make check harness), bdf2c.py, homefs.py (reads home.img),
+                                  drive.py (a session, driven), mock_claude.py (a stand-in Messages API)
 rootfs/                           the initrd: /etc/nyshrc, /home/root, the fonts
 userland/                         user programs: lib/ (crt0, libc), bin/ (into /bin)
 ```
@@ -480,3 +494,12 @@ compositor with a back buffer and damage tracking, windows, apps, TrueType
 text - and the system has files, from an initrd, and a home directory kept on
 disk. Next: the reference game as a scheduled task, drawing into a window on
 a period of its own; then user mode, and a filesystem on the disk.
+
+Code (`kernel/gui/code/`) keeps one rule: the desktop task only draws and
+handles keys. Anything that may take long - cc's checks, the C index, a
+search in files, Claude's replies, saving a large file - is a `code_job_t`
+on a task of its own, which fills its own memory and sets `done`; the
+desktop's tick takes the result. A job whose owner has gone is `orphan`
+and frees itself. Its known gaps: the chat's Markdown is its own rather than
+`kernel/gui/markdown.c`; references and rename go by tokens, not types; the
+C parser does not expand macros.
