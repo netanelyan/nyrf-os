@@ -104,6 +104,7 @@ typedef struct rule {
 struct css {
     arena_t *a;
     int      vw;
+    int      zoom; /* percent; 0 is 100 */
     rule_t  *bucket[BUCKETS];
     rule_t  *universal;
     uint32_t order;
@@ -2043,6 +2044,54 @@ static void style_node(css_t *c, node_t *n, const style_t *parent, const var_t *
     }
 }
 
+void css_set_zoom(css_t *c, int percent)
+{
+    if (c != NULL) {
+        c->zoom = percent < 30 ? 30 : percent > 300 ? 300 : percent;
+    }
+}
+
+static int16_t zoomed(int16_t v, int z)
+{
+    if (v == LEN_AUTO) {
+        return v;
+    }
+    const int r = v * z / 100;
+    return (int16_t)(v > 0 && r == 0 ? 1 : r > 30000 ? 30000 : r < -30000 ? -30000 : r);
+}
+
+/* Every element's lengths scaled once, after the cascade: em and % were
+ * worked out from unscaled sizes, so scaling as they were computed would
+ * scale a child's twice. Text nodes share their parent's style. */
+static void zoom_tree(node_t *n, int z, int depth)
+{
+    for (node_t *c = n; c != NULL && depth < 256; c = c->next) {
+        if (c->type != NODE_ELEMENT || c->style == NULL) {
+            continue;
+        }
+        style_t *s   = c->style;
+        s->font_size = zoomed(s->font_size, z);
+        for (int i = 0; i < 4; i++) {
+            s->margin[i]  = zoomed(s->margin[i], z);
+            s->padding[i] = zoomed(s->padding[i], z);
+            s->border[i]  = zoomed(s->border[i], z);
+        }
+        s->width       = zoomed(s->width, z);
+        s->max_width   = zoomed(s->max_width, z);
+        s->min_width   = zoomed(s->min_width, z);
+        s->height      = zoomed(s->height, z);
+        s->text_indent = zoomed(s->text_indent, z);
+        s->gap_row     = zoomed(s->gap_row, z);
+        s->gap_col     = zoomed(s->gap_col, z);
+        s->basis       = zoomed(s->basis, z);
+        const int r    = s->radius * z / 100;
+        s->radius      = (uint8_t)(r > 255 ? 255 : r);
+        if (c->first != NULL) {
+            zoom_tree(c->first, z, depth + 1);
+        }
+    }
+}
+
 void css_apply(css_t *c, doc_t *d)
 {
     if (d->root == NULL) {
@@ -2055,4 +2104,7 @@ void css_apply(css_t *c, doc_t *d)
     }
     style_node(c, d->root, &initial, NULL, hits);
     kfree(hits);
+    if (c != NULL && c->zoom != 0 && c->zoom != 100) {
+        zoom_tree(d->root, c->zoom, 0);
+    }
 }

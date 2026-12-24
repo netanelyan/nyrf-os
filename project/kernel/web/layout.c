@@ -35,6 +35,12 @@
 #define DEPTH_MAX 90 /* boxes in boxes: deeper than any page needs, within a task's stack */
 #define IT_INLINE_BLOCK 100 /* a place kept in a line, filled once the line is done */
 
+/* A size this file makes up itself - a picture's own, a field's - at the page's zoom. */
+static int zoom_px(const page_t *p, int v)
+{
+    return p->zoom > 0 && p->zoom != 100 ? v * p->zoom / 100 : v;
+}
+
 static int memchr_simple(const char *p, char c, size_t n)
 {
     for (size_t i = 0; i < n; i++) {
@@ -60,6 +66,7 @@ typedef struct {
     int     link; /* the <a> being laid out, or -1 */
     int     depth;
     int     force_h; /* the next block's height at least this: a stretched flex item */
+    node_t *tnode;   /* the text node whose words are being laid out */
 } lctx_t;
 
 static int block_at(lctx_t *x, node_t *n, int left, int top, int avail);
@@ -403,6 +410,7 @@ static void word(lctx_t *x, flow_t *f, const style_t *s, const char *t, int n)
     it->underline = s->underline;
     it->strike    = s->strike;
     it->italic    = s->italic;
+    it->node      = x->tnode;
     f->x += gap + w;
     f->space_pending = 0;
     f->any           = 1;
@@ -535,6 +543,7 @@ static void inline_box(lctx_t *x, flow_t *f, int kind, int w, int h, int baselin
     it->h    = h;
     it->base = (int16_t)baseline_from_top;
     it->link = x->link;
+    it->node = x->tnode;
     f->x     = it->x + w;
     f->any   = 1;
     f->space_pending = 0;
@@ -567,8 +576,14 @@ static void image(lctx_t *x, flow_t *f, node_t *n)
     if (n->style->height != LEN_AUTO) {
         h = n->style->height;
     }
+    if (im->w > 0 && n->style->width == LEN_AUTO) {
+        w = zoom_px(x->p, im->w);
+    }
+    if (im->h > 0 && n->style->height == LEN_AUTO) {
+        h = zoom_px(x->p, im->h);
+    }
     if (im->pixels != NULL) {
-        const int iw = im->pixels->w, ih = im->pixels->h;
+        const int iw = zoom_px(x->p, im->pixels->w), ih = zoom_px(x->p, im->pixels->h);
         if (w == 0 && h == 0) {
             w = iw, h = ih;
         } else if (w == 0) {
@@ -592,6 +607,7 @@ static void image(lctx_t *x, flow_t *f, node_t *n)
             style_t s = *n->style;
             s.color   = 0x808590;
             s.italic  = 1;
+            x->tnode  = n;
             text(x, f, &s, arena_strndup(&x->p->arena, im->alt, strlen(im->alt)));
         }
         return;
@@ -600,6 +616,7 @@ static void image(lctx_t *x, flow_t *f, node_t *n)
     inline_box(x, f, IT_IMAGE, w, h, h, &it);
     if (it != NULL) {
         it->image = (int)(im - x->p->images);
+        it->node  = n;
     }
 }
 
@@ -647,10 +664,10 @@ static void field(lctx_t *x, flow_t *f, node_t *n)
         }
         w = widest + 36;
     } else if (n->tag == TAG_TEXTAREA) {
-        w = number_attr(n, "cols", 40) * 8 + 16;
-        h = number_attr(n, "rows", 3) * 20 + 12;
+        w = zoom_px(x->p, number_attr(n, "cols", 40) * 8 + 16);
+        h = zoom_px(x->p, number_attr(n, "rows", 3) * 20 + 12);
     } else if (type != NULL && (strcmp(type, "checkbox") == 0 || strcmp(type, "radio") == 0)) {
-        w = h = 16;
+        w = h = zoom_px(x->p, 16);
     } else if (type != NULL && (strcmp(type, "submit") == 0 || strcmp(type, "button") == 0 ||
                                 strcmp(type, "reset") == 0 || strcmp(type, "image") == 0)) {
         const char *v = node_attr(n, "value");
@@ -658,7 +675,7 @@ static void field(lctx_t *x, flow_t *f, node_t *n)
         w = measure(s, label, (int)strlen(label)) + 28;
     } else {
         const int size = number_attr(n, "size", 0);
-        w              = size > 0 ? size * 8 + 20 : 220;
+        w              = zoom_px(x->p, size > 0 ? size * 8 + 20 : 220);
     }
     if (s->width != LEN_AUTO && s->width > 0) {
         w = s->width;
@@ -670,6 +687,7 @@ static void field(lctx_t *x, flow_t *f, node_t *n)
     inline_box(x, f, IT_FIELD, w, h, h - 5, &it);
     if (it != NULL) {
         it->field = n;
+        it->node  = n;
         it->size  = s->font_size;
         it->color = s->color;
     }
@@ -716,6 +734,7 @@ static void flow(lctx_t *x, node_t *n, flow_t *f)
     }
     for (node_t *ch = n->first; ch != NULL; ch = ch->next) {
         if (ch->type == NODE_TEXT) {
+            x->tnode = ch;
             text(x, f, n->style, ch->text);
             continue;
         }
@@ -933,6 +952,7 @@ static int layout_block(void *xv, node_t *n, int left, int top, int avail, int l
         if (r != NULL) {
             r->color  = st->bg;
             r->radius = st->radius;
+            r->node   = n;
             bg_item   = p->nitems - 1;
         }
     }
@@ -995,6 +1015,7 @@ static int layout_block(void *xv, node_t *n, int left, int top, int avail, int l
                 r->w     = sides[i][2];
                 r->h     = sides[i][3];
                 r->color = st->border_color[i];
+                r->node  = n;
             }
         }
     }
@@ -1654,7 +1675,7 @@ void layout_page(page_t *p, int width)
     p->nlinks = 0;
     p->bg     = 0;
     p->width  = width;
-    lctx_t x  = { p, -1, 0, 0 };
+    lctx_t x  = { p, -1, 0, 0, NULL };
     if (p->doc.root == NULL || p->doc.root->style == NULL) {
         p->height = 0;
         return;
@@ -1667,6 +1688,17 @@ int layout_first_visible(const page_t *p, int top)
     (void)p;
     (void)top;
     return 0;
+}
+
+node_t *layout_node_at(const page_t *p, int x, int y)
+{
+    for (int i = p->nitems - 1; i >= 0; i--) {
+        const item_t *it = &p->items[i];
+        if (it->node != NULL && x >= it->x && x < it->x + it->w && y >= it->y && y < it->y + it->h) {
+            return it->node->type == NODE_TEXT ? it->node->parent : it->node;
+        }
+    }
+    return NULL;
 }
 
 int layout_hit(const page_t *p, int x, int y, node_t **field)

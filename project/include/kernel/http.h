@@ -71,6 +71,12 @@ typedef struct {
     int       (*on_data)(void *ctx, const uint8_t *p, size_t n); /* nonzero stops the stream */
     void       *ctx;
     int         no_redirects; /* a 3xx comes back as it is, its Location resolved into r->url */
+    /* With on_data: once a 2xx answer's head is in (status line and
+     * headers, as text), whether to stream its body (nonzero) or keep it in
+     * r->body as if on_data were not set (0). The request then asks for
+     * gzip as usual, so a body that comes compressed should be kept. NULL:
+     * every 2xx body is streamed, and asked for uncompressed. */
+    int       (*on_head)(void *ctx, int status, const char *head);
 } http_req_t;
 
 int http_send(const http_req_t *q, http_response_t *r);
@@ -80,6 +86,8 @@ int http_header(const http_response_t *r, const char *name, char *out, size_t ca
  * Set-Cookie, which comes many times. Returns where it was, to pass as from
  * next time, or NULL when there are no more. */
 const char *http_header_next(const http_response_t *r, const char *name, const char *from, char *out, size_t cap);
+/* The same as http_header, on a head given as text (on_head's). */
+int http_head_field(const char *head, const char *name, char *out, size_t cap);
 
 /* -- TLS 1.3 (tls.c) ---------------------------------------------------------------------- */
 

@@ -132,6 +132,10 @@ css_t *css_new(arena_t *a, int viewport_w);
 void   css_add(css_t *c, const char *text, size_t len);
 /* Every node's computed style, from the defaults, the rules and its own. */
 void   css_apply(css_t *c, doc_t *d);
+/* Lengths in px scaled by percent when styles are applied: zoom. The
+ * viewport given to css_new should then be the window's width / zoom, as
+ * @media and vw see it. */
+void   css_set_zoom(css_t *c, int percent);
 
 uint32_t css_color(const char *s, int *ok);
 
@@ -158,6 +162,7 @@ typedef struct {
     int         image;        /* index into images, or -1 */
     node_t     *field;        /* a form field */
     uint8_t     radius;
+    node_t     *node;         /* what it was made from: a text node, or the element */
 } item_t;
 
 typedef struct {
@@ -186,6 +191,8 @@ typedef struct {
     int      width, height;   /* laid out for, and the result's height */
     uint32_t bg;              /* the page's background */
     node_t  *focus;           /* the field typing goes into */
+    int      zoom;            /* percent; 0 is 100 */
+    css_t   *css;             /* its rules, in its arena: kept to style it again at another zoom */
 } page_t;
 
 /* Lays the document out at width; the items and links replace what was. */
@@ -194,9 +201,50 @@ void layout_page(page_t *p, int width);
 int  layout_first_visible(const page_t *p, int top);
 /* What is at (x, y) in the page: a link (index), or -1; and the field. */
 int  layout_hit(const page_t *p, int x, int y, node_t **field);
+/* The element drawn topmost at (x, y) in the page - a text's parent, a
+ * picture, a box - or NULL: where a click lands. */
+node_t *layout_node_at(const page_t *p, int x, int y);
 
 /* &amp;, &#8217; and the rest resolved, Latin-1 bytes made UTF-8 if latin1:
  * into out, which has room for n * 3 + 1. The length. */
 size_t html_unescape(const char *s, size_t n, char *out, int latin1);
+
+/* -- fetching (fetch.c) ------------------------------------------------------------------------ */
+
+#include <kernel/http.h>
+
+/* A request of the browser's: http_send() with the cookie jar on every hop
+ * of a redirect (followed here), Referer and Origin as browsers send them,
+ * file:// and data: addresses, and a cache of this session's pictures and
+ * style sheets. */
+typedef struct {
+    const char *method;       /* NULL: GET */
+    const char *url;
+    const void *body;
+    size_t      body_len;
+    const char *content_type; /* the body's; NULL: application/x-www-form-urlencoded */
+    const char *site;         /* the page it is for, or the form's: Referer, SameSite; NULL if typed */
+    int         navigation;   /* the page itself (1), or something in it (0) */
+    const char *accept;       /* NULL: what a page or a resource is usually asked with */
+    const char *headers;      /* more, each ending in "\r\n"; NULL for none */
+    size_t      max;          /* 0: 8 MiB */
+    uint64_t    timeout_ms;   /* 0: 20 s */
+    int         cache;        /* a GET that may be answered from, and kept in, the cache */
+    /* Streaming, as http_send() does it: on_head decides once the head is in. */
+    int       (*on_head)(void *ctx, int status, const char *head);
+    int       (*on_data)(void *ctx, const uint8_t *p, size_t n);
+    void       *ctx;
+    char       *hop;          /* URL_MAX bytes, or NULL: each hop's address, before it is asked for */
+} web_req_t;
+
+/* 0, or -1 and r->error says why; r->url is where it ended up. */
+int    web_fetch(const web_req_t *q, http_response_t *r);
+/* A response kept in the cache as if a GET of url had brought it. */
+void   web_cache_keep(const char *url, const http_response_t *r);
+/* ref as a link on the page at base takes it - http(s), file:, about:,
+ * data: and view-source: too - into out: 1, or 0 if it goes nowhere. */
+int    web_resolve(const char *base, const char *ref, char *out, size_t cap);
+void   web_cache_clear(void);
+size_t web_cache_bytes(void);
 
 #endif /* NYRF_WEB_H */
