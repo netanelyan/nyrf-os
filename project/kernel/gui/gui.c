@@ -291,6 +291,7 @@ static void paint_layers(canvas_t *c, window_t *from)
         wm_paint_from(c, from);
     }
     desktop_paint_above(c);
+    osd_paint(c);
     if (!cursor_hidden && cursor_art[cursor_shape] != NULL) {
         const rect_t r = cursor_rect();
         gfx_blit(c, r.x, r.y, cursor_art[cursor_shape], rect_make(0, 0, CURSOR_SIZE, CURSOR_SIZE), 255);
@@ -640,7 +641,7 @@ static void event(const input_event_t *ev)
             gui_damage_top(cursor_rect());
             cursor_hidden = 1;
         }
-        if (!desktop_key(ev)) {
+        if (!desktop_key(ev) && !osd_key(ev)) {
             wm_key(ev);
         }
     }
@@ -658,7 +659,9 @@ static void gui_main(void *arg)
             const uint64_t now = gui_now_ms();
             const uint64_t a   = wm_tick(now);
             const uint64_t b   = desktop_tick(now);
+            const uint64_t o   = osd_tick(now);
             wait               = a < b ? a : b;
+            wait               = o < wait ? o : wait;
             if (ndamage > 0) {
                 compose_all();
             }

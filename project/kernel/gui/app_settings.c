@@ -1,8 +1,9 @@
 /* Settings: how the desktop and the terminal look.
  *
  * Appearance - dark or light, the wallpaper and the accent colour;
- * Terminal - its theme, text size and prompt; Display - the screen's size;
- * System - the dock, the animations and the trackpad; Claude - the model and effort new
+ * Terminal - its theme, text size and prompt; Display - the screen's size,
+ * and its brightness where nyrf can set it; System - the dock, the
+ * animations and the trackpad; Claude - the model and effort new
  * chats start with, and the API key. Everything applies at once but the
  * screen's size, which the boot loader sets as nyrf starts. The terminal's settings are carried out by the shell's
  * own task, at its next flush (term_request_theme), since the terminal is
@@ -10,6 +11,7 @@
 
 #include "widgets.h"
 
+#include <kernel/backlight.h>
 #include <kernel/claude.h>
 #include <kernel/cpu.h>
 #include <kernel/disk.h>
@@ -138,6 +140,12 @@ static rect_t toggle_rect(int i)
     return rect_make(SIDEBAR_W + 32, 96 + i * 64, 480, 52);
 }
 
+/* Display's brightness slider, under the rest, when the backlight can be set. */
+static rect_t bright_rect(int rows)
+{
+    return rect_make(SIDEBAR_W + 32, 122 + rows * 44 + 226, 360, 28);
+}
+
 /* -- drawing --------------------------------------------------------------------------------------- */
 
 static void heading(canvas_t *c, const char *title, const char *sub)
@@ -247,7 +255,7 @@ static void draw_system(canvas_t *c)
     const rect_t tr = toggle_rect(2);
     ui_card(c, tr);
     text_draw(c, face_bold, 13, tr.x + 16, tr.y + 22, GFX_RGB(UI_TEXT), "Tap to click");
-    text_draw(c, face_regular, 12, tr.x + 16, tr.y + 40, GFX_RGB(UI_TEXT3), "A tap is a click; two, a right click.");
+    text_draw(c, face_regular, 12, tr.x + 16, tr.y + 40, GFX_RGB(UI_TEXT3), "Two fingers: a right click.");
     ui_toggle(c, tr.x + tr.w / 2 - 54, tr.y + 15, touchpad_prefs.tap);
     text_draw(c, face_bold, 13, tr.x + tr.w / 2 + 16, tr.y + 22, GFX_RGB(UI_TEXT), "Natural scrolling");
     text_draw(c, face_regular, 12, tr.x + tr.w / 2 + 16, tr.y + 40, GFX_RGB(UI_TEXT3), "The page follows the fingers.");
@@ -261,6 +269,7 @@ static void draw_system(canvas_t *c)
         { "Super+D", "show the desktop" },
         { "Super+Q, Alt+F4", "close the window" },
         { "Alt+Tab", "the next window" },
+        { "Super+F1, Super+F2", "the screen dimmer, brighter" },
     };
     for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
         const int y = toggle_rect(3).y + 40 + (int)i * 22;
@@ -325,6 +334,19 @@ static void draw_display(canvas_t *c)
     if (!persist_available()) {
         text_draw(c, face_regular, 12, SIDEBAR_W + 32, restart_rect(rows).y + 64, GFX_RGB(UI_TEXT3),
                   "There is no home disk to keep the choice on, so nyrf starts at the firmware's size.");
+    }
+    if (backlight_available()) {
+        const rect_t s  = bright_rect(rows);
+        const int    v  = backlight_level(), sy = s.y + s.h / 2;
+        ui_section(c, SIDEBAR_W + 32, s.y - 12, "BRIGHTNESS");
+        gfx_rrect(c, s.x, sy - 3, s.w, 6, 3, gfx_rgba(UI_INK, 40));
+        gfx_rrect(c, s.x, sy - 3, s.w * v / 100, 6, 3, GFX_RGB(ui_accent));
+        gfx_circle(c, FX(s.x + s.w * v / 100), FX(sy), FX(8), GFX_RGB(0xFFFFFF));
+        gfx_circle(c, FX(s.x + s.w * v / 100), FX(sy), FX(8) + 64, gfx_rgba(0x000000, 30));
+        gfx_circle(c, FX(s.x + s.w * v / 100), FX(sy), FX(8) - 64, GFX_RGB(0xFFFFFF));
+        char pct[8];
+        ksnprintf(pct, sizeof(pct), "%d%%", v);
+        text_draw(c, face_regular, 12, s.x + s.w + 16, sy + 5, GFX_RGB(UI_TEXT2), pct);
     }
 }
 
@@ -631,6 +653,13 @@ static void s_event_inner(window_t *w, const gui_event_t *e)
                 gui_redraw(w);
                 return;
             }
+        }
+        const rect_t br = rect_inset(bright_rect(rows), -8);
+        if (backlight_available() && rect_contains(br, e->x, e->y)) {
+            const rect_t s = bright_rect(rows);
+            osd_set_brightness((e->x - s.x) * 100 / s.w);
+            gui_redraw(w);
+            return;
         }
         const int pending = !is_now(nw, nh) || (nw >= 2048 ? display_scale : 1) != gui_scale();
         if (pending && rect_contains(restart_rect(rows), e->x, e->y)) {
