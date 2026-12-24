@@ -217,7 +217,7 @@ static uint32_t title_color(const window_t *w)
  * symbols while the pointer is over them. */
 static void paint_buttons(canvas_t *c, const window_t *w, int x, int y, int lit)
 {
-    static const uint32_t colors[3] = { UI_RED, UI_YELLOW, UI_GREEN };
+    const uint32_t colors[3] = { UI_RED, UI_YELLOW, UI_GREEN };
     const int             cy        = y + TITLE_H / 2;
     for (int i = 0; i < 3; i++) {
         const int32_t bx = FX(x + 20 + 20 * i), by = FX(cy);
