@@ -1529,6 +1529,63 @@ static int text_block(const pfont_t *f, int sc, int x, int y, int maxw, const ch
 
 /* -- the screens ------------------------------------------------------------------------------ */
 
+/* The glow behind the title's EMBER: the word's shape blurred - three box
+ * blurs each way, near enough a gaussian - in the ember colour at 45%.
+ * Made once for a size, since a blur of a word this big every frame would
+ * cost more than the whole world does. */
+#define GLOW_PAD 44
+
+static const surf_t *ember_glow(int sc, int sp)
+{
+    static surf_t glow;
+    static int    made_sc = -1;
+    if (made_sc == sc) {
+        return &glow;
+    }
+    made_sc = sc;
+    surf_free(&glow);
+    const int tw_ = pf_width(JERSEY, sc, "EMBER", sp), th = JERSEY->height * sc;
+    const int w = tw_ + 2 * GLOW_PAD, h = th + 2 * GLOW_PAD;
+    surf_init(&glow, w, h);
+    pf_draw(&glow, JERSEY, sc, GLOW_PAD, GLOW_PAD + JERSEY->ascent * sc, "EMBER", HEX(0xffffff), sp);
+    float *a = malloc(sizeof(float) * (size_t)w * (size_t)h), *b = malloc(sizeof(float) * (size_t)w * (size_t)h);
+    for (int i = 0; i < w * h; i++) {
+        a[i] = (float)(glow.px[i] >> 24) / 255;
+    }
+    const int r = 12; /* three passes of this: a blur of about 12 pixels */
+    for (int pass = 0; pass < 3; pass++) {
+        for (int y = 0; y < h; y++) {
+            float s = 0;
+            for (int x = -r; x <= r; x++) {
+                s += x >= 0 && x < w ? a[y * w + x] : 0;
+            }
+            for (int x = 0; x < w; x++) {
+                b[y * w + x] = s / (2 * r + 1);
+                const int out = x - r, in = x + r + 1;
+                s += (in < w ? a[y * w + in] : 0) - (out >= 0 ? a[y * w + out] : 0);
+            }
+        }
+        for (int x = 0; x < w; x++) {
+            float s = 0;
+            for (int y = -r; y <= r; y++) {
+                s += y >= 0 && y < h ? b[y * w + x] : 0;
+            }
+            for (int y = 0; y < h; y++) {
+                a[y * w + x] = s / (2 * r + 1);
+                const int out = y - r, in = y + r + 1;
+                s += (in < h ? b[in * w + x] : 0) - (out >= 0 ? b[out * w + x] : 0);
+            }
+        }
+    }
+    for (int i = 0; i < w * h; i++) {
+        const uint32_t al = (uint32_t)(a[i] * 0.45f * 255 + 0.5f);
+        glow.px[i]        = al << 24 | (255 * al / 255) << 16 | (138 * al / 255) << 8 | (61 * al / 255);
+    }
+    free(a);
+    free(b);
+    return &glow;
+}
+
 static void title_screen(void)
 {
     /* (the gradient behind the title is the compositor's: render.c) */
@@ -1571,15 +1628,9 @@ static void title_screen(void)
     const double fl = ft >= 0.45 && ft < 0.48 ? 0.86 : ft >= 0.72 && ft < 0.74 ? 0.93 : 1;
     const double keep = ua;
     ua *= fl;
-    /* a soft glow behind it */
-    for (int k = 3; k >= 1; k--) {
-        const double ga = 0.05;
-        for (int dy = -k; dy <= k; dy += k) {
-            for (int dx = -k; dx <= k; dx += k) {
-                pf_draw(&win, JERSEY, lsc, px + dx * 3, base1 + logo_line + dy * 3, "EMBER", A(RGBA(255, 138, 61, ga)), sp);
-            }
-        }
-    }
+    /* a soft glow behind it, as the page's text-shadow: 0 0 34px */
+    const surf_t *glow = ember_glow(lsc, sp);
+    surf_blit(&win, glow, px - GLOW_PAD, base1 + logo_line - JERSEY->ascent * lsc - GLOW_PAD, glow->w, glow->h, ua);
     text_shadow(JERSEY, lsc, px, base1 + logo_line, "EMBER", C_EMBER, HEX(0x3a1606), 6, sp);
     ua = keep;
     y += logo_line * 2 + 18;
