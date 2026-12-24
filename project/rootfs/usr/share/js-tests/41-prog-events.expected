@@ -1,0 +1,13 @@
+emit returns: true
+first emit: high priority Ann | hello Ann | once Ann | this is emitter: true
+second emit (once removed): high priority Bob | hello Bob | this is emitter: true
+listener count: 3
+emit with no listeners: false
+unsubscribe: tick 1 names=greet
+wildcard: * saw custom(1,2) | high priority Cy | hello Cy | this is emitter: true | * saw greet(Cy)
+errors routed: error handled: listener failed from risky | * saw error(Error: listener failed,risky) | next listener still runs | * saw risky()
+bad listener: TypeError
+max listener warnings: 2
+store changes: add: 0->1; add: 1->2; add: 2->3; remove: 3->2; rename: 2->2; unknown action explode
+store state: {"name":"groceries","items":["milk","bread"]}
+nested emit order: a1,b1,a1-end,a2

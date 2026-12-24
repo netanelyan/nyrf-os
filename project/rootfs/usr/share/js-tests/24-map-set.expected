@@ -1,0 +1,54 @@
+set returns map: true
+size: 3
+get: 2
+get missing: undefined
+has: "true false"
+delete existing: true
+delete missing: false
+size after delete: 2
+overwrite keeps position: ["b","c"]
+re-added goes to end: ["b","c","a"]
+object keys by identity: "object function array undefined"
+NaN key: "nan"
+-0 and +0 same key: "zero"
+1 vs '1' different keys: 2
+null/undefined keys: "null undef true"
+forEach (value, key, map): "x=1:2 y=2:2"
+for-of destructured: "p1,q2"
+spread to array: [["k","v"]]
+Map from entries: 2
+Object.fromEntries(map): {"a":1,"b":[2]}
+clear: "0 false"
+Map from non-entries: "TypeError"
+Map.groupBy: [["odd",[1,3,5]],["even",[2,4]]]
+char counts: [["m",1],["i",4],["s",4],["p",2]]
+sorted by count: "i4s4p2m1"
+Set dedupe size: 3
+add returns set: true
+add existing no-op: 4
+has: "true false"
+delete: "true false"
+order: [1,3,4]
+NaN once: 4
+-0 stored as 0: true
+Set forEach (v, v, set): "aa2,bb2"
+Set from string: ["h","e","l","o"]
+union: [1,2,3,4,5]
+intersection: [3,4]
+difference: [1,2]
+symmetric difference: [1,2,5]
+subset: true
+Set of objects by identity: 2
+Set clear: 0
+mutate during iteration: "1,2,4,5"
+WeakMap get: "one two"
+WeakMap has: "true false"
+WeakMap delete: "true false"
+WeakMap primitive key: "TypeError"
+WeakMap has no size: undefined
+WeakSet has: "true false"
+WeakSet primitive: "TypeError"
+WeakMap private data: "Zed"
+toString tags: "[object Map] [object Set] [object WeakMap] [object WeakSet]"
+Map keys iterator toString: "[object Map Iterator]"
+LRU via Map order: ["d","b","e"]

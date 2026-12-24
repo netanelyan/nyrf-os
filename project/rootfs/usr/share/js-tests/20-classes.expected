@@ -1,0 +1,55 @@
+instance JSON: {"x":3,"y":4}
+method: "(4, 5)"
+getter: 5
+setter: "(6, 8)"
+static method: "(0, 0)"
+static field: 2
+static not on instance: undefined
+typeof class: "function"
+class name: "Point"
+methods non-enumerable: []
+own props: ["x","y"]
+instanceof: true
+constructor: true
+method on prototype: true
+template uses toString: "(6, 8)"
+concat uses toString: "P=(6, 8)"
+call class without new: "TypeError"
+class declarations in TDZ: "ReferenceError"
+instance field defaults: "0 1 c1"
+arrow field captures this: 10
+field initialized before ctor body: "c1"
+static counter: 2
+fields are own properties: ["count","step","label","increment"]
+super method: "Rex makes a noise (woof)"
+super getter: "dog/animal"
+super in static: {"name":"Fido","breed":"mutt"}
+static create via this: true
+three-level chain: "Bit makes a noise (woof) (yip)"
+inherited ctor: {"name":"Tiny","breed":"chi"}
+constructor.name via inherited method: "Puppy:P"
+instanceof chain: "true false"
+prototype chain: true
+static inheritance: true
+default derived ctor passes args: "breed"
+derived ctor without super: "ReferenceError"
+this before super: "ReferenceError"
+derived ctor returning object: {"custom":true}
+class expression name: "Named Named"
+anonymous class expression inferred name: "Anon"
+mixin: "mixed:M M makes a noise"
+extends Object: true
+valueOf in arithmetic: 425
+valueOf in comparison: true
+toString in template: "$1.50"
+String(): "$2.75"
+concat with string uses valueOf: "150"
+sort by valueOf: "$1.50 $2.75"
+getter computed: 212
+setter computed: 0
+static private counter: 2
+polymorphism: "Rect(6.00) Square(16.00) Circle(3.14) Shape(0.00)"
+total area: 22
+computed method name: "dynamic method"
+static getter: "sget"
+class body is strict: true

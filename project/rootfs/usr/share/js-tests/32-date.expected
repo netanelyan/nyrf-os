@@ -1,0 +1,74 @@
+Date.UTC: 1710498030456
+toISOString: "2024-03-15T10:20:30.456Z"
+getTime: 1710498030456
+valueOf: 1710498030456
+UTC parts (y,m,d,dow,h,mi,s,ms): "2024,2,15,5,10,20,30,456"
+epoch: "1970-01-01T00:00:00.000Z"
+new Date(ms): "2023-11-14T22:13:20.000Z"
+negative ms: "1969-12-31T23:59:59.999Z"
+before 1970: "1969-07-20T20:17:00.000Z"
+parse ISO with Z: 1710498030000
+parse ISO with ms: "2024-03-15T10:20:30.123Z"
+parse date-only is UTC: "2024-03-15T00:00:00.000Z"
+parse year-month: "2024-03-01T00:00:00.000Z"
+parse year only: "2024-01-01T00:00:00.000Z"
+parse with offset: "2024-03-15T08:20:30.000Z"
+parse with negative offset: "2024-03-16T05:00:00.000Z"
+Date.parse: 946684800000
+Date.parse invalid: NaN
+Date.UTC year only: 1577836800000
+Date.UTC two-digit year: 1999
+Date.UTC month overflow: "2024-01-01T00:00:00.000Z"
+Date.UTC negative day: "2023-12-31T00:00:00.000Z"
+copy constructor: true
+Date(y,m,..) with Date.UTC equal: 31
+expanded year: "-000001-01-01T00:00:00.000Z"
+year 10000: "+010000-01-01T00:00:00.000Z"
+parse expanded year: 10000
+setUTCMonth Jan31 -> Feb: "2024-03-02T12:00:00.000Z"
+setUTCMonth(13) overflow: "2025-02-01T00:00:00.000Z"
+setUTCDate(0) last day of prev month: "2025-01-31T00:00:00.000Z"
+setUTCDate(32): "2025-02-01T00:00:00.000Z"
+setUTCHours overflow all: "2025-02-02T02:02:02.001Z"
+setUTCFullYear with month/day: "2000-02-29T02:02:02.001Z"
+setUTCMinutes(-1): "2000-02-29T01:59:02.001Z"
+setUTCSeconds(90): "2000-02-29T02:00:30.001Z"
+setUTCMilliseconds(-1): "2000-02-29T02:00:29.999Z"
+setTime returns value: 86400000
+after setTime: "1970-01-02T00:00:00.000Z"
+setter return value: 978307200000
+difference in days: 359
+compare: "true false true"
+date + number is string concat: "string"
+date - 0 is number: "number"
+add days: "2024-02-15T00:00:00.000Z"
+day of week sequence: "1234560"
+leap years: "1900:false 2000:true 2023:false 2024:true 2100:false 2400:true"
+days in months 2024: "31,29,31,30,31,30,31,31,30,31,30,31"
+days in Feb 2023: 28
+day of year: 366
+invalid getTime: NaN
+isNaN invalid: true
+String(invalid): "Invalid Date"
+invalid from bad string: true
+invalid getUTCFullYear: NaN
+invalid toISOString: "RangeError"
+JSON invalid date: "{\"d\":null}"
+JSON date: "{\"d\":\"2024-03-15T10:20:30.456Z\"}"
+toJSON: "2024-03-15T10:20:30.456Z"
+time value limit ok: "+275760-09-13T00:00:00.000Z"
+time value beyond limit: true
+Date.UTC out of range: NaN
+typeof Date(): "string"
+typeof new Date(): "object"
+instanceof: true
+toString tag: "[object Date]"
+Date.now is number: "number"
+Date.length: 7
+toUTCString: "Fri, 15 Mar 2024 10:20:30 GMT"
+toUTCString epoch: "Thu, 01 Jan 1970 00:00:00 GMT"
+parse toUTCString round trip: 1275898150000
+parse ISO string round trip: true
+Symbol.toPrimitive number hint: 5
+sort dates: "2021-01-01 2022-06-01 2023-03-03"
+custom format: "2024/03/15 10:20"

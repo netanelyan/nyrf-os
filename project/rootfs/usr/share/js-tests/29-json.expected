@@ -1,0 +1,101 @@
+primitives: 1 "s" true null  null null 0
+typeof stringify(undefined): undefined
+nested: {"a":[1,{"b":2},[3,[4]]],"c":{"d":{"e":"deep"}}}
+string escapes: "quote\" backslash\\ newline\n tab\t cr\r bs\b ff\f"
+control chars: "\u0000\u0007\u001f"
+unicode kept: "héllo 😀 日本"
+lone surrogates escaped: "\udc00x\ud800"
+u2028 kept: 3
+forward slash not escaped: "a/b"
+numbers: [0,-1,1.5,1e+21,1e-7,0.30000000000000004,9007199254740992,-1e-300]
+undefined/function/symbol in object omitted: {"d":1}
+undefined/function/symbol in array -> null: [null,null,null,1]
+NaN/Infinity -> null: {"n":null,"i":null}
+holes -> null: [1,null,3]
+Date: {"d":"2024-01-15T12:30:45.123Z"}
+invalid Date: null
+toJSON: {"x":"custom","y":2}
+toJSON receives key: {"k1":"key=k1","arr":["idx=0"]}
+wrappers unwrapped: ["s",5,false]
+Map/Set become {}: [{},{}]
+RegExp becomes {}: {}
+symbol keys ignored: {"normal":2}
+non-enumerable ignored: {"a":1}
+inherited ignored: {}
+key order: {"1":"one","2":"two","b":1,"a":3}
+array with props: [1,2]
+indent number: {
+  "a": 1,
+  "b": [
+    1,
+    2
+  ],
+  "c": {},
+  "d": []
+}
+indent string: {
+--"a": {
+----"b": 1
+--}
+}
+indent clamp 10: 16
+indent long string truncated: abcdefghij1
+replacer function: {"a":100,"b":"two","c":300,"nested":{"a":1000}}
+replacer removes keys: {"keep":1}
+replacer root key empty: {"wrapped":{"x":1}}
+replacer this is holder: {"a":1,"b":3}
+replacer array: {"a":1,"c":{"a":3}}
+replacer array order: {"b":2,"a":1}
+replacer array numbers: {"1":"one"}
+replacer + indent: {
+ "a": [
+  1
+ ]
+}
+empty containers: [{},[],[[]],{"a":{}}]
+empty containers indented: {
+  "a": [],
+  "b": {}
+}
+parse number: 42 -50 1000
+parse -0 is -0: true
+parse string escapes: "a\nb\t\"q\" é 😀 / \\"
+parse literals: true,false,
+parse whitespace: [1,{"a":[]}]
+parse nested: deep
+parse duplicate keys last wins: 2
+parse __proto__ key is own: true
+parse big number: 12345678901234567000
+parse precise float: 0.30000000000000004
+parse key order: 2,10,z,a
+reviver: {"a":10,"b":{"c":20,"d":[30,40]}}
+reviver order (bottom-up): y,x,0,z,(root)
+reviver deletes: {"b":2}
+reviver date: 10
+parse "{a:1}": SyntaxError
+parse "[1,]": SyntaxError
+parse "'single'": SyntaxError
+parse "01": SyntaxError
+parse "1.": SyntaxError
+parse ".5": SyntaxError
+parse "NaN": SyntaxError
+parse "undefined": SyntaxError
+parse "\"\t\"": SyntaxError
+parse "{\"a\" 1}": SyntaxError
+parse "[1 2]": SyntaxError
+parse "": SyntaxError
+parse "  ": SyntaxError
+parse "tru": SyntaxError
+parse "\"\\x41\"": SyntaxError
+parse "+1": SyntaxError
+parse "[": SyntaxError
+parse "{\"a\":1}}": SyntaxError
+round trip equal: true
+round trip indented equal: true
+round trip value: true
+JSON toString tag: [object JSON]
+deep structure: 101
+stringify string object key: {"k":1}
+stringify number keys from array-like: {"0":"a","1":"b","length":2}
+stringify with getter: {"computed":42}
+stringify boxed in replacer: {"v":9}

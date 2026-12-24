@@ -1,0 +1,86 @@
+literal: [1,2,3]
+length: 3
+a[5]: undefined
+holes length: 3
+1 in holes: false
+holes[1]: undefined
+holes JSON: [1,null,3]
+trailing comma: 2
+only commas: 3
+new Array(3).length: 3
+new Array(3) has 0: false
+new Array(1, 2): [1,2]
+Array(2, 3): [2,3]
+new Array(-1): "RangeError"
+length = 1.5: "RangeError"
+truncate via length: [1,2,3]
+extend via length: "[1,2,3,null,null] false"
+assign past end: "5 [null,null,null,null,\"x\"]"
+string index: [null,null,"y",null,"x"]
+non-index prop doesn't change length: 5
+push returns: 4
+after push: [1,2,3,4]
+pop returns: 4
+shift returns: 1
+unshift returns: 4
+after unshift: [9,8,2,3]
+pop empty: undefined
+shift empty: undefined
+splice(2, 2) removed: [2,3]
+after splice(2,2): [0,1,4,5]
+splice(1, 0, 'a', 'b') removed: []
+after insert: [0,"a","b",1,4,5]
+splice(-2) removed: [4,5]
+after splice(-2): [0,"a","b",1]
+splice(1, 1, 'X') removed: ["a"]
+after replace: [0,"X","b",1]
+splice() removed: []
+splice(0) removed: [0,"X","b",1]
+after splice(0): []
+splice(1, 99): "[2,3] -> [1]"
+splice(-1, 1, 'z', 'w'): "[3] -> [1,2,\"z\",\"w\"]"
+slice(1, 3): ["b","c"]
+slice(-2): ["d","e"]
+slice(2, -1): ["c","d"]
+slice(): ["a","b","c","d","e"]
+slice copies: true
+slice(3, 1): []
+concat: [1,2,3,4,[5]]
+concat empty: []
+join default: "1,2,3"
+join '': "123"
+join ' - ': "1 - 2 - 3"
+join null/undefined: "--1"
+join nested: "1;2,3,4"
+join holes: "1||3"
+toString nested: "1,2,3,4"
+String([]): ""
+String([null]): ""
+reverse returns same: true
+reversed: [3,2,1]
+indexOf(2): 1
+indexOf(2, 2): 3
+lastIndexOf(2): 3
+lastIndexOf(2, -2): 1
+indexOf('2'): -1
+indexOf(NaN): -1
+includes(NaN): true
+includes(undefined) on hole: true
+indexOf(undefined) on hole: -1
+includes(-0) for 0: true
+includes(3, 3): false
+at(-1): 3
+at(5): undefined
+Array.isArray([]): true
+Array.isArray({length:0}): false
+Array.isArray('abc'): false
+Array.of(7): [7]
+Array.of(1, 2, 3): [1,2,3]
+nested arrays: [[1,2],[3,[4,[5]]]]
+matrix: [[1,2],[30,4]]
+grid: [[0,1,2],[3,4,5],[6,7,8]]
+grid transpose: [[0,3,6],[1,4,7],[2,5,8]]
+big length: 10000
+big sum: 49995000
+big[9999]: 9999
+cleared: 0

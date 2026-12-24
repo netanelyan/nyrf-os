@@ -1,0 +1,38 @@
+next 1: {"value":1,"done":false}
+next 2: {"value":2,"done":false}
+next return value: {"value":3,"done":true}
+next after done: {"done":true}
+spread ignores return value: [1,2]
+typeof generator fn: "function"
+generator object toString: "[object Generator]"
+generator is iterator of itself: true
+before first next: "body not run"
+lazy body started: "yes"
+next(value) 1: {"value":"first","done":false}
+next(value) 2: {"value":"got A","done":false}
+next(value) 3: {"value":"end B","done":true}
+infinite with reset: "0 1"
+yield*: ["o1","i1","i2","inner returned inner-ret","x","y","h","i"]
+infinite fib with break: "0,1,1,2,3,5,8,13,21,34,55,89"
+pipeline: [1,1,9,25,169]
+return(v): {"value":"early","done":true}
+after return: {"done":true}
+return on fresh generator: {"value":"fresh","done":true}
+return mid-way: "{\"value\":\"r\",\"done\":true} then {\"done\":true}"
+throw() caught inside: {"value":"caught boom","done":false}
+continues after catch: {"value":"waiting","done":false}
+throw() uncaught propagates: "uncaught"
+generator done after uncaught throw: {"done":true}
+throw on fresh generator: "fresh"
+throw forwarded through yield*: {"value":"caught fwd","done":false}
+generator with args: [2,4,6]
+generator method: ["items","a","b"]
+recursive generator tree walk: [1,2,3,4,5,6]
+received: "payload"
+generator this: "ctx"
+new on generator: "TypeError"
+generator expression: [1,2]
+permutations: "123 132 213 231 312 321"
+Object.fromEntries(generator): {"k1":"v1","k2":"v2"}
+Map from generator: 2
+coroutine running sum: 35

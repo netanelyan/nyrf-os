@@ -1,0 +1,66 @@
+find > 10: 12
+find none: undefined
+findIndex > 10: 1
+findIndex none: -1
+findLast > 10: 44
+findLastIndex > 10: 4
+findLastIndex none: -1
+filter even: [12,8,130,44]
+filter with index: [5,8,44]
+map double: [10,24,16,260,88]
+map with index and array: [5,4,3,2,1]
+forEach: "0:5 1:12 2:8 3:130 4:44"
+forEach returns undefined: undefined
+reduce sum: 199
+reduce no initial: 199
+reduce max: 130
+reduce to object: {"a":2,"b":1}
+reduceRight: "cba"
+reduceRight with initial: "start,3,2,1"
+reduce empty no init: "TypeError"
+reduce single no callback call: 42
+some > 100: true
+some on empty: false
+every > 0: true
+every on empty: true
+some stops early: 2
+map thisArg: [10,20]
+chained: 35
+forEach skips holes: 2
+map keeps holes: "[2,null,6] false"
+filter drops holes: [1,3]
+find visits holes: 3
+reduce skips holes: "s|1|3"
+join treats holes as empty: "1--3"
+spread fills holes: [1,null,3]
+Object.keys of sparse: ["0","2"]
+Array.from string: ["a","b","c"]
+Array.from Set: [1,2,3]
+Array.from Map: [["a",1],["b",2]]
+Array.from array-like: [null,null,null]
+Array.from array-like with values: ["x","y"]
+Array.from with map fn: [0,1,4,9,16]
+Array.from map fn with string: [1,2,3]
+Array.from iterable obj: [1,2]
+Array.from arguments: [1,"b"]
+Array.prototype.map.call on string: ["A","B","C"]
+Array.prototype.join.call on array-like: "a++c"
+keys: [0,1,2]
+values: ["x","y","z"]
+entries: [[0,"x"],[1,"y"],[2,"z"]]
+iterator first: {"value":"x","done":false}
+iterator done: {"done":true}
+keys of sparse include holes: [0,1,2]
+for-of with entries: "0x1y2z"
+typeof iterator next: "function"
+values === Symbol.iterator: true
+destructure p q rest: "1 10 [3,4,5]"
+destructure with skips: "2 4"
+swap: "2 1"
+nested destructure: 6
+destructure string: "hi undefined"
+destructure set: "s1s2"
+toSorted leaves original: "[3,1,2][1,2,3]"
+toReversed: [3,2,1]
+with: [1,"b",3]
+toSpliced: [1,"x",4]

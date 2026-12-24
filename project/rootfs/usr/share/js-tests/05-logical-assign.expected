@@ -1,0 +1,49 @@
+1 && 2: 2
+0 && 2: 0
+'' && 'x': ""
+'' || 'def': "def"
+'a' || 'def': "a"
+null ?? 'd': "d"
+undefined ?? 'd': "d"
+0 ?? 'd': 0
+'' ?? 'd': ""
+false ?? 'd': false
+NaN || 7: 7
+NaN ?? 7: NaN
+(null || undefined) ?? 'x': "x"
+null ?? (0 || 'c'): "c"
+1 && 0 || 2: 2
+1 || 0 && 2: 1
+!!'x': true
+!null: true
+short-circuit calls: "aceghijklmn"
+no side effects: 0
++=: 15
+-=: 12
+*=: 24
+/=: 6
+%=: 2
+**=: 8
+<<=: 20
+>>=: 10
+>>>=: 15
+&=: 6
+|=: 15
+^=: 12
+-64 >>= 3: -8
+string +=: "a1null2,3"
+??= on null: "set"
+??= on 0: 0
+||= on 0: 5
+||= on 1: 1
+&&= on 1: 9
+&&= on 0: 0
+nested logical assign: "nested"
+setter calls from logical assign: 1
+obj.v: 2
+cfg: "{\"port\":8080,\"host\":\"localhost\"}"
+cfg has debug: false
+word counts: "{\"the\":3,\"cat\":1,\"and\":2,\"hat\":1,\"bat\":1}"
+array logical assign: "[\"a\",\"b\",\"\",\"d\"]"
+chained assignment: 21
+assignment as expression: "4 3"

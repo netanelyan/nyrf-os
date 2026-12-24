@@ -1,0 +1,37 @@
+data checksum: 629948848
+first 8 sorted: "14,14,16,44,47,103,151,210"
+last 4 sorted: "9855,9899,9899,9904"
+bubble sort ok: "true swaps=60861"
+insertion sort ok: true
+merge sort ok: true
+quick sort ok: true
+heap sort ok: true
+counting sort ok: true
+median: 5214.5
+inversions equals bubble swaps: true
+binary search found: true
+binary search missing: -1
+primes up to 10000: 1229
+first 10 primes: "2,3,5,7,11,13,17,19,23,29"
+last 5 primes: "9931,9941,9949,9967,9973"
+sum of primes < 10000: 5736396
+twin primes count: 205
+trial division agrees: true
+factorize 360: "2*2*2*3*3*5"
+factorize 9999991: "9999991"
+factorize 2^31-1: "2147483647"
+gcd/lcm: "21 36"
+fib(10): 55
+fib(50): 12586269025
+fib(78) (largest exact): 8944394323791464
+fib(90) (as double): 2880067194370816000
+fib(78) safe: "true false"
+iterative fib(90) matches: true
+string += 10000 pieces length: 10000
+string sample: "012345678901...789"
+joined length: 88889
+joined split back: "10000 item9999"
+repeat large: 15000
+char histogram: ",9999 02890 14000 24000 34000 44000 54000 64000 74000 84000 94000 e10000 i10000 m10000 t10000"
+longest collatz under 10000: "6171 steps=261"
+8 queens solutions: 92

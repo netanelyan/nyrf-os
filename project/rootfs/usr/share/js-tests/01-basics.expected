@@ -1,0 +1,65 @@
+var+let+const: 6
+inner block let: 20
+inner block const: 30
+outer let after block: 2
+outer const after block: 3
+var leaks out of block: 50
+var from if: "if-var"
+let from if is gone: "undefined"
+var loop counter after loop: 3
+let loop counter after loop: "undefined"
+const reassign error: "TypeError"
+const object is mutable: 2
+TDZ read: "ReferenceError"
+TDZ write: "ReferenceError"
+typeof in TDZ: "ReferenceError"
+typeof undeclared: "undefined"
+read undeclared: "ReferenceError"
+read undeclared instanceof: true
+hoisted var before init: "undefined"
+hoisted var value: undefined
+hoisted var after init: 5
+hoisted function call: "hoisted!"
+function expression not hoisted: "undefined"
+function expression after: "function"
+shadowed: "local"
+global untouched: 1
+closure c1: 3
+closure c2: 1
+curried closure: 6
+iife: 42
+arrow iife: 2
+bang iife: "ran"
+named iife sees itself: "function"
+named iife not outside: "undefined"
+fact 10: 3628800
+fact 20: 2432902008176640000
+recursion depth 1000: 1000
+mutual recursion isEven(10): true
+mutual recursion isOdd(7): true
+typeof 1: "number"
+typeof 'a': "string"
+typeof true: "boolean"
+typeof undefined: "undefined"
+typeof null: "object"
+typeof {}: "object"
+typeof []: "object"
+typeof function: "function"
+typeof arrow: "function"
+typeof class: "function"
+typeof Symbol(): "symbol"
+typeof NaN: "number"
+typeof new Date: "object"
+typeof /re/: "object"
+typeof typeof 1: "string"
+typeof Math: "object"
+typeof JSON: "object"
+typeof Object: "function"
+void 0: undefined
+void expr: undefined
+void 0 === undefined: true
+comma: 3
+comma side effects: 2
+conditional: "yes"
+nested conditional: "neg,zero,pos"
+conditional side effect: 1
