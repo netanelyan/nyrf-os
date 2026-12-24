@@ -21,6 +21,9 @@ Each STEP is one action, in order:
     sleep:MS        wait
     shot:NAME       a screenshot, NAME.png in --out
     wait:TEXT       wait until TEXT appears on the serial line (30 s)
+    next:TEXT       wait until TEXT appears after everything seen so far
+    prompt          wait for the shell's prompt: after --early steps, or a reboot
+    reset           reset the machine, as the power button would
 
 The serial log is written to --out/serial.log and its last lines are
 printed at the end. Only the Python standard library is used.
@@ -30,6 +33,7 @@ Examples:
     python tools/drive.py "cmd:ls /bin" "shot:desktop"
     python tools/drive.py --net --home=home.img "cmd:open web" sleep:3000 shot:web
     python tools/drive.py --extra="-device usb-net" "cmd:net"
+    python tools/drive.py --early --image=disk.img "wait:any key" key:spc shot:menu
 """
 
 import argparse
@@ -138,6 +142,9 @@ class Session:
                "-drive", "if=pflash,format=raw,file=" + vars_copy]
         if a.image:
             cmd += ["-drive", "format=raw,file=" + os.path.abspath(a.image)]
+        elif a.nvme:
+            cmd += ["-drive", "file=%s,if=none,id=nv0,format=raw" % os.path.abspath(a.nvme),
+                    "-device", "nvme,serial=nyrf0,drive=nv0"]
         else:
             cmd += ["-drive", "format=raw,file=fat:rw:" + esp]
         if a.home:
@@ -165,8 +172,9 @@ class Session:
         self.serial = Serial(connect(sp, t0 + 20))
         self.hmp = Hmp(connect(mp, t0 + 20))
         self.qmp = Qmp(connect(qp, t0 + 20))
-        self.serial.wait_prompt(a.boot_timeout)
-        print("booted in %.1f s" % (time.monotonic() - t0))
+        if not a.early:
+            self.serial.wait_prompt(a.boot_timeout)
+            print("booted in %.1f s" % (time.monotonic() - t0))
 
     # -- the pointer ----------------------------------------------------------------------
 
@@ -250,6 +258,12 @@ class Session:
             self.shot(arg)
         elif kind == "wait":
             self.serial.wait_raw(arg, 30, 0)
+        elif kind == "next":
+            self.serial.pos = self.serial.wait_raw(arg, self.args.boot_timeout, self.serial.pos)
+        elif kind == "prompt":
+            self.serial.wait_prompt(self.args.boot_timeout)
+        elif kind == "reset":
+            self.hmp.cmd("system_reset")
         else:
             raise ValueError("unknown step: " + s)
 
@@ -280,6 +294,8 @@ def main():
     ap.add_argument("--esp", default=os.path.join(PROJECT, "build", "esp"),
                     help="directory presented as the boot FAT volume")
     ap.add_argument("--image", help="boot this raw disk image instead of --esp")
+    ap.add_argument("--nvme", help="boot this raw disk image as an NVMe drive instead of --esp")
+    ap.add_argument("--early", action="store_true", help="run the steps from power-on, not from the shell's prompt")
     ap.add_argument("--home", help="a raw disk image attached as the second disk")
     ap.add_argument("--accel", default="whpx", help="whpx (default), or tcg")
     ap.add_argument("--cpu", default="qemu64")
