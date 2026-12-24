@@ -1817,7 +1817,9 @@ sharing the terminal's clipboard; Viewer, for pictures; Monitor (load over
 the last minute, every task's share, the timer's health); Settings (dark or
 light, wallpaper, accent colour, the terminal's theme, size and prompt,
 the screen's size and scale - kept in `~/.config/desktop`); Claude; the
-Store; Spotify; Feeds; Music; Weather; Clock; Calculator; About; Code, below;
+Store; Spotify Remote; Feeds; Music; Weather; Clock; Calculator (a tape of
+what was worked out beside a keypad of its own: the operators in a row
+across the top, = a wide key along the bottom); About; Code, below;
 and Comet.
 
 **Claude** ([`app_claude.c`](kernel/gui/app_claude.c)) is a chat with
