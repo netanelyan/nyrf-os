@@ -17,8 +17,8 @@ Everything in this folder is self-contained: build and run it from here.
 [`STRUCTURE.md`](STRUCTURE.md) is a file-by-file guide, starting from the boot
 path. [`../ARCHITECTURE.md`](../ARCHITECTURE.md) has the diagrams.
 
-![nyrf OS: the desktop, with the terminal snapped to the left half running
-`fetch` and Monitor on the right](desktop.png)
+![nyrf OS: the Facet desktop - the rail down the left edge, the folders on
+the home screen, Files open](desktop.png)
 
 ## What it does
 
@@ -1742,29 +1742,66 @@ change is the whole page's, which is what an animation costs.
 
 ## The desktop
 
-[`kernel/gui/`](kernel/gui/) puts a desktop on the framebuffer: windows with
-rounded corners and soft shadows, a frosted top bar, a dock that magnifies
-under the pointer and frosts whatever is behind it, notifications,
-right-click menus, and a launcher - Super on its own, or Ctrl+Space - that
-finds apps and files as you type.
+[`kernel/gui/`](kernel/gui/) puts a desktop on the framebuffer in nyrf's
+own design language, Facet ([`DESIGN.md`](DESIGN.md)): surfaces cut at 45
+degrees instead of rounded, diamonds for what is active, quiet ink with one
+bright edge. Windows cut at two corners, a rail down the left edge in place
+of a top bar and a dock, folders and files on the home screen,
+notifications, right-click menus, and a launcher - Super on its own,
+Ctrl+Space, or the diamond at the top of the rail - that finds apps and
+files as you type.
 
-The top bar has the clock in the middle (a click shows the month). On the
-right are the processor's load and a power button (Restart, Shut Down), and
-beside the load, the status: the song Music is playing, the network (three
-bars, lit with an address, struck through with no card) and the sound (a
-speaker, with as many waves as it is loud). The wheel over the status turns
-the sound up or down. A click opens a panel that shows:
-- the network's address, gateway, DNS, the traffic both ways and the card;
-- a volume slider;
-- the song, with back, play or pause and on, and a click on its title to
-  bring Music forward.
+**The rail** ([`desktop.c`](kernel/gui/desktop.c)) is 64 px of ink down the
+left edge. At the top, the nyrf diamond opens the launcher (its right
+button: About, Settings, Restart, Shut down). Then the pinned apps as
+tiles, and below a line the others that are running; a small diamond left
+of a tile marks a running app, filled for the focused one, and the name of
+whatever is under the pointer sticks out to the right in a flag. A click
+opens, brings forward or minimises; the right button has Open, New window,
+Minimise and Close. At the foot are the status - the song Music or Spotify
+is playing, the network (three bars, lit with an address, struck through
+with no card), the sound, and the last eight seconds of the processor's
+load - and the clock as two stacked numbers over the day. The wheel over
+the status turns the sound up or down. A click on the status opens a panel
+with the network's address, gateway, DNS, the traffic both ways and the
+card; a volume slider; the load over half a minute; the song with back,
+play or pause and on; and Settings, Restart and Shut down. A click on the
+clock shows the month. Notifications slide in from the right edge.
+
+**The home screen** ([`deskitems.c`](kernel/gui/deskitems.c)) shows what is in
+`~/Desktop`, and the places nyrf keeps - Home, Documents, Downloads, Music,
+Pictures, Projects and the Trash - in a grid filled a column at a time from
+the top left. A click selects (Ctrl adds), a drag from an empty place
+selects with a band, a double click or Enter opens - a folder in Files, a
+file as `open` would - and a drag moves an item to another cell, which is
+remembered in `~/.config/desktop-items`. Delete moves to the Trash (the one
+Files keeps, `~/.trash`), F2 renames in place, the arrows move. The right
+button gives an item's menu (Open, Show in Files, Rename, Move to Trash;
+Empty Trash on the Trash), or the desktop's: New folder, New file, Open in
+Terminal, Show in Files, Tidy up, Change wallpaper. A name added to
+`~/Desktop` from the shell shows up within two seconds.
+
+**The launcher** ([`launcher.c`](kernel/gui/launcher.c)) is a full-height
+panel that slides out of the rail: a search field, then the pinned apps,
+the files opened lately and every app as tiles. Typing turns it into one
+ranked list - names that start with what is typed first, apps before
+programs before files anywhere on the disk. The arrows move over tiles and
+rows alike, Enter opens, Escape or a click outside closes.
 
 **Compositing.** One task, `desktop`, owns the screen. It keeps a back buffer
 and a list of damaged rectangles, and redraws each by painting the scene's
-layers clipped to it: wallpaper, windows from the bottom up with their
-shadows, the top bar, the dock, popups, the pointer. Under an opaque window
-nothing is painted, so typing in the terminal recomposes its cells, not the
-wallpaper behind them. The result is copied to the framebuffer.
+layers clipped to it: the wallpaper with the desktop's items, windows from
+the bottom up with their shadows, the rail, popups, the pointer. Under an
+opaque window nothing is painted, so typing in the terminal recomposes its
+cells, not the wallpaper behind them. The result is copied to the
+framebuffer. What does not change is not drawn again: the wallpaper is
+painted once, the items are drawn into a copy of it kept under the windows
+(a window dragged over them is one copy), the rail's ground is made once
+per wallpaper, and the clock and the load damage only their own pixels.
+Nothing is blurred per frame. `fps` in the shell tells how many frames the
+desktop composed since it was last asked and how long each took - composing
+and presenting apart, the median, p99 and worst; `icons` shows every icon
+at every size.
 
 **Drawing** ([`kernel/gfx/`](kernel/gfx/)) is integer arithmetic throughout,
 since the kernel is built without the FPU's registers: premultiplied ARGB,
@@ -1775,14 +1812,28 @@ shadows, and a path rasterizer - signed-area accumulation, exact across and
 TrueType engine of our own: `glyf` outlines and composites, GPOS kerning,
 glyphs placed to a quarter pixel and cached.
 
-**Windows** move by their title bar, resize from any edge, maximize with a
-double click or the green button, snap to a half of the screen when dragged
-to its edge (or with Super and the arrows), and minimize into the dock.
-Alt+F4 closes. Opening, closing and minimizing animate. Alt+Tab, held, shows
-every window as it looks now, scaled down from its own pixels: Tab moves on,
-Shift+Tab back, a click picks one, and letting go of Alt brings it to the
-front, out of the dock if it was there. A quick Alt+Tab is the old switch
-to the window behind ([`switcher.c`](kernel/gui/switcher.c)).
+**Windows** ([`wm.c`](kernel/gui/wm.c)) are cut at their top-left and
+bottom-right corners, with a 34 px title bar - the app's icon and its title
+at the left, and three diamonds at the right: minimise, maximise, close
+(it fills ember under the pointer). The focused window's top edge is a
+facet line. They move by their title bar, resize from any edge, maximize
+with a double click or the middle diamond, snap to a half of the screen
+when dragged to its edge (or with Super and the arrows), and minimise into
+the rail. Alt+F4 closes. Opening, closing and minimising ease out. Alt+Tab,
+held, shows every window as it looks now on a card, scaled down from its
+own pixels: Tab moves on, Shift+Tab back, a click picks one, and letting go
+of Alt brings it to the front, back from the rail if it was minimised. A
+quick Alt+Tab is the old switch to the window behind
+([`switcher.c`](kernel/gui/switcher.c)).
+
+**Icons** ([`icons.c`](kernel/gui/icons.c)) are drawn, not loaded: each
+app's a tile cut at its four corners, in the app's one hue, with one glyph
+made of cuts and diamonds; the folders nyrf keeps are facet-tinted with a
+mark on them. The shared widgets ([`widgets.c`](kernel/gui/widgets.c),
+[`menu.c`](kernel/gui/menu.c)) - buttons, fields, check boxes, switches,
+sliders, progress, list rows, chips, scroll bars, cards, tiles, a sheet
+that slides in from the right - are Facet's too, so an app that calls them
+looks like the system.
 
 **The screen's size.** The firmware sets a video mode, and the kernel has no
 way to change it once boot services are gone. So the choice is made in the
@@ -1902,7 +1953,7 @@ tick. The indexes are fetched once a boot when the Store opens (after
 DHCP, if it is quicker than that). Icons come with the index and are kept
 in `~/.local/var/pkg/icons`. A program made for the terminal (terminal=1)
 opens in a new terminal with its command typed in; any other starts as the
-launcher starts one. Claude and the Store are in the dock.
+launcher starts one. Claude and the Store are pinned to the rail.
 
 **Spotify** ([`app_spotify.c`](kernel/gui/app_spotify.c)) is a remote for
 Spotify Connect. Spotify's audio is protected (Widevine), so nyrf cannot
@@ -1922,7 +1973,7 @@ computer or a speaker.
   the **Queue** are pages too. A click on a song plays it in its context
   (the playlist or album) or with the list it is in; a right click adds it
   to the queue. Space plays and pauses, the arrows seek, Ctrl+F searches.
-- **What plays shows in the top bar** as Music's song does, when Music is
+- **What plays shows in the rail** as Music's song does, when Music is
   not playing itself, and the status panel's buttons control it.
 - **When Spotify says no** the window says why: no device playing (with a
   Devices button), Premium needed (403), Spotify asking to slow down (429:
@@ -1993,7 +2044,7 @@ fetched again every half hour, or with R. A feed that fails says why.
 **Clock** shows the time where you are, in large type, with the date and the
 time zone. The zone is a fixed offset from UTC, stepped in half hours with
 the - and + beside it (or set with `timezone UTC+2`). It is kept in
-`~/.config/timezone`. The top bar, the calendar, the prompt and `date` all
+`~/.config/timezone`. The rail's clock, the calendar, the prompt and `date` all
 follow it, while file times and certificate checks stay in UTC. Daylight
 saving is not followed, because it changes by law and by year.
 
@@ -2404,7 +2455,8 @@ a calibration error that a 10 ms window cannot.
 | `kernel/js/*.c`, `include/kernel/js.h` | the JavaScript engine: parser, compiler, VM, collector, built-ins |
 | `userland/bin/js.c` | `js`: scripts, a REPL, and the test runner |
 | `kernel/net/*.c`, `kernel/lib/crypto.c`, `pubkey.c` | the network stack and its cards (e1000, RTL8168), TLS 1.3 and 1.2, certificates |
-| `kernel/gui/gui.c`, `wm.c`, `desktop.c` | the compositor; windows; wallpaper, top bar, dock, toasts |
+| `kernel/gui/gui.c`, `wm.c`, `desktop.c` | the compositor; windows; wallpaper, the rail, toasts |
+| `kernel/gui/deskitems.c` | the folders and files on the home screen |
 | `kernel/gui/launcher.c`, `icons.c`, `widgets.c` | the launcher; icons; the pieces apps share |
 | `kernel/gui/app_*.c` | the apps, one file each |
 | `kernel/gui/apps.c` | every app, in one list |

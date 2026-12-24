@@ -141,8 +141,9 @@ project/
     │                             collector), js_regexp.c, js_num.c, js_lib_*.c
     ├── gui/gui.c                 the compositor: damage, layers, the desktop task
     ├── gui/wm.c                  windows: focus, frames, drag, resize, snap, animation
-    ├── gui/desktop.c             wallpapers, the top bar, the dock, toasts
-    ├── gui/launcher.c, icons.c, widgets.c   search; icons; shared widgets
+    ├── gui/desktop.c             wallpapers, the rail (apps, status, clock), toasts
+    ├── gui/deskitems.c           the home screen's folders and files: ~/Desktop, kept places
+    ├── gui/launcher.c, icons.c, widgets.c   the launcher panel; icons; shared widgets
     ├── gui/switcher.c            Alt+Tab: every window as it looks, to pick from
     ├── gui/app_web.c             Web: the browser - tabs, forms, selection, menus
     ├── gui/web_pages.c           Web's own pages: start, history, cookies, source, errors

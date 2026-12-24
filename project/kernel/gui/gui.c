@@ -467,8 +467,57 @@ int gui_screenshot_now(const char *path)
     return r;
 }
 
+/* -- frame times ----------------------------------------------------------------------------------
+ *
+ * Each frame - the damage of one pass composed and shown - is timed: the
+ * last FRAME_RING of them kept for the median and p99, the sums for the
+ * means, since the last reset (`fps`, in the shell). Composing is the
+ * drawing into the back buffer, presenting the copy to the framebuffer,
+ * which on a real machine is the part the memory type decides. */
+
+#define FRAME_RING 512
+
+static uint32_t frame_us[FRAME_RING];
+static uint64_t frames, frame_pixels, frame_compose_ns, frame_present_ns, frame_max_ns, frames_since_ms;
+
+void gui_frame_stats(gui_frame_stats_t *out, int reset)
+{
+    sched_preempt_disable();
+    memset(out, 0, sizeof(*out));
+    out->frames  = frames;
+    out->pixels  = frame_pixels;
+    out->span_ms = gui_now_ms() - frames_since_ms;
+    out->max_us  = (uint32_t)(frame_max_ns / 1000);
+    if (frames > 0) {
+        out->compose_us = (uint32_t)(frame_compose_ns / frames / 1000);
+        out->present_us = (uint32_t)(frame_present_ns / frames / 1000);
+        out->mean_us    = (uint32_t)((frame_compose_ns + frame_present_ns) / frames / 1000);
+        /* The median and p99 of the ring, by counting: a sort without a buffer. */
+        const int n = frames < FRAME_RING ? (int)frames : FRAME_RING;
+        static uint32_t sorted[FRAME_RING];
+        memcpy(sorted, frame_us, sizeof(uint32_t) * (size_t)n);
+        for (int i = 1; i < n; i++) {
+            const uint32_t v = sorted[i];
+            int            j = i;
+            while (j > 0 && sorted[j - 1] > v) {
+                sorted[j] = sorted[j - 1];
+                j--;
+            }
+            sorted[j] = v;
+        }
+        out->p50_us = sorted[n / 2];
+        out->p99_us = sorted[(n * 99) / 100 < n ? (n * 99) / 100 : n - 1];
+    }
+    if (reset) {
+        frames = frame_pixels = frame_compose_ns = frame_present_ns = frame_max_ns = 0;
+        frames_since_ms = gui_now_ms();
+    }
+    sched_preempt_enable();
+}
+
 static void compose_all(void)
 {
+    const uint64_t t0 = timer_now_ns();
     desktop_prepare();
     rect_t list[DAMAGE_MAX];
     sched_preempt_disable();
@@ -476,11 +525,23 @@ static void compose_all(void)
     memcpy(list, damage, sizeof(rect_t) * (size_t)n);
     ndamage = 0;
     sched_preempt_enable();
+    uint64_t px = 0;
     for (int i = 0; i < n; i++) {
         compose(list[i]);
+        px += (uint64_t)list[i].w * (uint64_t)list[i].h;
     }
+    const uint64_t t1 = timer_now_ns();
     for (int i = 0; i < n; i++) {
         present(list[i]);
+    }
+    const uint64_t t2 = timer_now_ns();
+    if (n > 0) {
+        frame_us[frames % FRAME_RING] = (uint32_t)((t2 - t0) / 1000);
+        frames++;
+        frame_pixels += px;
+        frame_compose_ns += t1 - t0;
+        frame_present_ns += t2 - t1;
+        frame_max_ns = t2 - t0 > frame_max_ns ? t2 - t0 : frame_max_ns;
     }
 }
 
@@ -554,7 +615,7 @@ static void run_requests(void)
             } else if (vfs_lookup(r->text[0], NULL, &node) == VFS_OK) {
                 if (node->type == VFS_DIR) {
                     files_open_path(r->text[0]);
-                } else if (viewer_handles(node->name)) {
+                } else if ((launcher_recent_add(r->text[0]), viewer_handles(node->name))) {
                     viewer_open_path(r->text[0]);
                 } else if (music_handles(node->name)) {
                     music_open_path(r->text[0]);
@@ -581,6 +642,9 @@ static void run_requests(void)
             break;
         case GUI_REQ_USERWIN:
             uwin_request(r->ptr);
+            break;
+        case GUI_REQ_ICONS:
+            desktop_show_icon_sheet(r->arg);
             break;
         default:
             break;
@@ -618,11 +682,18 @@ static void mouse(const input_event_t *ev)
         wm_mouse(x, y, now, down, up, wheel, click_count);
         return;
     }
-    if (desktop_mouse(x, y, now, down, up, wheel)) {
+    if (deskitems_dragging() && !menu_is_open()) {
+        deskitems_mouse(x, y, now, down, up, click_count); /* an item carried, or a band */
         return;
     }
-    if (!wm_mouse(x, y, now, down, up, wheel, click_count) && (down & MOUSE_RIGHT)) {
-        desktop_context_menu(x, y); /* nothing there but the wallpaper */
+    if (desktop_mouse(x, y, now, down, up, wheel)) {
+        deskitems_leave();
+        return;
+    }
+    if (!wm_mouse(x, y, now, down, up, wheel, click_count)) {
+        deskitems_mouse(x, y, now, down, up, click_count); /* nothing there but the desktop */
+    } else {
+        deskitems_leave();
     }
 }
 
@@ -633,7 +704,7 @@ static void event(const input_event_t *ev)
     } else if (ev->key == KEY_WAKE) {
         /* only to wake the loop */
     } else {
-        /* Typing hides the pointer, as macOS does, until it moves. */
+        /* Typing in the terminal hides the pointer until it moves. */
         if (ev->pressed && !cursor_hidden && ev->key < 0x100 && win_focus != NULL &&
             win_focus->app == &app_terminal) {
             gui_damage_top(cursor_rect());

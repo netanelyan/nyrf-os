@@ -1,442 +1,562 @@
-/* Icons, drawn from paths at whatever size is asked: an app's is a rounded
- * square of colour with a white symbol, as on a phone's home screen. Each is
- * laid out on a 64-unit grid; U() turns units into 24.8 pixels at the size
- * being drawn. Drawn icons are cached, by kind and size. */
+/* Icons, in Facet (DESIGN.md 5): drawn at whatever size is asked, and kept
+ * in a cache by kind and size.
+ *
+ * An app's icon is a tile - a square with its four corners cut - in a dark
+ * ground tinted by the app's one hue, with one bold geometric glyph in that
+ * hue and at most one second shape in a quieter tint of it. Flat: no
+ * gradients, no gloss. The glyphs are built from Facet's two shapes, the
+ * 45-degree cut and the diamond, so the set reads as a family and as no
+ * one else's. Files and folders are shapes without a tile: a folder is a
+ * body with a tab cut at 45 degrees, tinted facet for the places the
+ * system keeps (with a small glyph on it) and steel for the rest.
+ *
+ * Each icon is laid out on a 64-unit grid. Every coordinate is snapped to
+ * a whole pixel at the size being drawn (PX, PY), so edges land on pixel
+ * boundaries and the 45-degree edges come out as exact half-pixel steps:
+ * crisp at 16 and at 64. */
 
 #include "priv.h"
 
 #include <kernel/fmt.h>
 #include <kernel/heap.h>
+#include <kernel/nysh.h>
 #include <kernel/string.h>
 
-#define U(v) ((int32_t)((int64_t)(v) * size * 4))      /* units of 1/64 of the icon */
-#define UH(v) ((int32_t)((int64_t)(v) * size * 2))     /* half units */
+static int32_t segs[1024][4];
 
-static int32_t segs[4096][4];
+/* The icon being drawn: where, and how big. */
+static int gx, gy, gs;
 
-static void poly(path_t *p, const int16_t *pts, int n, int size, int ox, int oy)
+static int PX(int v)
 {
-    path_move(p, U(pts[0]) + FX(ox), U(pts[1]) + FX(oy));
+    return gx + (v * gs + 32) / 64;
+}
+
+static int PY(int v)
+{
+    return gy + (v * gs + 32) / 64;
+}
+
+static int len(int v) /* a length, at least a pixel */
+{
+    const int l = (v * gs + 32) / 64;
+    return l < 1 ? 1 : l;
+}
+
+/* -- the pieces ------------------------------------------------------------------------------------ */
+
+/* A polygon, its points in units. */
+static void shape(canvas_t *c, const int8_t *pts, int n, uint32_t color)
+{
+    path_t p;
+    path_init(&p, segs, 1024);
+    path_move(&p, FX(PX(pts[0])), FX(PY(pts[1])));
     for (int i = 1; i < n; i++) {
-        path_line(p, U(pts[2 * i]) + FX(ox), U(pts[2 * i + 1]) + FX(oy));
+        path_line(&p, FX(PX(pts[2 * i])), FX(PY(pts[2 * i + 1])));
     }
-    path_close(p);
+    path_close(&p);
+    path_fill(c, &p, color);
 }
 
-/* A circle wound against path_circle(): inside both, the windings cancel,
- * so it cuts a hole. */
-static void hole(path_t *p, int32_t cx, int32_t cy, int32_t r)
+static void box(canvas_t *c, int x0, int y0, int x1, int y1, uint32_t color)
 {
-    const int32_t k = (int32_t)((int64_t)r * 1131 / 2048);
-    path_move(p, cx + r, cy);
-    path_cubic(p, cx + r, cy - k, cx + k, cy - r, cx, cy - r);
-    path_cubic(p, cx - k, cy - r, cx - r, cy - k, cx - r, cy);
-    path_cubic(p, cx - r, cy + k, cx - k, cy + r, cx, cy + r);
-    path_cubic(p, cx + k, cy + r, cx + r, cy + k, cx + r, cy);
-    path_close(p);
+    gfx_fill(c, PX(x0), PY(y0), PX(x1) - PX(x0) > 0 ? PX(x1) - PX(x0) : 1, PY(y1) - PY(y0) > 0 ? PY(y1) - PY(y0) : 1,
+             color);
 }
 
-/* The rounded square under an app's symbol. */
-static void base(canvas_t *c, int x, int y, int size, uint32_t top, uint32_t bottom)
+static void cham(canvas_t *c, int x0, int y0, int x1, int y1, int cut, int corners, uint32_t color)
 {
-    const int r = size * 29 / 128;
-    gfx_rrect_gradient(c, x, y, size, size, r, GFX_RGB(top), GFX_RGB(bottom));
-    gfx_rrect_stroke(c, x, y, size, size, r, gfx_rgba(0xFFFFFF, 34));
+    const int k = (cut * gs + 32) / 64;
+    gfx_chamfer(c, PX(x0), PY(y0), PX(x1) - PX(x0), PY(y1) - PY(y0), k < 1 ? 1 : k, corners, color);
 }
 
-static void diamond(path_t *p, int size, int ox, int oy, int cx, int cy, int r, int reverse)
+static void dia(canvas_t *c, int cx, int cy, int r, uint32_t color)
 {
-    const int16_t pts[8] = { (int16_t)cx, (int16_t)(cy - r), (int16_t)(cx + r), (int16_t)cy,
-                             (int16_t)cx, (int16_t)(cy + r), (int16_t)(cx - r), (int16_t)cy };
-    if (!reverse) {
-        poly(p, pts, 4, size, ox, oy);
-    } else {
-        const int16_t rev[8] = { pts[0], pts[1], pts[6], pts[7], pts[4], pts[5], pts[2], pts[3] };
-        poly(p, rev, 4, size, ox, oy);
-    }
+    gfx_diamond(c, PX(cx), PY(cy), len(r), color);
+}
+
+/* A line of width w units; its ends round, which at these sizes is a pixel. */
+static void line(canvas_t *c, int x0, int y0, int x1, int y1, int w, uint32_t color)
+{
+    path_t p;
+    path_init(&p, segs, 1024);
+    path_stroke(&p, FX(PX(x0)), FX(PY(y0)), FX(PX(x1)), FX(PY(y1)), (int32_t)w * gs * 4);
+    path_fill(c, &p, color);
+}
+
+/* The tile under an app's glyph, and the two tints that go on it. */
+static uint32_t hue, ground, quiet, light;
+
+static void tile(canvas_t *c, uint32_t h)
+{
+    hue        = GFX_RGB(h);
+    ground     = gfx_lerp(GFX_RGB(0x151a23), hue, 36);
+    quiet      = gfx_lerp(ground, hue, 96);
+    light      = gfx_lerp(hue, 0xFFFFFFFFu, 120);
+    int cut    = gs * 10 / 64;
+    cut        = cut < 2 ? 2 : cut;
+    gfx_chamfer(c, gx, gy, gs, gs, cut, CORNERS_ALL, ground);
+    gfx_chamfer_stroke(c, gx, gy, gs, gs, cut, CORNERS_ALL, gfx_rgba(h, 72));
 }
 
 void icon_logo(canvas_t *c, int x, int y, int size, uint32_t color)
 {
-    path_t p;
-    path_init(&p, segs, 4096);
-    diamond(&p, size, x, y, 32, 32, 30, 0);
-    diamond(&p, size, x, y, 32, 32, 18, 1);
-    diamond(&p, size, x, y, 32, 32, 9, 0);
+    /* The nyrf mark: a diamond, a ring of ground inside it, a diamond in that. */
+    const int cx = x + size / 2, cy = y + size / 2, r = size / 2 - 1;
+    path_t    p;
+    path_init(&p, segs, 1024);
+    const int32_t R[3] = { FX(r), FX(r) * 3 / 5, FX(r) * 3 / 10 };
+    for (int k = 0; k < 3; k++) {
+        const int32_t fx = FX(cx) + 128, fy = FX(cy) + 128, q = R[k];
+        path_move(&p, fx, fy - q);
+        if (k == 1) {
+            path_line(&p, fx - q, fy);
+            path_line(&p, fx, fy + q);
+            path_line(&p, fx + q, fy);
+        } else {
+            path_line(&p, fx + q, fy);
+            path_line(&p, fx, fy + q);
+            path_line(&p, fx - q, fy);
+        }
+        path_close(&p);
+    }
     path_fill(c, &p, color);
 }
 
-static void page(canvas_t *c, int x, int y, int size, uint32_t ink)
+/* -- files ------------------------------------------------------------------------------------------- */
+
+#define FACET_TINT 0x3ad1c4
+#define STEEL_TINT 0x8796ad
+
+static void folder(canvas_t *c, uint32_t tint)
 {
-    path_t        p;
-    const int16_t sheet[] = { 13, 5, 40, 5, 51, 16, 51, 59, 13, 59 };
-    path_init(&p, segs, 4096);
-    poly(&p, sheet, 5, size, x, y);
-    path_fill_gradient(c, &p, GFX_RGB(0xf4f6fa), GFX_RGB(0xdde2ea));
-    const int16_t fold[] = { 40, 5, 40, 16, 51, 16 };
-    path_init(&p, segs, 4096);
-    poly(&p, fold, 3, size, x, y);
-    path_fill(c, &p, GFX_RGB(0xb9c0cd));
-    /* Lines of text: plain grey, or for code, coloured and indented. */
-    static const uint8_t len[]  = { 24, 30, 18, 27, 21 };
-    static const uint8_t ind[]  = { 0, 4, 4, 8, 0 };
-    static const uint32_t code[] = { 0xb48cff, 0x5aa9ff, 0x4fd18b, 0xffb454, 0x5aa9ff };
-    for (int i = 0; i < 5; i++) {
-        const int ly = 25 + i * 6;
-        path_init(&p, segs, 4096);
-        const int x0 = 19 + (ink ? ind[i] : 0);
-        path_stroke(&p, U(x0) + FX(x), U(ly) + FX(y), U(x0 + len[i] - (ink ? ind[i] : 0)) + FX(x), U(ly) + FX(y),
-                    U(2) + 64);
-        path_fill(c, &p, ink ? GFX_RGB(code[i]) : GFX_RGB(0xa7aebb));
+    const uint32_t front = GFX_RGB(tint), back = gfx_lerp(front, 0xFF000000u, 90);
+    static const int8_t tab[] = { 6, 16, 10, 12, 24, 12, 30, 18, 58, 18, 58, 50, 6, 50 };
+    shape(c, tab, 7, back);
+    cham(c, 6, 24, 58, 54, 6, CORNER_BR, front);
+    box(c, 6, 24, 58, 25, gfx_lerp(front, 0xFFFFFFFFu, 70));
+}
+
+/* What goes on a kept folder's body, in ink, centred on (32, 39). */
+static void folder_mark(canvas_t *c, int id)
+{
+    const uint32_t ink = gfx_rgba(0x0b1a1c, 190);
+    switch (id) {
+    case ICON_FOLDER_HOME: {
+        static const int8_t house[] = { 22, 39, 32, 30, 42, 39, 42, 48, 22, 48 };
+        shape(c, house, 5, ink);
+        break;
+    }
+    case ICON_FOLDER_DOCUMENTS: {
+        static const int8_t sheet[] = { 25, 30, 36, 30, 40, 34, 40, 49, 25, 49 };
+        shape(c, sheet, 5, ink);
+        break;
+    }
+    case ICON_FOLDER_DOWNLOADS: {
+        box(c, 30, 29, 34, 38, ink);
+        static const int8_t head[] = { 23, 37, 41, 37, 32, 46 };
+        shape(c, head, 3, ink);
+        box(c, 23, 47, 41, 49, ink);
+        break;
+    }
+    case ICON_FOLDER_MUSIC: {
+        dia(c, 28, 44, 5, ink);
+        box(c, 31, 29, 34, 44, ink);
+        static const int8_t flag[] = { 34, 29, 41, 36, 41, 40, 34, 33 };
+        shape(c, flag, 4, ink);
+        break;
+    }
+    case ICON_FOLDER_PICTURES: {
+        static const int8_t hills[] = { 20, 48, 29, 39, 34, 44, 38, 40, 46, 48 };
+        shape(c, hills, 5, ink);
+        dia(c, 39, 32, 3, ink);
+        break;
+    }
+    case ICON_FOLDER_PROJECTS: {
+        static const int8_t l[] = { 27, 31, 21, 38, 27, 45, 30, 45, 25, 38, 30, 31 };
+        static const int8_t r[] = { 37, 31, 43, 38, 37, 45, 34, 45, 39, 38, 34, 31 };
+        shape(c, l, 6, ink);
+        shape(c, r, 6, ink);
+        break;
+    }
+    case ICON_TRASH: {
+        box(c, 22, 30, 42, 33, ink);
+        box(c, 28, 27, 36, 30, ink);
+        static const int8_t bin[] = { 24, 35, 40, 35, 38, 49, 26, 49 };
+        shape(c, bin, 4, ink);
+        break;
+    }
+    default:
+        break;
     }
 }
 
+/* A sheet with its top right corner cut, as if folded. */
+static void sheet(canvas_t *c)
+{
+    static const int8_t page[] = { 12, 5, 40, 5, 52, 17, 52, 59, 12, 59 };
+    shape(c, page, 5, GFX_RGB(0xdfe4ec));
+    static const int8_t fold[] = { 40, 5, 40, 17, 52, 17 };
+    shape(c, fold, 3, GFX_RGB(0xaab4c4));
+}
+
+static void lines(canvas_t *c, int from, int n, uint32_t color)
+{
+    static const uint8_t wide[] = { 26, 30, 22, 28, 18 };
+    for (int i = 0; i < n; i++) {
+        box(c, 19, from + i * 7, 19 + wide[i % 5], from + i * 7 + 3, color);
+    }
+}
+
+/* -- the glyphs ---------------------------------------------------------------------------------------- */
+
 static void render(canvas_t *c, int id, int x, int y, int size)
 {
-    path_t p;
-    path_init(&p, segs, 4096);
+    gx = x, gy = y, gs = size;
     switch (id) {
-    case ICON_TERMINAL:
-        base(c, x, y, size, 0x343846, 0x15171e);
-        path_stroke(&p, U(17) + FX(x), U(23) + FX(y), U(28) + FX(x), U(32) + FX(y), U(5));
-        path_stroke(&p, U(28) + FX(x), U(32) + FX(y), U(17) + FX(x), U(41) + FX(y), U(5));
-        path_fill(c, &p, GFX_RGB(0x7ee2a8));
-        path_init(&p, segs, 4096);
-        path_stroke(&p, U(33) + FX(x), U(41) + FX(y), U(46) + FX(x), U(41) + FX(y), U(5));
-        path_fill(c, &p, GFX_RGB(0xe8ebf2));
-        break;
-    case ICON_FILES: {
-        base(c, x, y, size, 0x6ab4ff, 0x2a6cf5);
-        path_rrect(&p, U(12) + FX(x), U(15) + FX(y), U(19), U(12), U(3));
-        path_rrect(&p, U(12) + FX(x), U(18) + FX(y), U(40), U(28), U(4));
-        path_fill(c, &p, gfx_rgba(0xFFFFFF, 140));
-        path_init(&p, segs, 4096);
-        path_rrect(&p, U(12) + FX(x), U(24) + FX(y), U(40), U(25), U(4));
-        path_fill(c, &p, gfx_rgba(0xFFFFFF, 245));
-        break;
-    }
-    case ICON_MONITOR: {
-        base(c, x, y, size, 0x3fe0a6, 0x0a8f63);
-        static const int16_t line[] = { 13, 42, 22, 33, 30, 38, 39, 23, 51, 30 };
-        const int16_t        area[] = { 13, 49, 13, 42, 22, 33, 30, 38, 39, 23, 51, 30, 51, 49 };
-        poly(&p, area, 7, size, x, y);
-        path_fill(c, &p, gfx_rgba(0xFFFFFF, 70));
-        path_init(&p, segs, 4096);
-        for (int i = 0; i + 1 < 5; i++) {
-            path_stroke(&p, U(line[2 * i]) + FX(x), U(line[2 * i + 1]) + FX(y), U(line[2 * i + 2]) + FX(x),
-                        U(line[2 * i + 3]) + FX(y), U(4));
-        }
-        path_fill(c, &p, gfx_rgba(0xFFFFFF, 250));
-        break;
-    }
-    case ICON_SETTINGS: {
-        base(c, x, y, size, 0xa9b1be, 0x59606e);
-        /* A gear: eight teeth, angles in 1/1024 of a turn. */
-        const int32_t cx = U(32) + FX(x), cy = U(32) + FX(y);
-        const int32_t ro = U(21), ri = U(16);
-        for (int t = 0; t < 8; t++) {
-            const int a = t * 128;
-            const int ang[4] = { a - 40, a - 20, a + 20, a + 40 };
-            const int32_t rad[4] = { ri, ro, ro, ri };
-            for (int k = 0; k < 4; k++) {
-                const int32_t px = cx + (int32_t)((int64_t)rad[k] * gfx_cos(ang[k]) / 16384);
-                const int32_t py = cy + (int32_t)((int64_t)rad[k] * gfx_sin(ang[k]) / 16384);
-                if (t == 0 && k == 0) {
-                    path_move(&p, px, py);
-                } else {
-                    path_line(&p, px, py);
-                }
-            }
-        }
-        path_close(&p);
-        hole(&p, cx, cy, U(8));
-        path_fill(c, &p, gfx_rgba(0xFFFFFF, 245));
-        break;
-    }
-    case ICON_CALC: {
-        base(c, x, y, size, 0xffb44d, 0xff6a14);
-        const int32_t w = U(4);
-#define L(a, b, c2, d) path_stroke(&p, U(a) + FX(x), U(b) + FX(y), U(c2) + FX(x), U(d) + FX(y), w)
-        L(15, 22, 29, 22);
-        L(22, 15, 22, 29);
-        L(35, 22, 49, 22);
-        L(17, 37, 27, 47);
-        L(27, 37, 17, 47);
-        L(35, 39, 49, 39);
-        L(35, 45, 49, 45);
-#undef L
-        path_fill(c, &p, gfx_rgba(0xFFFFFF, 250));
-        break;
-    }
-    case ICON_ABOUT:
-        base(c, x, y, size, 0xb592ff, 0x6a3cf0);
-        diamond(&p, size, x, y, 32, 32, 20, 0);
-        diamond(&p, size, x, y, 32, 32, 12, 1);
-        diamond(&p, size, x, y, 32, 32, 6, 0);
-        path_fill(c, &p, gfx_rgba(0xFFFFFF, 248));
-        break;
-    case ICON_EDITOR: {
-        base(c, x, y, size, 0xffd36b, 0xf29a0c);
-        static const uint8_t len[] = { 32, 26, 30, 17 };
-        for (int i = 0; i < 4; i++) {
-            const int ly = 20 + i * 8;
-            path_stroke(&p, U(16) + FX(x), U(ly) + FX(y), U(16 + len[i]) + FX(x), U(ly) + FX(y), U(4));
-        }
-        path_fill(c, &p, gfx_rgba(0xFFFFFF, 245));
-        path_init(&p, segs, 4096);
-        path_stroke(&p, U(38) + FX(x), U(40) + FX(y), U(38) + FX(x), U(52) + FX(y), U(3));
-        path_fill(c, &p, GFX_RGB(0x8a4b00));
-        break;
-    }
-    case ICON_COMET: {
-        base(c, x, y, size, 0x26306e, 0x0b0f2a);
-        /* A tail of fading discs, then the head, bright. */
-        for (int k = 0; k < 6; k++) {
-            const int32_t cx = U(44 - k * 5) + FX(x), cy = U(20 + k * 5) + FX(y);
-            gfx_circle(c, cx, cy, U(7 - k) + 128, gfx_rgba(0x7cc8ff, (uint32_t)(150 - k * 22)));
-        }
-        gfx_circle(c, U(44) + FX(x), U(20) + FX(y), U(8), gfx_rgba(0x7cc8ff, 120));
-        gfx_circle(c, U(44) + FX(x), U(20) + FX(y), U(5), GFX_RGB(0xf2fbff));
-        gfx_circle(c, U(17) + FX(x), U(46) + FX(y), U(2), gfx_rgba(0xFFFFFF, 160));
-        gfx_circle(c, U(26) + FX(x), U(14) + FX(y), U(1) + 64, gfx_rgba(0xFFFFFF, 120));
-        break;
-    }
-    case ICON_VIEWER: {
-        base(c, x, y, size, 0x55d3ff, 0x5b4cf0);
-        /* A print: a white border round a sky, a sun, two hills. */
-        path_rrect(&p, U(11) + FX(x), U(14) + FX(y), U(42), U(36), U(5));
-        path_fill(c, &p, gfx_rgba(0xFFFFFF, 250));
-        path_init(&p, segs, 4096);
-        path_rrect(&p, U(15) + FX(x), U(18) + FX(y), U(34), U(28), U(3));
-        path_fill_gradient(c, &p, GFX_RGB(0x8fd8ff), GFX_RGB(0xd9f1ff));
-        gfx_circle(c, U(40) + FX(x), U(26) + FX(y), U(4), GFX_RGB(0xffc94a));
-        path_init(&p, segs, 4096);
-        static const int16_t far[] = { 15, 46, 15, 38, 25, 29, 35, 40, 41, 35, 49, 42, 49, 46 };
-        poly(&p, far, 7, size, x, y);
-        path_fill(c, &p, GFX_RGB(0x4aa36b));
-        path_init(&p, segs, 4096);
-        static const int16_t near[] = { 15, 46, 15, 43, 29, 36, 40, 44, 49, 40, 49, 46 };
-        poly(&p, near, 6, size, x, y);
-        path_fill(c, &p, GFX_RGB(0x2f7d4f));
+    case ICON_TERMINAL: {
+        /* A prompt: a heavy chevron, and the line it waits on. */
+        tile(c, 0x5fd38d);
+        static const int8_t chev[] = { 13, 18, 21, 18, 35, 32, 21, 46, 13, 46, 27, 32 };
+        shape(c, chev, 6, hue);
+        box(c, 36, 41, 51, 46, light);
         break;
     }
     case ICON_WEB: {
-        base(c, x, y, size, 0x4fd6c8, 0x2a63e6);
-        /* A globe: its rim, a meridian, the equator and two parallels; a light behind. */
-        const int32_t cx = U(32) + FX(x), cy = U(32) + FX(y);
-        gfx_circle(c, cx, cy, U(20), gfx_rgba(0xFFFFFF, 60));
-        path_circle(&p, cx, cy, U(19));
-        hole(&p, cx, cy, U(16));
-        path_fill(c, &p, gfx_rgba(0xFFFFFF, 250));
-        path_init(&p, segs, 4096);
-        const int32_t k = (int32_t)((int64_t)U(8) * 1131 / 2048), kv = (int32_t)((int64_t)U(18) * 1131 / 2048);
-        /* The meridian, an ellipse 8 wide and 18 tall, as a ring of two. */
-        for (int ring = 0; ring < 2; ring++) {
-            const int32_t rx = ring == 0 ? U(9) : U(6), ry = U(18) - (ring == 0 ? 0 : U(1));
-            const int32_t kx = (int32_t)((int64_t)rx * 1131 / 2048), ky = (int32_t)((int64_t)ry * 1131 / 2048);
-            if (ring == 0) {
-                path_move(&p, cx + rx, cy);
-                path_cubic(&p, cx + rx, cy - ky, cx + kx, cy - ry, cx, cy - ry);
-                path_cubic(&p, cx - kx, cy - ry, cx - rx, cy - ky, cx - rx, cy);
-                path_cubic(&p, cx - rx, cy + ky, cx - kx, cy + ry, cx, cy + ry);
-                path_cubic(&p, cx + kx, cy + ry, cx + rx, cy + ky, cx + rx, cy);
-            } else {
-                path_move(&p, cx + rx, cy);
-                path_cubic(&p, cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry);
-                path_cubic(&p, cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy);
-                path_cubic(&p, cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry);
-                path_cubic(&p, cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy);
-            }
-            path_close(&p);
-        }
-        (void)k;
-        (void)kv;
-        path_stroke(&p, U(14) + FX(x), U(32) + FX(y), U(50) + FX(x), U(32) + FX(y), U(3));
-        path_stroke(&p, U(18) + FX(x), U(23) + FX(y), U(46) + FX(x), U(23) + FX(y), U(2) + 64);
-        path_stroke(&p, U(18) + FX(x), U(41) + FX(y), U(46) + FX(x), U(41) + FX(y), U(2) + 64);
-        path_fill(c, &p, gfx_rgba(0xFFFFFF, 235));
+        /* A globe cut as a gem: a diamond ring, a meridian lens, the equator. */
+        tile(c, 0x3fc8e4);
+        dia(c, 32, 32, 21, hue);
+        dia(c, 32, 32, 17, ground);
+        static const int8_t lens[] = { 32, 16, 38, 32, 32, 48, 26, 32 };
+        shape(c, lens, 4, quiet);
+        box(c, 16, 31, 48, 34, hue);
         break;
     }
-    case ICON_WEATHER: {
-        base(c, x, y, size, 0x5cb8ff, 0x2f6fe0);
-        /* A sun, half behind a cloud. */
-        const int32_t sx = U(25) + FX(x), sy = U(25) + FX(y);
-        for (int k = 0; k < 8; k++) {
-            static const int8_t dx[8] = { 100, 71, 0, -71, -100, -71, 0, 71 }, dy[8] = { 0, 71, 100, 71, 0, -71, -100, -71 };
-            path_stroke(&p, sx + U(14) * dx[k] / 100, sy + U(14) * dy[k] / 100, sx + U(19) * dx[k] / 100,
-                        sy + U(19) * dy[k] / 100, U(3));
-        }
-        path_fill(c, &p, GFX_RGB(0xffd25a));
-        gfx_circle(c, sx, sy, U(10), GFX_RGB(0xffc83d));
-        path_init(&p, segs, 4096);
-        path_circle(&p, U(24) + FX(x), U(41) + FX(y), U(8));
-        path_circle(&p, U(34) + FX(x), U(33) + FX(y), U(11));
-        path_circle(&p, U(45) + FX(x), U(40) + FX(y), U(8));
-        path_rrect(&p, U(16) + FX(x), U(38) + FX(y), U(37), U(11), U(5) + 128);
-        path_fill_gradient(c, &p, GFX_RGB(0xffffff), GFX_RGB(0xdfe7f3));
-        break;
-    }
-    case ICON_MUSIC: {
-        base(c, x, y, size, 0xff5f8f, 0x8a2be2);
-        /* Two notes, beamed. */
-        path_circle(&p, U(22) + FX(x), U(45) + FX(y), U(6));
-        path_circle(&p, U(42) + FX(x), U(41) + FX(y), U(6));
-        const int16_t stem1[] = { 25, 18, 28, 18, 28, 45, 25, 45 };
-        const int16_t stem2[] = { 45, 14, 48, 14, 48, 41, 45, 41 };
-        const int16_t beam[]  = { 25, 17, 48, 12, 48, 20, 25, 25 };
-        poly(&p, stem1, 4, size, x, y);
-        poly(&p, stem2, 4, size, x, y);
-        poly(&p, beam, 4, size, x, y);
-        path_fill(c, &p, gfx_rgba(0xFFFFFF, 245));
-        break;
-    }
-    case ICON_CLOCK: {
-        base(c, x, y, size, 0x3a3f4d, 0x121419);
-        /* A face, its quarters marked, ten past ten. */
-        const int32_t cx = U(32) + FX(x), cy = U(32) + FX(y);
-        gfx_circle(c, cx, cy, U(21), GFX_RGB(0xf4f6fa));
-        path_stroke(&p, cx, cy - U(18), cx, cy - U(15), U(2));
-        path_stroke(&p, cx, cy + U(15), cx, cy + U(18), U(2));
-        path_stroke(&p, cx - U(18), cy, cx - U(15), cy, U(2));
-        path_stroke(&p, cx + U(15), cy, cx + U(18), cy, U(2));
-        path_stroke(&p, cx, cy, cx - U(9), cy - U(5), U(3));
-        path_stroke(&p, cx, cy, cx + U(9), cy - U(11), U(2) + 64);
-        path_fill(c, &p, GFX_RGB(0x1d2027));
-        path_init(&p, segs, 4096);
-        path_stroke(&p, cx - U(4), cy + U(5), cx + U(7), cy - U(9), U(1));
-        path_fill(c, &p, GFX_RGB(0xff8a3d));
-        gfx_circle(c, cx, cy, U(2), GFX_RGB(0xff8a3d));
-        break;
-    }
-    case ICON_FEEDS: {
-        base(c, x, y, size, 0xffa24a, 0xf2542d);
-        /* A dot and two arcs out from it, the corner of a quarter circle each. */
-        gfx_circle(c, U(20) + FX(x), U(44) + FX(y), U(5), GFX_RGB(0xffffff));
-        for (int ring = 0; ring < 2; ring++) {
-            const int32_t r = U(ring == 0 ? 15 : 26);
-            for (int a = 0; a < 256; a += 16) {
-                path_stroke(&p, U(17) + FX(x) + (int32_t)((int64_t)r * gfx_sin(a) / 16384),
-                            U(47) + FX(y) - (int32_t)((int64_t)r * gfx_cos(a) / 16384),
-                            U(17) + FX(x) + (int32_t)((int64_t)r * gfx_sin(a + 16) / 16384),
-                            U(47) + FX(y) - (int32_t)((int64_t)r * gfx_cos(a + 16) / 16384), U(5));
-            }
-        }
-        path_fill(c, &p, GFX_RGB(0xffffff));
+    case ICON_FILES: {
+        tile(c, 0x6ea8ff);
+        static const int8_t back[] = { 12, 20, 16, 16, 27, 16, 31, 20, 52, 20, 52, 44, 12, 44 };
+        shape(c, back, 7, quiet);
+        cham(c, 12, 26, 52, 48, 5, CORNER_BR, hue);
+        dia(c, 32, 37, 4, ground);
         break;
     }
     case ICON_IDE: {
-        base(c, x, y, size, 0x3d9bff, 0x1846c9);
-        /* Code: a pair of angle brackets and a slash, and the four-pointed
-         * spark of the assistant beside them. */
-        const int32_t w = U(5);
-#define L(a, b, c2, d) path_stroke(&p, U(a) + FX(x), U(b) + FX(y), U(c2) + FX(x), U(d) + FX(y), w)
-        L(22, 22, 12, 33);
-        L(12, 33, 22, 44);
-        L(42, 22, 52, 33);
-        L(52, 33, 42, 44);
-#undef L
-        path_fill(c, &p, gfx_rgba(0xFFFFFF, 250));
-        path_init(&p, segs, 4096);
-        path_stroke(&p, U(35) + FX(x), U(19) + FX(y), U(29) + FX(x), U(47) + FX(y), U(4));
-        path_fill(c, &p, gfx_rgba(0xFFFFFF, 190));
-        path_init(&p, segs, 4096);
-        static const int16_t spark[] = { 50, 6, 52, 12, 58, 14, 52, 16, 50, 22, 48, 16, 42, 14, 48, 12 };
-        poly(&p, spark, 8, size, x, y);
-        path_fill(c, &p, GFX_RGB(0xffd27a));
+        /* Code: two chevrons out, and the diamond they hold. */
+        tile(c, 0xff8a4c);
+        static const int8_t l[] = { 22, 20, 10, 32, 22, 44, 28, 44, 16, 32, 28, 20 };
+        static const int8_t r[] = { 42, 20, 54, 32, 42, 44, 36, 44, 48, 32, 36, 20 };
+        shape(c, l, 6, hue);
+        shape(c, r, 6, hue);
+        dia(c, 32, 32, 4, light);
         break;
     }
-    case ICON_PICTURE: {
-        /* A picture in a list: the print alone. */
-        path_rrect(&p, U(7) + FX(x), U(12) + FX(y), U(50), U(40), U(5));
-        path_fill(c, &p, GFX_RGB(0xf4f6fa));
-        path_init(&p, segs, 4096);
-        path_rrect(&p, U(11) + FX(x), U(16) + FX(y), U(42), U(32), U(3));
-        path_fill_gradient(c, &p, GFX_RGB(0x6fc6ff), GFX_RGB(0xc8ebff));
-        gfx_circle(c, U(43) + FX(x), U(25) + FX(y), U(4), GFX_RGB(0xffc94a));
-        path_init(&p, segs, 4096);
-        static const int16_t hills[] = { 11, 48, 11, 42, 24, 31, 36, 43, 43, 37, 53, 45, 53, 48 };
-        poly(&p, hills, 7, size, x, y);
-        path_fill(c, &p, GFX_RGB(0x3c9a62));
+    case ICON_EDITOR: {
+        /* Text: lines of it, and the caret after the last. */
+        tile(c, 0xf2d35b);
+        box(c, 14, 15, 50, 20, hue);
+        box(c, 14, 25, 44, 30, hue);
+        box(c, 14, 35, 50, 40, hue);
+        box(c, 14, 45, 30, 50, hue);
+        box(c, 34, 41, 38, 54, light);
         break;
     }
-    case ICON_FOLDER:
-        path_rrect(&p, U(5) + FX(x), U(10) + FX(y), U(24), U(12), U(4));
-        path_rrect(&p, U(5) + FX(x), U(14) + FX(y), U(54), U(40), U(5));
-        path_fill(c, &p, GFX_RGB(0x3b7de8));
-        path_init(&p, segs, 4096);
-        path_rrect(&p, U(5) + FX(x), U(21) + FX(y), U(54), U(33), U(5));
-        path_fill_gradient(c, &p, GFX_RGB(0x74b2ff), GFX_RGB(0x4b8df6));
-        break;
-    case ICON_CODE:
-        page(c, x, y, size, 1);
-        break;
-    case ICON_CLAUDE:
-        /* A sunburst on warm paper: ten rays of two lengths, terracotta. */
-        base(c, x, y, size, 0xf6efe4, 0xe8dccb);
-        for (int k = 0; k < 10; k++) {
-            const int32_t cx = U(32) + FX(x), cy = U(32) + FX(y);
-            const int32_t r0 = U(5), r1 = (k % 2) ? U(15) : U(21);
-            const int     a  = k * 1024 / 10 + 26;
-            path_stroke(&p, cx + (int32_t)((int64_t)r0 * gfx_cos(a) / 16384), cy + (int32_t)((int64_t)r0 * gfx_sin(a) / 16384),
-                        cx + (int32_t)((int64_t)r1 * gfx_cos(a) / 16384), cy + (int32_t)((int64_t)r1 * gfx_sin(a) / 16384),
-                        U(5));
+    case ICON_MONITOR: {
+        /* Load over time, in 45-degree steps, and the ground under it. */
+        tile(c, 0xb5e05a);
+        static const int8_t area[] = { 12, 50, 12, 44, 22, 34, 28, 40, 40, 28, 46, 34, 52, 28, 52, 50 };
+        shape(c, area, 8, quiet);
+        static const int8_t pts[] = { 12, 44, 22, 34, 28, 40, 40, 28, 46, 34, 52, 28 };
+        for (int i = 0; i + 1 < 6; i++) {
+            line(c, pts[2 * i], pts[2 * i + 1], pts[2 * i + 2], pts[2 * i + 3], 4, hue);
         }
-        path_fill(c, &p, GFX_RGB(0xd97757));
         break;
+    }
+    case ICON_SETTINGS: {
+        /* Three sliders, their knobs diamonds, each set somewhere else. */
+        tile(c, 0xa6b0c2);
+        box(c, 13, 18, 51, 22, quiet);
+        box(c, 13, 30, 51, 34, quiet);
+        box(c, 13, 42, 51, 46, quiet);
+        dia(c, 40, 20, 6, hue);
+        dia(c, 23, 32, 6, hue);
+        dia(c, 34, 44, 6, hue);
+        break;
+    }
+    case ICON_CALC: {
+        /* Four keys, one operation on each. */
+        tile(c, 0xf0a83c);
+        cham(c, 12, 12, 30, 30, 4, CORNERS_ALL, quiet);
+        cham(c, 34, 12, 52, 30, 4, CORNERS_ALL, quiet);
+        cham(c, 12, 34, 30, 52, 4, CORNERS_ALL, quiet);
+        cham(c, 34, 34, 52, 52, 4, CORNERS_ALL, hue);
+        box(c, 16, 20, 26, 23, hue); /* plus */
+        box(c, 20, 16, 23, 27, hue);
+        box(c, 38, 20, 48, 23, hue); /* minus */
+        line(c, 17, 39, 25, 47, 3, hue); /* times */
+        line(c, 17, 47, 25, 39, 3, hue);
+        box(c, 38, 38, 48, 41, ground); /* equals */
+        box(c, 38, 45, 48, 48, ground);
+        break;
+    }
+    case ICON_WEATHER: {
+        /* A diamond sun over a cloud made of two cut blocks. */
+        tile(c, 0x7b9cff);
+        dia(c, 39, 23, 11, hue);
+        cham(c, 18, 30, 36, 44, 5, CORNERS_ALL, light);
+        cham(c, 11, 37, 47, 50, 6, CORNERS_ALL, light);
+        break;
+    }
+    case ICON_MUSIC: {
+        /* A note whose head is a diamond. */
+        tile(c, 0xff6f9f);
+        static const int8_t flag[] = { 34, 14, 48, 28, 48, 36, 34, 22 };
+        shape(c, flag, 4, quiet);
+        box(c, 30, 14, 34, 44, hue);
+        dia(c, 25, 45, 9, hue);
+        break;
+    }
+    case ICON_CLOCK: {
+        /* A diamond face, the hands at three. */
+        tile(c, 0xff6b5b);
+        dia(c, 32, 32, 22, hue);
+        dia(c, 32, 32, 18, quiet);
+        box(c, 30, 18, 34, 34, hue);
+        box(c, 30, 30, 44, 34, hue);
+        break;
+    }
+    case ICON_FEEDS: {
+        /* Items in a column, the newest lit. */
+        tile(c, 0xd08cff);
+        dia(c, 17, 19, 5, hue);
+        cham(c, 25, 15, 52, 23, 2, CORNERS_ALL, hue);
+        dia(c, 17, 32, 5, quiet);
+        cham(c, 25, 28, 48, 36, 2, CORNERS_ALL, quiet);
+        dia(c, 17, 45, 5, quiet);
+        cham(c, 25, 41, 50, 49, 2, CORNERS_ALL, quiet);
+        break;
+    }
+    case ICON_VIEWER: {
+        /* A print: a cut frame, hills at 45 degrees, a diamond sun. */
+        tile(c, 0x3fe0c0);
+        cham(c, 11, 13, 53, 51, 5, CORNER_TL | CORNER_BR, quiet);
+        cham(c, 15, 17, 49, 47, 3, CORNER_TL | CORNER_BR, ground);
+        static const int8_t hills[] = { 15, 47, 15, 44, 28, 31, 36, 39, 40, 35, 49, 44, 49, 47 };
+        shape(c, hills, 7, hue);
+        dia(c, 40, 25, 4, light);
+        break;
+    }
+    case ICON_COMET: {
+        /* A diamond in flight, the trail it leaves fading behind. */
+        tile(c, 0xb0c4ff);
+        dia(c, 17, 47, 2, gfx_rgba(0xb0c4ff, 110));
+        dia(c, 24, 40, 4, quiet);
+        dia(c, 32, 32, 6, light);
+        dia(c, 42, 22, 10, hue);
+        break;
+    }
+    case ICON_ABOUT:
+        tile(c, 0x3ad1c4);
+        dia(c, 32, 32, 21, hue);
+        dia(c, 32, 32, 14, ground);
+        dia(c, 32, 32, 7, hue);
+        break;
+    case ICON_CLAUDE: {
+        /* The facet spark: eight points, four thin diamonds through one
+         * centre - the long ones on the axes, the short on the diagonals. */
+        tile(c, 0x9b86ff);
+        static const int8_t v[]  = { 32, 10, 35, 32, 32, 54, 29, 32 };
+        static const int8_t h[]  = { 10, 32, 32, 29, 54, 32, 32, 35 };
+        static const int8_t d1[] = { 44, 20, 34, 34, 20, 44, 30, 30 };
+        static const int8_t d2[] = { 20, 20, 34, 30, 44, 44, 30, 34 };
+        shape(c, d1, 4, quiet);
+        shape(c, d2, 4, quiet);
+        shape(c, v, 4, hue);
+        shape(c, h, 4, hue);
+        dia(c, 32, 32, 4, light);
+        break;
+    }
     case ICON_STORE: {
-        /* A shopping bag: its body, its handle, and the nyrf diamond on it. */
-        base(c, x, y, size, 0x5cc8ff, 0x3b5bf0);
-        path_rrect(&p, U(14) + FX(x), U(22) + FX(y), U(36), U(30), U(5));
-        path_fill(c, &p, gfx_rgba(0xFFFFFF, 248));
-        path_init(&p, segs, 4096);
-        for (int a = 512; a <= 1024; a += 32) {
-            const int32_t cx = U(32) + FX(x), cy = U(23) + FX(y), r = U(9);
-            path_stroke(&p, cx + (int32_t)((int64_t)r * gfx_cos(a) / 16384), cy + (int32_t)((int64_t)r * gfx_sin(a) / 16384),
-                        cx + (int32_t)((int64_t)r * gfx_cos(a + 32) / 16384),
-                        cy + (int32_t)((int64_t)r * gfx_sin(a + 32) / 16384), U(3));
-        }
-        path_fill(c, &p, gfx_rgba(0xFFFFFF, 248));
-        path_init(&p, segs, 4096);
-        diamond(&p, size, x, y, 32, 37, 8, 0);
-        path_fill(c, &p, GFX_RGB(0x3b6af0));
+        /* A catalogue: three tiles taken, the fourth a diamond to choose. */
+        tile(c, 0xff7ad9);
+        cham(c, 12, 12, 30, 30, 4, CORNERS_ALL, quiet);
+        cham(c, 34, 12, 52, 30, 4, CORNERS_ALL, quiet);
+        cham(c, 12, 34, 30, 52, 4, CORNERS_ALL, quiet);
+        dia(c, 43, 43, 10, hue);
         break;
     }
     case ICON_SPOTIFY: {
-        /* A green disc with sound in it: three bars, as a meter shows it. */
-        base(c, x, y, size, 0x2b2f36, 0x121418);
-        gfx_circle(c, U(32) + FX(x), U(32) + FX(y), U(22), GFX_RGB(0x1ed760));
-        static const int8_t h[3] = { 16, 26, 18 };
-        for (int k = 0; k < 3; k++) {
-            path_rrect(&p, U(21 + k * 9) + FX(x), U(32 - h[k] / 2) + FX(y), U(5), U(h[k]), U(2) + 128);
-        }
-        path_fill(c, &p, GFX_RGB(0x121418));
+        /* A remote for a speaker: the cone, cut eight ways, and the
+         * remote's three dots. */
+        tile(c, 0xe0b878);
+        cham(c, 10, 9, 44, 43, 10, CORNERS_ALL, hue);
+        cham(c, 16, 15, 38, 37, 6, CORNERS_ALL, ground);
+        cham(c, 21, 20, 33, 32, 3, CORNERS_ALL, quiet);
+        dia(c, 27, 26, 2, hue);
+        dia(c, 37, 52, 3, light);
+        dia(c, 45, 52, 3, light);
+        dia(c, 53, 52, 3, light);
         break;
     }
     case ICON_APP:
-        /* A program's window with no icon of its own: a window, its title
-         * bar and a pane of content, on slate. */
-        base(c, x, y, size, 0x5b6478, 0x2c3140);
-        path_rrect(&p, U(12) + FX(x), U(15) + FX(y), U(40), U(34), U(5));
-        path_fill(c, &p, GFX_RGB(0xe8ebf2));
-        path_init(&p, segs, 4096);
-        path_rrect(&p, U(12) + FX(x), U(15) + FX(y), U(40), U(9), U(5));
-        path_rrect(&p, U(12) + FX(x), U(19) + FX(y), U(40), U(5), U(0));
-        path_fill(c, &p, GFX_RGB(0x8f9bb3));
-        path_init(&p, segs, 4096);
-        path_rrect(&p, U(17) + FX(x), U(29) + FX(y), U(18), U(14), U(2));
-        path_fill(c, &p, GFX_RGB(0x5aa9ff));
+        /* A program with no icon of its own: nyrf's window, cut at two corners. */
+        tile(c, 0x8794aa);
+        cham(c, 11, 13, 53, 51, 6, CORNER_TL | CORNER_BR, hue);
+        cham(c, 14, 22, 50, 48, 4, CORNER_BR, ground);
+        dia(c, 32, 35, 6, light);
+        break;
+    case ICON_FOLDER:
+        folder(c, STEEL_TINT);
+        break;
+    case ICON_FOLDER_HOME:
+    case ICON_FOLDER_DOCUMENTS:
+    case ICON_FOLDER_DOWNLOADS:
+    case ICON_FOLDER_MUSIC:
+    case ICON_FOLDER_PICTURES:
+    case ICON_FOLDER_PROJECTS:
+    case ICON_TRASH:
+        folder(c, FACET_TINT);
+        folder_mark(c, id);
+        break;
+    case ICON_CODE: {
+        sheet(c);
+        static const int8_t l[] = { 26, 28, 18, 37, 26, 46, 30, 46, 23, 37, 30, 28 };
+        static const int8_t r[] = { 38, 28, 46, 37, 38, 46, 34, 46, 41, 37, 34, 28 };
+        shape(c, l, 6, GFX_RGB(0xe8692c));
+        shape(c, r, 6, GFX_RGB(0xe8692c));
+        break;
+    }
+    case ICON_PICTURE: {
+        cham(c, 6, 11, 58, 53, 6, CORNER_TL | CORNER_BR, GFX_RGB(0xdfe4ec));
+        cham(c, 10, 15, 54, 49, 4, CORNER_TL | CORNER_BR, GFX_RGB(0x24404f));
+        static const int8_t hills[] = { 10, 49, 10, 45, 24, 31, 33, 40, 38, 35, 54, 49 };
+        shape(c, hills, 6, GFX_RGB(0x3fe0c0));
+        dia(c, 42, 24, 4, GFX_RGB(0xf4c152));
+        break;
+    }
+    case ICON_AUDIO: {
+        sheet(c);
+        box(c, 32, 24, 36, 44, GFX_RGB(0xe0457b));
+        static const int8_t flag[] = { 36, 24, 44, 32, 44, 37, 36, 29 };
+        shape(c, flag, 4, GFX_RGB(0xe0457b));
+        dia(c, 28, 45, 6, GFX_RGB(0xe0457b));
+        break;
+    }
+    case ICON_DOCUMENT:
+        sheet(c);
+        box(c, 19, 22, 37, 26, GFX_RGB(0x5b6b84));
+        lines(c, 32, 3, GFX_RGB(0x9aa5b8));
         break;
     case ICON_TEXT:
-    case ICON_DOCUMENT:
     default:
-        page(c, x, y, size, 0);
+        sheet(c);
+        lines(c, 22, 5, GFX_RGB(0x9aa5b8));
         break;
+    }
+}
+
+/* -- which icon a file has ------------------------------------------------------------------------- */
+
+static int ends_with(const char *s, const char *tail)
+{
+    const size_t n = strlen(s), m = strlen(tail);
+    if (m > n) {
+        return 0;
+    }
+    for (size_t i = 0; i < m; i++) {
+        char a = s[n - m + i];
+        a      = a >= 'A' && a <= 'Z' ? (char)(a + 32) : a;
+        if (a != tail[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int icon_for_path(const char *path, int is_dir)
+{
+    static const struct {
+        const char *path;
+        int         icon;
+    } kept[] = {
+        { NYSH_HOME, ICON_FOLDER_HOME },
+        { NYSH_HOME "/Documents", ICON_FOLDER_DOCUMENTS },
+        { NYSH_HOME "/Downloads", ICON_FOLDER_DOWNLOADS },
+        { NYSH_HOME "/Music", ICON_FOLDER_MUSIC },
+        { NYSH_HOME "/Pictures", ICON_FOLDER_PICTURES },
+        { NYSH_HOME "/projects", ICON_FOLDER_PROJECTS },
+        { NYSH_HOME "/Projects", ICON_FOLDER_PROJECTS },
+        { NYSH_HOME "/.trash", ICON_TRASH },
+        { NYSH_HOME "/.Trash", ICON_TRASH },
+    };
+    if (is_dir) {
+        for (unsigned i = 0; i < sizeof(kept) / sizeof(kept[0]); i++) {
+            if (strcmp(path, kept[i].path) == 0) {
+                return kept[i].icon;
+            }
+        }
+        return ICON_FOLDER;
+    }
+    static const char *const pictures[] = { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".ppm", ".qoi" };
+    static const char *const code[]     = { ".c",  ".h",   ".py", ".js",   ".lua",  ".sh",   ".rs",  ".go", ".cpp",
+                                            ".asm", ".json", ".html", ".css", ".ts", ".nysh", ".mk", "makefile" };
+    static const char *const audio[]    = { ".mp3", ".flac", ".wav", ".ogg" };
+    for (unsigned i = 0; i < sizeof(pictures) / sizeof(pictures[0]); i++) {
+        if (ends_with(path, pictures[i])) {
+            return ICON_PICTURE;
+        }
+    }
+    for (unsigned i = 0; i < sizeof(code) / sizeof(code[0]); i++) {
+        if (ends_with(path, code[i])) {
+            return ICON_CODE;
+        }
+    }
+    for (unsigned i = 0; i < sizeof(audio) / sizeof(audio[0]); i++) {
+        if (ends_with(path, audio[i])) {
+            return ICON_AUDIO;
+        }
+    }
+    if (ends_with(path, ".app")) {
+        return ICON_APP;
+    }
+    if (ends_with(path, ".txt") || ends_with(path, ".md") || ends_with(path, ".log")) {
+        return ICON_TEXT;
+    }
+    return ICON_DOCUMENT;
+}
+
+/* -- the sheet: every icon at every size, to look them over (`icons`) ------------------------ */
+
+static const int sheet_sizes[] = { 16, 18, 32, 48, 54, 64 };
+#define SHEET_CELL_W 288
+#define SHEET_CELL_H 76
+#define SHEET_COLS   4
+
+rect_t icon_sheet_rect(int scr_w_, int scr_h_)
+{
+    const int rows = (ICON_COUNT - 1 + SHEET_COLS - 1) / SHEET_COLS;
+    const int w = SHEET_COLS * SHEET_CELL_W + 24, h = rows * SHEET_CELL_H + 24;
+    const int x = (scr_w_ - w) / 2 > RAIL_W + 8 ? (scr_w_ - w) / 2 : RAIL_W + 8;
+    return rect_make(x, (scr_h_ - h) / 2 > 8 ? (scr_h_ - h) / 2 : 8, w, h);
+}
+
+void icon_sheet_paint(canvas_t *c, rect_t r)
+{
+    gfx_chamfer(c, r.x, r.y, r.w, r.h, FACET_CARD, CORNERS_ALL, GFX_RGB(UI_WINDOW));
+    gfx_chamfer_stroke(c, r.x, r.y, r.w, r.h, FACET_CARD, CORNERS_ALL, GFX_RGB(UI_LINE));
+    for (int id = 1; id < ICON_COUNT; id++) {
+        const int k = id - 1, x0 = r.x + 12 + (k % SHEET_COLS) * SHEET_CELL_W, y0 = r.y + 12 + (k / SHEET_COLS) * SHEET_CELL_H;
+        int       x = x0;
+        for (unsigned i = 0; i < sizeof(sheet_sizes) / sizeof(sheet_sizes[0]); i++) {
+            const int s = sheet_sizes[i];
+            icon_draw(c, id, x, y0 + 64 - s, s);
+            x += s + 8;
+        }
     }
 }
 
 /* -- the cache --------------------------------------------------------------------------- */
 
-#define CACHE 48
+#define CACHE 256
 
 static struct {
     int        id, size;

@@ -2,12 +2,12 @@
  *
  * One task, "desktop", owns the screen. It keeps a back buffer and a list of
  * damaged rectangles; to redraw one it paints the scene's layers in order,
- * clipped to it - wallpaper, windows from the bottom up with their shadows,
- * the top bar, the dock, popups, the pointer - and copies the result to the
- * framebuffer. Nothing is drawn that did not change.
+ * clipped to it - wallpaper and the desktop's items, windows from the bottom
+ * up with their shadows, the rail, popups, the pointer - and copies the
+ * result to the framebuffer. Nothing is drawn that did not change.
  *
- * A window is a frame drawn by the compositor (title bar, rounded corners,
- * border, shadow) around a content surface its app draws. Apps are tables of
+ * A window is a frame drawn by the compositor (title bar, Facet's two cut
+ * corners, edge, shadow) around a content surface its app draws. Apps are tables of
  * callbacks run on the desktop's task: draw the content, take an event, tick
  * on a timer. The terminal is the exception that proves the design: its
  * content is drawn by the terminal emulator, on the shell's task, which
@@ -138,7 +138,7 @@ int gui_scale(void);
 #define UI_GUTTER (ui_palette[UIC_GUTTER])
 #define UI_FIELD  (ui_palette[UIC_FIELD])  /* an input field's inside */
 #define UI_BAR    (ui_palette[UIC_BAR])    /* a second bar, under a title */
-#define UI_GLASS  (ui_palette[UIC_GLASS])  /* the tint of glass: menus, the launcher, the dock */
+#define UI_GLASS  (ui_palette[UIC_GLASS])  /* ink-0: the rail's ground (once the tint of glass) */
 /* Facet's marks (DESIGN.md), the same in dark and light: the accent the
  * person chose is ui_accent; FACET2 is the second accent - Claude, AI. */
 #define UI_FACET2   (ui_light ? 0x6c54e0 : 0x9b86ff)
@@ -157,9 +157,13 @@ int gui_scale(void);
 
 extern uint32_t ui_accent; /* the highlight colour; Settings chooses it */
 
-#define TOPBAR_H   30
-#define TITLE_H    38
-#define WIN_RADIUS 12
+/* There is no top bar: the rail runs down the left edge instead (see
+ * desktop_work_area() in priv.h for what is left for windows). TOPBAR_H
+ * stays, as 0, for code that measured from it. */
+#define TOPBAR_H   0
+#define TITLE_H    34
+#define WIN_CUT    FACET_WINDOW /* the window's two cut corners */
+#define WIN_RADIUS WIN_CUT      /* the older name */
 
 /* -- the desktop's API ------------------------------------------------------------------ */
 
@@ -189,6 +193,7 @@ void      gui_notify(const char *title, const char *body);
 #define GUI_REQ_SCREENSHOT     5 /* into the path a; Print Screen's */
 #define GUI_REQ_USERWIN        6 /* a program's window to open, close or retitle (userwin.c) */
 #define GUI_REQ_CODE           7 /* a file or a folder, the path a, in Code */
+#define GUI_REQ_ICONS          8 /* every icon at every size over the desktop (arg 1), or not (0) */
 int gui_request(int kind, int arg, const char *a, const char *b);
 int gui_request_ptr(int kind, void *ptr);
 
@@ -220,6 +225,17 @@ const char *gui_wallpaper_picture(void); /* its path, or NULL for a painted one 
  * 16 ms - median, p99, worst - and how many by more than a millisecond.
  * 1 while the game runs. */
 int comet_frame_stats(uint64_t *frames, uint64_t *p50_ns, uint64_t *p99_ns, uint64_t *max_ns, uint64_t *late);
+
+/* The desktop's own frames since the last reset (`fps` in the shell): how
+ * many, the pixels composed, and how long each took - composing into the
+ * back buffer, presenting to the framebuffer, the whole frame's median,
+ * p99 and worst. reset: start counting again from now. */
+typedef struct {
+    uint64_t frames, pixels, span_ms;
+    uint32_t mean_us, p50_us, p99_us, max_us;
+    uint32_t compose_us, present_us; /* means */
+} gui_frame_stats_t;
+void gui_frame_stats(gui_frame_stats_t *out, int reset);
 
 /* Screenshots: what the screen shows, as a PNG. The name a new one gets -
  * ~/Pictures/Screenshot 2026-12-23 at 19.09.15.png - into out. */

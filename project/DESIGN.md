@@ -273,4 +273,49 @@ For every screen: screenshot it at 1280x800 and 1920x1080, light and dark;
 check alignment to the 4 px grid, contrast (text-1 on ink-1 at least 12:1,
 text-2 at least 4.5:1), that nothing is centred that should be left, that
 no element could be mistaken for another system's, and that the frame
-time does not regress.
+time does not regress. `icons` in the shell lays every icon out at every
+size it is drawn at; `fps` gives the desktop's frame times since it was
+last asked.
+
+## 8. Notes from building the shell
+
+Where the sections above were silent, the desktop decided this; keep to it
+or change it here.
+
+- **No veils.** Nothing darkens the whole screen behind a panel (launcher,
+  Alt+Tab, menus): a veil makes every opening a full-screen frame. Panels
+  float on Facet's shadow alone. A sheet inside a window may dim that
+  window's content (35% dark, 16% light).
+- **Floating cards** (the status panel, the calendar, toasts, menus): ink-2,
+  cut 8, a 1 px edge, the one shadow. A toast has a 2 px facet bar inside its
+  left edge (amber while an alarm rings) and comes in from the right edge.
+- **The rail's details.** Tiles 40 px on a 48 px pitch, closer (down to 34)
+  when many run; the running diamond is r=3 at x=4. Hovered: an ink-3 plate,
+  cut 6, behind the tile; open (launcher, status, clock): the plate in facet
+  at 18%. The name flag is an ink-2 label whose left end is a point (cut to
+  half its height), 1 px edge, SemiBold 12.
+- **Switch.** The track is a chamfer cut to half its height - a long
+  hexagon with pointed ends - ink-4 off, facet on; the thumb a diamond.
+  **Check box**: a diamond outline that fills facet with a dark check.
+  **Choice**: an outlined diamond with a smaller filled one inside.
+- **Sheet.** ink-1, its top-left corner cut 8, a 2 px facet line along the
+  top, the title SemiBold 15, close as a diamond button; 180 ms, ease-out.
+- **Tiles in panels** (launcher, catalogues): 100 x 92, a 48 px icon, the
+  name centred under it (a caption, not a title); chosen: facet at 20% with
+  a facet edge.
+- **Desktop items.** The selection is facet at 20% with a facet edge at
+  43%; names carry a 1 px shadow (black in dark, white in light) so they
+  read on any wallpaper. The Trash is Files' own, `~/.trash`.
+- **Icon construction.** Tile cut = size x 10/64 (at least 2); ground =
+  `#151a23` mixed 14% toward the hue; the quiet shape = ground mixed 38%
+  toward the hue; the light shape = the hue mixed 47% toward white; a 1 px
+  edge of the hue at 28%. Every coordinate on the 64-unit grid is snapped to
+  a whole pixel at the size drawn. Hues: Terminal `#5fd38d`, Web `#3fc8e4`,
+  Files `#6ea8ff`, Code `#ff8a4c`, Text `#f2d35b`, Monitor `#b5e05a`,
+  Settings `#a6b0c2`, Calculator `#f0a83c`, Weather `#7b9cff`, Music
+  `#ff6f9f`, Clock `#ff6b5b`, Feeds `#d08cff`, Viewer `#3fe0c0`, Comet
+  `#b0c4ff`, About `facet`, Claude `facet-2`, Store `#ff7ad9`, Spotify
+  `#e0b878`, a program without an icon `#8794aa`.
+- **Wallpapers** are `facet` (the default), `dawn` (for light), `ember`,
+  `tide` and `slate`: a gradient and a few chamfers and diamonds at 4-6%,
+  one or two diamond outlines at 14-18%, painted once with spans.
