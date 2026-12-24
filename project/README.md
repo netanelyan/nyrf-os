@@ -1583,8 +1583,8 @@ by following the bridges from bus 0, so a device behind a root port is
 seen whatever bus it is on - with its class, name and the driver that
 took it. `hwinfo` gives the CPU, memory, display, disks, network cards
 and links, USB devices, I2C controllers and touchpad, the sound codec,
-and the PCI devices with no driver (the Wi-Fi card, an RTL8852BE, which
-is left alone). `netinfo` and `usbnet` show the network side.
+and the PCI devices with no driver. `wifihw` is the Wi-Fi chip's
+driver's own account (below). `netinfo` and `usbnet` show the network side.
 
 **The IOMMU** ([`iommu.c`](kernel/dev/iommu.c)). Every driver gives devices
 physical addresses, so if the firmware left Intel VT-d's translation or
@@ -1606,6 +1606,45 @@ on the host against a simulated chip and checks the bring-up, the
 registers it leaves, the link, a thousand frames each way across the
 rings' ends, full rings and damaged frames; on the chip itself it is
 untested.
+
+**Wi-Fi: the RTL8852BE** ([`kernel/dev/rtw89/`](kernel/dev/rtw89/)), the
+radio under the station ([Wi-Fi](#wi-fi)): a port of Linux's rtw89 driver
+at v6.12, the 8852B's PCI Express paths, Realtek's code kept as they
+wrote it wherever it touches the chip - the power sequences, the efuse,
+the MAC's set-up, the firmware's download, the baseband and radio tables
+(made from Linux's by [`tools/rtw89gen.py`](tools/rtw89gen.py)), the
+transmit power with the world-wide limits, and the calibrations (RCK,
+DACK, RX DCK, IQK, DPK, TSSI). Of its 603 ported functions, 525 are
+Linux's but for whitespace ([`tools/rtw89diff.py`](tools/rtw89diff.py)
+compares them); the other 78 differ where mac80211's state
+is replaced by the driver's own, other chips' branches are gone, or a
+function is shared between files. The
+firmware is linux-firmware's `rtw89/rtw8852b_fw-1.bin` (0.29.29.15),
+in the initrd at `/lib/firmware/rtw89/`. Bring-up follows Linux's
+order - the probe, then what mac80211 does when the interface comes up -
+in a task of its own; one task then polls the rings, no interrupts. It
+leaves out power saving, block acknowledgement, hardware keys (the
+station encrypts), 40 MHz and wider, and the dynamic gain, frequency
+offset and rate tracking other than the thermal one; ASPM and clock
+requests are off on its link.
+
+Its boot log reads step by step: the PCI function, the registers'
+first read, the chip's cut, `power on: done`, `firmware 0.29.29.15
+downloaded and running in N ms` (twice: once to read the efuse, once to
+start), the efuse's MAC and RFE type, the MAC initialised, the tables
+written, each calibration with its time and result; then two seconds
+each on channels 1, 6 and 11 (with one probe request each) and 36: the
+frames, beacons, networks and strongest signal heard, the probe
+responses to it (whose retransmissions say whether the chip acknowledged
+them), and the first frames' release reports; `ready: attached`. A step
+that fails says `bring-up stopped at <step>: <why>`, and the chip is left
+with its DMA, power and bus mastering off. `wifihw` shows the same and
+the counters since. [`tools/test/rtw89_test.c`](tools/test/rtw89_test.c)
+runs the driver's files on the host against a simulated chip: the
+firmware file and 3000 damaged copies, the tables, the descriptors
+against Linux's bit positions, the rings across their ends, full rings,
+and every kind of received packet - 30028 checks. On the chip itself it
+is untested.
 
 **USB storage** ([`usbstore.c`](kernel/dev/usbstore.c)): sticks and USB
 drives, as disks like the SSD - their partitions read, nyrf's FAT32 on them
@@ -2919,6 +2958,16 @@ tick-jitter numbers would finally be the kernel's alone.
   again by hand.
 
 ## Third-party data
+
+The RTL8852BE driver in [`kernel/dev/rtw89/`](kernel/dev/rtw89/) is a port
+of Linux's rtw89 driver (v6.12), Copyright (c) 2019-2024 Realtek
+Corporation, dual-licensed by Realtek GPL-2.0 OR BSD-3-Clause and used here
+under the BSD-3-Clause terms, whose text is in
+[`rtw89.h`](kernel/dev/rtw89/rtw89.h); each ported file carries Realtek's
+copyright. Its firmware, `rtw8852b_fw-1.bin` in
+[`rootfs/lib/firmware/rtw89/`](rootfs/lib/firmware/rtw89/), is Realtek's
+from linux-firmware, redistributable under the licence beside it,
+`LICENCE.rtlwifi-firmware.txt`.
 
 The root certificates in `rootfs/etc/ssl/certs.pem` are Mozilla's CA list,
 as the p11-kit/ca-certificates packages distribute it, under the Mozilla
