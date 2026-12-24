@@ -139,9 +139,21 @@ int gui_scale(void);
 #define UI_FIELD  (ui_palette[UIC_FIELD])  /* an input field's inside */
 #define UI_BAR    (ui_palette[UIC_BAR])    /* a second bar, under a title */
 #define UI_GLASS  (ui_palette[UIC_GLASS])  /* the tint of glass: menus, the launcher, the dock */
-#define UI_RED      0xff5f57
-#define UI_YELLOW   0xfebc2e
-#define UI_GREEN    0x28c840
+/* Facet's marks (DESIGN.md), the same in dark and light: the accent the
+ * person chose is ui_accent; FACET2 is the second accent - Claude, AI. */
+#define UI_FACET2   (ui_light ? 0x6c54e0 : 0x9b86ff)
+#define UI_EMBER    (ui_light ? 0xd8502e : 0xff7a59) /* destructive, errors, close on hover */
+#define UI_AMBER    (ui_light ? 0xb8860b : 0xf4c152) /* warnings, unsaved */
+#define UI_LEAF     (ui_light ? 0x1f9d55 : 0x5fd38d) /* success, running */
+/* The cuts (DESIGN.md 3), at 100%. */
+#define FACET_WINDOW 10
+#define FACET_CARD   8
+#define FACET_BUTTON 6
+#define FACET_CHIP   4
+/* Older names, kept while apps move to the ones above. */
+#define UI_RED      UI_EMBER
+#define UI_YELLOW   UI_AMBER
+#define UI_GREEN    UI_LEAF
 
 extern uint32_t ui_accent; /* the highlight colour; Settings chooses it */
 
