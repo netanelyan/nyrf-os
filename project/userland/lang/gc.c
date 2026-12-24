@@ -430,6 +430,7 @@ void gc_init(const gc_hooks_t *h, void *base)
     }
     hooks      = h;
     stack_base = base;
+    gc_reserve();
 }
 
 void *gc_stack_base(void) { return stack_base; }
@@ -438,6 +439,48 @@ void  gc_pause(void) { paused++; }
 void  gc_resume(void) { paused--; }
 size_t gc_heap_bytes(void) { return live_bytes + large_live + raw_live + since; }
 size_t gc_collections(void) { return ncollect; }
+
+/* -- running out --
+ *
+ * At start a reserve of blocks is set aside. When the system has no more
+ * memory, a collection has not found enough, and an allocation of an
+ * object or of small plain memory cannot be met, the reserve is given out
+ * and the interpreter told (hooks->oom): it can stop the computation at the
+ * next safe point (Python raises MemoryError) or jump out at once (Lua).
+ * The large allocations that fail - a list of a billion items - are what
+ * the gc_try and mem_try functions answer NULL for instead, so the caller
+ * can raise its error on the spot. */
+
+static char *reserve_lo, *reserve_hi;
+
+int gc_reserve(void)
+{
+    if (reserve_lo != NULL) {
+        return 1;
+    }
+    char *r = region, *re = region_end;
+    if (!region_grow()) {
+        region = r, region_end = re;
+        return 0;
+    }
+    reserve_lo = region, reserve_hi = region_end;
+    region = r, region_end = re;
+    return 1;
+}
+
+static int use_reserve(void)
+{
+    if (reserve_lo == NULL) {
+        return 0;
+    }
+    region     = reserve_lo;
+    region_end = reserve_hi;
+    reserve_lo = reserve_hi = NULL;
+    if (hooks != NULL && hooks->oom != NULL) {
+        hooks->oom();
+    }
+    return 1;
+}
 
 static void out_of_memory(void)
 {
@@ -448,7 +491,51 @@ static void out_of_memory(void)
     plat_exit(1);
 }
 
-static void *large_new(size_t n)
+/* A cell of class cls from pool, collecting and then using the reserve if need be. */
+static void *cell_get(pool_t *pool, int kind, int cls)
+{
+    void *c = cell_take(pool, kind, cls);
+    if (c == NULL) {
+        if (!paused) {
+            gc_collect();
+        }
+        c = cell_take(pool, kind, cls);
+        if (c == NULL && use_reserve()) {
+            c = cell_take(pool, kind, cls);
+        }
+        if (c == NULL) {
+            out_of_memory();
+        }
+    }
+    return c;
+}
+
+/* malloc, with a collection before giving up; NULL then if try_, else the end. */
+static void *sys_alloc(size_t n, int try_)
+{
+    void *p = malloc(n);
+    if (p == NULL && !paused) {
+        gc_collect();
+        p = malloc(n);
+    }
+    if (p == NULL && !try_) {
+        out_of_memory();
+    }
+    return p;
+}
+
+/* A large size rounded up to one of eight steps per power of two: a block
+ * freed by one string or list can be had again by the next of nearly its
+ * size, which is how such things grow. */
+static size_t large_round(size_t n)
+{
+    size_t step = (size_t)1 << (63 - __builtin_clzll(n) - 3);
+    return (n + step - 1) & ~(step - 1);
+}
+
+/* zero: how much of it to clear - all of it, or just the header of an
+ * object whose tail its maker writes at once (a string's bytes). */
+static void *large_new(size_t n, int try_, size_t zero)
 {
     if (nlarge == cap_large) {
         const size_t ncap = cap_large ? cap_large * 2 : 64;
@@ -459,15 +546,12 @@ static void *large_new(size_t n)
         large     = nl;
         cap_large = ncap;
     }
-    char *p = malloc(n);
-    if (p == NULL && !paused) {
-        gc_collect();
-        p = malloc(n);
-    }
+    n       = large_round(n);
+    char *p = sys_alloc(n, try_);
     if (p == NULL) {
-        out_of_memory();
+        return NULL;
     }
-    plat_zero(p, n);
+    plat_zero(p, zero < n ? zero : n);
     ((gc_hdr_t *)p)->state = CELL_LIVE;
     if (nlarge > 0 && large[nlarge - 1].p > p) {
         large_sorted = 0;
@@ -478,30 +562,25 @@ static void *large_new(size_t n)
     return p;
 }
 
-void *gc_new(size_t n)
+static void *obj_new(size_t n, int try_, size_t zero)
 {
     if (since >= threshold && !paused) {
         gc_collect();
     }
     if (n > SMALL_MAX) {
-        return large_new(n);
+        return large_new(n, try_, zero);
     }
     const int cls = class_of[(n + 15) >> 4];
-    void     *c   = cell_take(&obj_pool[cls], KIND_OBJ, cls);
-    if (c == NULL) {
-        if (!paused) {
-            gc_collect();
-        }
-        c = cell_take(&obj_pool[cls], KIND_OBJ, cls);
-        if (c == NULL) {
-            out_of_memory();
-        }
-    }
+    void     *c   = cell_get(&obj_pool[cls], KIND_OBJ, cls);
     plat_zero(c, class_size[cls]);
     ((gc_hdr_t *)c)->state = CELL_LIVE;
     since += class_size[cls];
     return c;
 }
+
+void *gc_new(size_t n) { return obj_new(n, 0, n); }
+void *gc_try_new(size_t n) { return obj_new(n, 1, n); }
+void *gc_try_new_data(size_t n, size_t header) { return obj_new(n, 1, header); }
 
 /* -- plain memory -- */
 
@@ -510,40 +589,31 @@ typedef struct {
     size_t pad;
 } raw_large_t;
 
-void *mem_alloc(size_t n)
+static void *raw_new(size_t n, int try_)
 {
     if (since >= threshold && !paused) {
         gc_collect();
     }
     if (n <= SMALL_MAX) {
         const int cls = class_of[(n + 15) >> 4];
-        void     *c   = cell_take(&raw_pool[cls], KIND_RAW, cls);
-        if (c == NULL) {
-            if (!paused) {
-                gc_collect();
-            }
-            c = cell_take(&raw_pool[cls], KIND_RAW, cls);
-            if (c == NULL) {
-                out_of_memory();
-            }
-        }
+        void     *c   = cell_get(&raw_pool[cls], KIND_RAW, cls);
         since += class_size[cls];
         raw_live += class_size[cls];
         return c;
     }
-    raw_large_t *r = malloc(sizeof(raw_large_t) + n);
-    if (r == NULL && !paused) {
-        gc_collect();
-        r = malloc(sizeof(raw_large_t) + n);
-    }
+    n              = large_round(n);
+    raw_large_t *r = sys_alloc(sizeof(raw_large_t) + n, try_);
     if (r == NULL) {
-        out_of_memory();
+        return NULL;
     }
     r->size = n;
     since += n;
     raw_live += n;
     return r + 1;
 }
+
+void *mem_alloc(size_t n) { return raw_new(n, 0); }
+void *mem_try_alloc(size_t n) { return raw_new(n, 1); }
 
 void *mem_zalloc(size_t n)
 {
@@ -559,9 +629,9 @@ void mem_free(void *p)
     }
     block_t *b = bset_find((uintptr_t)p & ~(uintptr_t)(BLOCK_SIZE - 1));
     if (b != NULL) {
-        pool_t *pool     = &raw_pool[b->cls];
-        ((void **)p)[0]  = pool->free;
-        pool->free       = p;
+        pool_t *pool    = &raw_pool[b->cls];
+        ((void **)p)[0] = pool->free;
+        pool->free      = p;
         raw_live -= b->cell;
         return;
     }
@@ -570,10 +640,10 @@ void mem_free(void *p)
     free(r);
 }
 
-void *mem_realloc(void *p, size_t n)
+static void *raw_resize(void *p, size_t n, int try_)
 {
     if (p == NULL) {
-        return mem_alloc(n);
+        return raw_new(n, try_);
     }
     block_t *b = bset_find((uintptr_t)p & ~(uintptr_t)(BLOCK_SIZE - 1));
     size_t   old;
@@ -585,13 +655,20 @@ void *mem_realloc(void *p, size_t n)
     } else {
         raw_large_t *r = (raw_large_t *)p - 1;
         old            = r->size;
+        if (n <= old) {
+            return p;
+        }
         if (n > SMALL_MAX) {
+            n               = large_round(n);
             raw_large_t *nr = realloc(r, sizeof(raw_large_t) + n);
             if (nr == NULL && !paused) {
                 gc_collect();
                 nr = realloc(r, sizeof(raw_large_t) + n);
             }
             if (nr == NULL) {
+                if (try_) {
+                    return NULL;
+                }
                 out_of_memory();
             }
             raw_live = raw_live - old + n;
@@ -600,8 +677,15 @@ void *mem_realloc(void *p, size_t n)
             return nr + 1;
         }
     }
-    void *q = mem_alloc(n);
+    void *q = raw_new(n, try_);
+    if (q == NULL) {
+        return NULL;
+    }
     plat_copy(q, p, old < n ? old : n);
     mem_free(p);
     return q;
 }
+
+void *mem_realloc(void *p, size_t n) { return raw_resize(p, n, 0); }
+void *mem_try_realloc(void *p, size_t n) { return raw_resize(p, n, 1); }
+

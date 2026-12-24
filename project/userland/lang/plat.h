@@ -25,6 +25,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef M_PI
+#define M_PI  3.14159265358979323846
+#define M_E   2.71828182845904523536
+#define M_LN2 0.69314718055994530942
+#endif
 #else
 #define PLAT_NYRF 1
 #include <nyrf.h>
@@ -39,7 +44,8 @@ int  plat_isatty(int fd);
  * readline), without its newline: its length; -1 at the end. */
 int plat_readline(const char *prompt, char *buf, size_t cap);
 
-/* -- files -- */
+/* -- files: negative answers are -errno (2 not there, 17 exists, 20 not a
+ * directory, 21 a directory, 39 not empty ...), as nyrf's calls give them -- */
 #define PLAT_READ   0
 #define PLAT_WRITE  1 /* created, emptied */
 #define PLAT_APPEND 2
@@ -99,5 +105,6 @@ void plat_ctx_switch(plat_ctx_t *from, plat_ctx_t *to);
 /* -- memory the C library does not have, fast: these run in every loop -- */
 void plat_copy(void *d, const void *s, size_t n);
 void plat_zero(void *d, size_t n);
+void *plat_memchr(const void *s, int c, size_t n); /* nyrf's C library has no memchr */
 
 #endif /* LANG_PLAT_H */

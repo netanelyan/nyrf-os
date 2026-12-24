@@ -35,7 +35,12 @@ typedef struct {
     void (*trace)(void *obj);    /* gc_mark everything obj refers to */
     void (*finalize)(void *obj); /* obj is going: free its plain memory (may be NULL) */
     void (*weak)(void);          /* after marking, before sweeping: drop unmarked entries of weak tables */
-    void (*oom)(void);           /* no memory even after a collection; must not return */
+    /* No memory even after a collection. The reserve set aside at the start
+     * has just been given out: it may return, and the allocation is met from
+     * the reserve (Python raises MemoryError at the next safe point), or
+     * jump out (Lua). Called again with no reserve left, returning ends the
+     * program. */
+    void (*oom)(void);
 } gc_hooks_t;
 
 /* stack_base: an address at the top of the C stack, the address of a local
@@ -44,6 +49,13 @@ void gc_init(const gc_hooks_t *hooks, void *stack_base);
 
 /* A new object of n bytes (its gc_hdr_t included), zeroed. */
 void *gc_new(size_t n);
+/* The same, but NULL if a large one cannot be had, for the caller to report. */
+void *gc_try_new(size_t n);
+/* gc_try_new for an object whose bytes after the first `header` its maker
+ * fills at once (a string's text): only the header is zeroed. */
+void *gc_try_new_data(size_t n, size_t header);
+/* The reserve set aside again after it was used: 1 if there is one. */
+int   gc_reserve(void);
 
 void gc_mark(void *obj);                      /* an object, or NULL */
 void gc_scan(const void *lo, const void *hi); /* every object a word in [lo, hi) points into */
@@ -68,5 +80,7 @@ void *mem_alloc(size_t n); /* not zeroed */
 void *mem_zalloc(size_t n);
 void *mem_realloc(void *p, size_t n);
 void  mem_free(void *p);
+void *mem_try_alloc(size_t n);            /* NULL if a large block cannot be had */
+void *mem_try_realloc(void *p, size_t n); /* NULL, p untouched, if it cannot grow */
 
 #endif /* LANG_GC_H */

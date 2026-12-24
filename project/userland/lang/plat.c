@@ -11,6 +11,7 @@
 #if defined(__STDC_HOSTED__) && __STDC_HOSTED__ == 1
 #define _DEFAULT_SOURCE 1
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/ioctl.h>
@@ -121,6 +122,17 @@ void plat_zero(void *d, size_t n)
 #endif
 }
 
+void *plat_memchr(const void *s, int c, size_t n)
+{
+    const unsigned char *p = s;
+    for (size_t i = 0; i < n; i++) {
+        if (p[i] == (unsigned char)c) {
+            return (void *)(p + i);
+        }
+    }
+    return NULL;
+}
+
 /* -- nyrf ------------------------------------------------------------------------------------ */
 
 #ifdef PLAT_NYRF
@@ -144,8 +156,9 @@ long plat_seek(int fd, long off, int whence) { return lseek(fd, off, whence); }
 int plat_stat(const char *path, plat_stat_t *st)
 {
     stat_t s;
-    if (stat(path, &s) < 0) {
-        return -1;
+    const int r = stat(path, &s);
+    if (r < 0) {
+        return r;
     }
     st->size  = s.size;
     st->mtime = s.mtime;
@@ -153,10 +166,10 @@ int plat_stat(const char *path, plat_stat_t *st)
     return 0;
 }
 
-int plat_remove(const char *path) { return unlink(path) < 0 ? -1 : 0; }
-int plat_rename(const char *from, const char *to) { return rename(from, to) < 0 ? -1 : 0; }
-int plat_mkdir(const char *path) { return mkdir(path) < 0 ? -1 : 0; }
-int plat_chdir(const char *path) { return chdir(path) < 0 ? -1 : 0; }
+int plat_remove(const char *path) { return unlink(path); }
+int plat_rename(const char *from, const char *to) { return rename(from, to); }
+int plat_mkdir(const char *path) { return mkdir(path); }
+int plat_chdir(const char *path) { return chdir(path); }
 
 int plat_getcwd(char *buf, size_t cap)
 {
@@ -258,7 +271,10 @@ int plat_open(const char *path, int mode)
                       : mode == PLAT_APPEND ? O_WRONLY | O_CREAT | O_APPEND
                                             : O_RDONLY;
     const int fd = open(path, flags, 0644);
-    if (fd >= 0 && mode == PLAT_READ) {
+    if (fd < 0) {
+        return -errno;
+    }
+    if (mode == PLAT_READ) {
         struct stat s;
         if (fstat(fd, &s) == 0 && S_ISDIR(s.st_mode)) {
             close(fd);
@@ -275,7 +291,7 @@ int plat_stat(const char *path, plat_stat_t *st)
 {
     struct stat s;
     if (stat(path, &s) != 0) {
-        return -1;
+        return -errno;
     }
     st->size  = (uint64_t)s.st_size;
     st->mtime = (uint64_t)s.st_mtime;
@@ -285,12 +301,19 @@ int plat_stat(const char *path, plat_stat_t *st)
 
 int plat_remove(const char *path)
 {
-    return unlink(path) == 0 || rmdir(path) == 0 ? 0 : -1;
+    if (unlink(path) == 0) {
+        return 0;
+    }
+    const int e = errno;
+    if (rmdir(path) == 0) {
+        return 0;
+    }
+    return e == EISDIR || e == EPERM ? -errno : -e;
 }
 
-int plat_rename(const char *from, const char *to) { return rename(from, to) == 0 ? 0 : -1; }
-int plat_mkdir(const char *path) { return mkdir(path, 0755) == 0 ? 0 : -1; }
-int plat_chdir(const char *path) { return chdir(path) == 0 ? 0 : -1; }
+int plat_rename(const char *from, const char *to) { return rename(from, to) == 0 ? 0 : -errno; }
+int plat_mkdir(const char *path) { return mkdir(path, 0755) == 0 ? 0 : -errno; }
+int plat_chdir(const char *path) { return chdir(path) == 0 ? 0 : -errno; }
 int plat_getcwd(char *buf, size_t cap) { return getcwd(buf, cap) != NULL ? 0 : -1; }
 
 int plat_listdir(const char *path, int i, char *name, size_t cap, int *isdir)
