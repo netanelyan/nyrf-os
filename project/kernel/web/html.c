@@ -425,13 +425,18 @@ void html_parse(doc_t *d, const char *s, size_t len)
     if (b == NULL) {
         return;
     }
-    b->d          = d;
-    d->root       = arena_alloc(d->arena, sizeof(node_t));
-    d->root->type = NODE_ELEMENT;
-    d->root->tag  = TAG_HTML;
-    d->root->name = "html";
-    b->stack[0]   = d->root;
-    b->depth      = 1;
+    b->d     = d;
+    b->depth = 1;
+    if (d->fragment != NULL) {
+        /* Scripts (html_parse_fragment): into an element of the page. */
+        b->stack[0] = d->fragment;
+    } else {
+        d->root       = arena_alloc(d->arena, sizeof(node_t));
+        d->root->type = NODE_ELEMENT;
+        d->root->tag  = TAG_HTML;
+        d->root->name = "html";
+        b->stack[0]   = d->root;
+    }
 
     /* The character set: from a <meta> near the top, if it says. */
     for (size_t i = 0; i + 8 < len && i < 4096; i++) {
@@ -574,6 +579,9 @@ void html_parse(doc_t *d, const char *s, size_t len)
         p = q + (q < e);
         if (el->tag == TAG_HTML || el->tag == TAG_HEAD || el->tag == TAG_BODY) {
             /* Already there: the root is <html>; head and body join it as given. */
+            if (d->fragment != NULL) {
+                continue; /* a fragment has neither */
+            }
             if (el->tag == TAG_HTML) {
                 d->root->attrs = el->attrs;
                 continue;
@@ -588,7 +596,8 @@ void html_parse(doc_t *d, const char *s, size_t len)
             /* A stylesheet's text is kept, for the cascade; an <svg>'s is not:
              * nothing here draws it, and a page that shows the <svg> would
              * show its markup as words. It is an empty box instead. */
-            if (el->tag == TAG_STYLE) {
+            if (el->tag == TAG_STYLE || el->tag == TAG_SCRIPT) {
+                /* A script's text too, as it is: the page's scripts run it (dom.c). */
                 node_t *t = arena_alloc(d->arena, sizeof(node_t));
                 if (t != NULL) {
                     t->type = NODE_TEXT;
@@ -638,6 +647,21 @@ void html_parse(doc_t *d, const char *s, size_t len)
         }
     }
     kfree(b);
+}
+
+void html_parse_fragment(doc_t *d, node_t *parent, const char *html, size_t len)
+{
+    node_t     *root    = d->root;
+    const int   latin1  = d->latin1;
+    char        title[sizeof(d->title)];
+    memcpy(title, d->title, sizeof(title));
+    d->fragment = parent;
+    d->latin1   = 0; /* a script's strings are UTF-8 already */
+    html_parse(d, html, len);
+    d->fragment = NULL;
+    d->root     = root;
+    d->latin1   = latin1;
+    memcpy(d->title, title, sizeof(title));
 }
 
 const char *node_attr(const node_t *n, const char *name)

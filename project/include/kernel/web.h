@@ -72,6 +72,10 @@ typedef struct node {
     /* Form fields: what the page's visitor has typed or chosen. */
     char        *value;
     int          checked;
+    /* Scripts (dom.c): the box a block was laid out in, in the layout
+     * numbered bgen (page_t's layout_gen). */
+    int32_t      bx, by, bw, bh;
+    uint32_t     bgen;
 } node_t;
 
 typedef struct {
@@ -80,10 +84,13 @@ typedef struct {
     char     title[160];
     char     base[1024];  /* <base href>, or the page's own address */
     int      latin1;
+    node_t  *fragment;    /* html_parse_fragment(): what is being parsed into */
 } doc_t;
 
 /* Parses len bytes of HTML into d (whose arena and base are set). */
 void        html_parse(doc_t *d, const char *html, size_t len);
+/* The same as children of parent, for innerHTML: no <html>, <head> or <body> of its own. */
+void        html_parse_fragment(doc_t *d, node_t *parent, const char *html, size_t len);
 const char *node_attr(const node_t *n, const char *name);
 int         tag_of(const char *name, size_t n);
 
@@ -158,6 +165,7 @@ typedef struct {
     int         image;        /* index into images, or -1 */
     node_t     *field;        /* a form field */
     uint8_t     radius;
+    node_t     *node;         /* the element it was laid out for: what a click lands on, for scripts */
 } item_t;
 
 typedef struct {
@@ -186,6 +194,11 @@ typedef struct {
     int      width, height;   /* laid out for, and the result's height */
     uint32_t bg;              /* the page's background */
     node_t  *focus;           /* the field typing goes into */
+    /* Scripts: the page's (script.c), or NULL; and layout's own. */
+    void    *script;
+    arena_t  layout_arena;    /* text as one layout cut it up: freed by the next */
+    node_t  *layout_el;       /* the element being laid out, for item_t's node */
+    uint32_t layout_gen;      /* layouts so far */
 } page_t;
 
 /* Lays the document out at width; the items and links replace what was. */
@@ -198,5 +211,82 @@ int  layout_hit(const page_t *p, int x, int y, node_t **field);
 /* &amp;, &#8217; and the rest resolved, Latin-1 bytes made UTF-8 if latin1:
  * into out, which has room for n * 3 + 1. The length. */
 size_t html_unescape(const char *s, size_t n, char *out, int latin1);
+
+/* -- scripts (script.c, dom.c) ------------------------------------------------------------------- *
+ *
+ * A page with scripts gets a task of its own that runs them, on nyrf's
+ * JavaScript engine (kernel/js/): at load, from the loading task's hooks,
+ * and afterwards for its events, timers and fetches. That task and the
+ * desktop share the page through a lock: the desktop takes it around
+ * everything it does with the page - drawing, input, laying out - and the
+ * script task holds it while scripts run, letting go between instructions
+ * whenever the desktop is waiting, so the desktop never waits long. A page
+ * without scripts has none of this; every call below is then nothing. */
+
+struct window;
+struct script;
+
+/* At load, after the page's styles, before its first layout: runs its
+ * scripts, and returns with the page locked (1), or 0 if it has none to
+ * run (none, or scripts are off for it). */
+int  web_script_begin(page_t *p, css_t *css, const char *url);
+void web_script_end(page_t *p);            /* the first layout done: the lock let go */
+void web_script_loaded(page_t *p);         /* the pictures are in: the window's load event */
+/* The desktop's hold on a page: recursive; what it returns (NULL for a
+ * page without scripts) is what to let go of, so a page freed while it is
+ * held is not touched again. */
+struct script *web_script_lock(page_t *p);
+void           web_script_unlock(struct script *s);
+void web_script_attach(page_t *p, struct window *w); /* the window that shows it: redrawn as scripts change it */
+/* The page is being let go of: 1 if its script task frees it, once it has
+ * stopped (with free_page); 0 if the caller frees it now. */
+int  web_script_release(page_t *p, void (*free_page)(page_t *p));
+
+/* Input the scripts may handle. For a click, a submit and a link, the
+ * browser's own action waits for the scripts to say whether to take it
+ * (a web_req_t), as preventDefault() may forbid it. */
+enum { WEV_CLICK, WEV_LINK, WEV_SUBMIT, WEV_INPUT, WEV_CHANGE, WEV_KEYDOWN, WEV_KEYUP, WEV_FOCUS, WEV_BLUR,
+       WEV_SCROLL, WEV_RESIZE, WEV_HASH };
+
+typedef struct {
+    int      type;
+    node_t  *target;  /* the element; NULL for the document */
+    node_t  *field;   /* a submit's button, a link's <a> */
+    int      x, y;    /* in the page */
+    uint16_t key;
+    int      mods;
+    char     text[256]; /* a link's address, a hash */
+} web_event_t;
+
+/* 1 if the page has scripts and took the event (its default, if any, comes back as a request). */
+int web_script_event(page_t *p, const web_event_t *e);
+/* A press at (x, y) in the page, on field (or NULL) and link (or -1): 1 if
+ * the scripts have it - and with it the choice to follow the link or
+ * submit the form. */
+int web_script_click(page_t *p, int x, int y, node_t *field, int link, int mods);
+/* A key, for the field in focus or the page: 1 if the scripts have it
+ * (Enter in a field then submits only if they let it). */
+int web_script_key(page_t *p, uint16_t key, int mods);
+
+enum { WREQ_NONE, WREQ_NAVIGATE, WREQ_SUBMIT, WREQ_SCROLL, WREQ_TITLE, WREQ_RELOAD, WREQ_BACK, WREQ_FORWARD,
+       WREQ_FOCUS, WREQ_NEW_TAB };
+
+typedef struct {
+    int     type;
+    node_t *node;     /* a submit's form field, a focus's field */
+    int     x, y;     /* a scroll's */
+    char    url[1024];
+} web_req_t;
+
+/* What the scripts ask of the browser, one at a time: 1 if r was filled. */
+int web_script_request(page_t *p, web_req_t *r);
+/* 1 if the scripts laid the page out again since the last call: the
+ * window's find, hover and scroll want doing again. */
+int web_script_relaid(page_t *p);
+/* The page's console, line i of what is kept (0 the oldest): 1 and the
+ * line, or 0 past the end. level is JS_LOG, JS_WARN, JS_ERROR... */
+int web_script_console(page_t *p, int i, char *out, size_t cap, int *level);
+/* The scroll the window shows, for the scripts' window.scrollY. */
+void web_script_scrolled(page_t *p, int scroll, int view_w, int view_h);
 
 #endif /* NYRF_WEB_H */
