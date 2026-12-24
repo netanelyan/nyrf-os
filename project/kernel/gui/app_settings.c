@@ -3,12 +3,15 @@
  * Appearance - dark or light, the wallpaper and the accent colour;
  * Terminal - its theme, text size and prompt; Display - the screen's size;
  * System - the dock and the animations; Claude - the model and effort new
- * chats start with, and the API key. Everything applies at once but the
+ * chats start with, and the API key; Wi-Fi - the networks near, joining
+ * one, and the ones remembered (wifi_menu.c draws its pieces, shared with
+ * the top bar's menu). Everything applies at once but the
  * screen's size, which the boot loader sets as nyrf starts. The terminal's settings are carried out by the shell's
  * own task, at its next flush (term_request_theme), since the terminal is
  * the shell's. */
 
 #include "widgets.h"
+#include "wifi_menu.h"
 
 #include <kernel/claude.h>
 #include <kernel/cpu.h>
@@ -16,6 +19,7 @@
 #include <kernel/font.h>
 #include <kernel/fmt.h>
 #include <kernel/heap.h>
+#include <kernel/net.h>
 #include <kernel/nysh.h>
 #include <kernel/string.h>
 #include <kernel/terminal.h>
@@ -35,11 +39,12 @@ static const struct {
     const char *label;
     int         icon;
 } pages[] = { { "Appearance", ICON_ABOUT }, { "Terminal", ICON_TERMINAL }, { "Display", ICON_VIEWER },
-              { "System", ICON_MONITOR }, { "Claude", ICON_CLAUDE } };
-#define PAGES 5
+              { "System", ICON_MONITOR }, { "Claude", ICON_CLAUDE }, { "Wi-Fi", -1 } };
+#define PAGES 6
 #define PAGE_DISPLAY 2
 #define PAGE_SYSTEM  3
 #define PAGE_CLAUDE  4
+#define PAGE_WIFI    5 /* its icon is wifi_badge(), not an app's */
 
 /* Claude's settings are claude.c's file, shared with the app and the shell. */
 static claude_config_t claude_cfg;
@@ -51,6 +56,7 @@ static const char *const claude_efforts[][2] = { { "", "Default" }, { "low", "Lo
 typedef struct {
     int page;
     int hover_page;
+    int wifi_hover; /* a network's row, or -1 */
 } set_t;
 
 static set_t *S(window_t *w)
@@ -342,6 +348,164 @@ static void draw_claude(canvas_t *c)
               "More effort thinks longer before answering. Haiku 4.5 has no effort setting.");
 }
 
+/* -- Wi-Fi ---------------------------------------------------------------------------------------- */
+
+#define WIFI_ROWS  6
+#define WIFI_KNOWN 3
+
+static wifi_network_t wifi_nets[WIFI_ROWS];
+static int            wifi_n;
+static char           wifi_known_ssid[16][33];
+static int            wifi_known_n;
+
+static rect_t wifi_card_rect(void)
+{
+    return rect_make(SIDEBAR_W + 32, 92, 512, 58);
+}
+
+static rect_t wifi_leave_rect(void)
+{
+    const rect_t r = wifi_card_rect();
+    return rect_make(r.x + r.w - 54 - 104, r.y + 13, 92, 32);
+}
+
+static rect_t wifi_row_rect(int i)
+{
+    return rect_make(SIDEBAR_W + 32, 194 + i * 30, 512, 30);
+}
+
+static rect_t wifi_other_rect(void)
+{
+    return rect_make(SIDEBAR_W + 32 + 512 - 128, 160, 128, 26);
+}
+
+static rect_t wifi_known_rect(int i)
+{
+    return rect_make(SIDEBAR_W + 32, 418 + i * 30, 512, 30);
+}
+
+static rect_t wifi_forget_rect(int i)
+{
+    const rect_t r = wifi_known_rect(i);
+    return rect_make(r.x + r.w - 84, r.y + 3, 76, 24);
+}
+
+static void wifi_refresh(void)
+{
+    wifi_n       = wifi_networks(wifi_nets, WIFI_ROWS);
+    wifi_known_n = wifi_known(wifi_known_ssid, 16);
+}
+
+static void draw_wifi(canvas_t *c, const set_t *s)
+{
+    heading(c, "Wi-Fi", "The networks near, and the ones nyrf joins by itself when they are.");
+    const rect_t card = wifi_card_rect();
+    ui_card(c, card);
+    wifi_badge(c, card.x + 14, card.y + 13, 32);
+    text_draw(c, face_bold, 13, card.x + 58, card.y + 25, GFX_RGB(UI_TEXT), "Wi-Fi");
+    if (!wifi_present()) {
+        text_draw(c, face_regular, 12, card.x + 58, card.y + 43, GFX_RGB(UI_TEXT3), "No Wi-Fi radio on this machine");
+        text_draw(c, face_regular, 12, SIDEBAR_W + 32, card.y + card.h + 30, GFX_RGB(UI_TEXT2),
+                  "nyrf found no Wi-Fi card it has a driver for. In QEMU, tools/drive.py --wifi-sim gives it a");
+        text_draw(c, face_regular, 12, SIDEBAR_W + 32, card.y + card.h + 48, GFX_RGB(UI_TEXT2),
+                  "simulated radio and access points to join.");
+        return;
+    }
+    wifi_refresh();
+    char           reason[128], line[192];
+    const int      st = wifi_state(reason, sizeof(reason));
+    wifi_network_t cur;
+    const int      joined = st == WIFI_CONNECTED && wifi_current(&cur);
+    uint32_t       ink    = UI_TEXT3;
+    if (joined) {
+        net_info_t n;
+        net_info(&n);
+        char ip[16] = "";
+        if (n.up && strcmp(n.driver, "wifi") == 0) {
+            net_format_ip(n.ip, ip, sizeof(ip));
+        }
+        ksnprintf(line, sizeof(line), "Joined to %s%s%s", cur.ssid, ip[0] ? " \xC2\xB7 " : "", ip);
+        ink = UI_TEXT2;
+    } else if (st == WIFI_FAILED) {
+        ksnprintf(line, sizeof(line), "Not joined: %s", reason);
+        ink = 0xff6b6b;
+    } else {
+        ksnprintf(line, sizeof(line), "%s", st == WIFI_OFF        ? "Off"
+                                            : st == WIFI_JOINING  ? reason
+                                            : st == WIFI_SCANNING ? "On \xC2\xB7 looking for networks\xE2\x80\xA6"
+                                                                  : "On \xC2\xB7 not joined");
+    }
+    text_draw_ex(c, face_regular, 12, card.x + 58, card.y + 43, GFX_RGB(ink), line, 0, card.w - 58 - 170);
+    ui_toggle(c, card.x + card.w - 54, card.y + 18, st != WIFI_OFF);
+    if (joined) {
+        ui_button(c, wifi_leave_rect(), "Disconnect", 0, 0);
+    }
+    if (st == WIFI_OFF) {
+        return;
+    }
+    ui_section(c, SIDEBAR_W + 32, 184, "NETWORKS");
+    ui_button(c, wifi_other_rect(), "Other Network\xE2\x80\xA6", 0, 0);
+    if (wifi_n == 0) {
+        text_draw(c, face_regular, 13, SIDEBAR_W + 32, 216, GFX_RGB(UI_TEXT3), "Looking for networks\xE2\x80\xA6");
+    } else {
+        ui_card(c, rect_make(SIDEBAR_W + 32, 192, 512, wifi_n * 30 + 4));
+    }
+    for (int i = 0; i < wifi_n; i++) {
+        const rect_t          r   = wifi_row_rect(i);
+        const wifi_network_t *n   = &wifi_nets[i];
+        const char           *why = wifi_why_not(n->ssid);
+        const int             on  = joined && strcmp(cur.ssid, n->ssid) == 0;
+        if (i == s->wifi_hover && why == NULL) {
+            gfx_rrect(c, r.x + 4, r.y + 2, r.w - 8, r.h - 2, 7, gfx_rgba(UI_INK, 14));
+        }
+        if (i > 0) {
+            gfx_fill(c, r.x + 14, r.y + 1, r.w - 28, 1, gfx_rgba(UI_INK, 18));
+        }
+        const uint32_t nk = why != NULL ? UI_TEXT3 : UI_TEXT;
+        if (on) {
+            ui_glyph(c, GLYPH_CHECK, r.x + 20, r.y + r.h / 2 + 1, 12, GFX_RGB(ui_accent));
+        }
+        text_draw_ex(c, on ? face_bold : face_regular, 13, r.x + 36, r.y + 20, GFX_RGB(nk), n->ssid, 0, 200);
+        char cap[112];
+        if (why != NULL) {
+            ksnprintf(cap, sizeof(cap), "%s \xC2\xB7 channel %d", why, n->channel);
+        } else {
+            ksnprintf(cap, sizeof(cap), "%s, channel %d", n->security == WIFI_SEC_OPEN ? "Open" : "WPA2", n->channel);
+        }
+        text_draw_right(c, face_regular, 11, r.x + r.w - 64, r.y + 19, GFX_RGB(UI_TEXT3), cap);
+        if (n->security != WIFI_SEC_OPEN) {
+            wifi_lock(c, r.x + r.w - 52, r.y + 9, nk);
+        }
+        wifi_glyph(c, r.x + r.w - 24, r.y + r.h / 2 + 6, 14, wifi_arcs(n->rssi), nk);
+    }
+    ui_section(c, SIDEBAR_W + 32, 408, "REMEMBERED");
+    if (wifi_known_n == 0) {
+        text_draw(c, face_regular, 12, SIDEBAR_W + 32, 436, GFX_RGB(UI_TEXT3),
+                  "None yet. A network joined is kept with its key, not its password.");
+    }
+    for (int i = 0; i < wifi_known_n && i < WIFI_KNOWN; i++) {
+        const rect_t r = wifi_known_rect(i);
+        text_draw_ex(c, face_regular, 13, r.x + 4, r.y + 20, GFX_RGB(UI_TEXT), wifi_known_ssid[i], 0, r.w - 100);
+        ui_button(c, wifi_forget_rect(i), "Forget", 0, 0);
+    }
+    if (wifi_known_n > WIFI_KNOWN) {
+        ksnprintf(line, sizeof(line), "and %d more: wifi known, in the terminal", wifi_known_n - WIFI_KNOWN);
+        text_draw(c, face_regular, 12, SIDEBAR_W + 32, wifi_known_rect(WIFI_KNOWN).y + 16, GFX_RGB(UI_TEXT3), line);
+    }
+}
+
+void settings_open_wifi(void)
+{
+    window_t *w = gui_open(&app_settings);
+    if (w != NULL && w->priv != NULL) {
+        S(w)->page = PAGE_WIFI;
+        if (wifi_state(NULL, 0) != WIFI_OFF) {
+            wifi_scan();
+        }
+        gui_redraw(w);
+    }
+}
+
 static void s_draw(window_t *w, canvas_t *c)
 {
     set_t *s = S(w);
@@ -352,6 +516,17 @@ static void s_draw(window_t *w, canvas_t *c)
     ui_sidebar(c, rect_make(0, 0, SIDEBAR_W, w->content->h));
     ui_section(c, 20, 30, "SETTINGS");
     for (int i = 0; i < PAGES; i++) {
+        if (pages[i].icon < 0) {
+            /* Wi-Fi's badge is drawn, not an app's icon: the label where an icon's would be. */
+            const rect_t   r = page_rect(i);
+            text_metrics_t m;
+            text_metrics(face_regular, 13, &m);
+            ui_sidebar_item(c, r, 0, "", i == s->page, i == s->hover_page);
+            wifi_badge(c, r.x + 10, r.y + (r.h - 18) / 2, 18);
+            text_draw_ex(c, i == s->page ? face_bold : face_regular, 13, r.x + 36, r.y + (r.h + m.cap) / 2,
+                         GFX_RGB(i == s->page ? UI_TEXT : UI_TEXT2), pages[i].label, 0, r.w - 42);
+            continue;
+        }
         ui_sidebar_item(c, page_rect(i), pages[i].icon, pages[i].label, i == s->page, i == s->hover_page);
     }
     if (s->page == 0) {
@@ -362,6 +537,8 @@ static void s_draw(window_t *w, canvas_t *c)
         draw_display(c);
     } else if (s->page == PAGE_CLAUDE) {
         draw_claude(c);
+    } else if (s->page == PAGE_WIFI) {
+        draw_wifi(c, s);
     } else {
         draw_system(c);
     }
@@ -499,12 +676,16 @@ static void s_event_inner(window_t *w, const gui_event_t *e)
         return;
     }
     if (e->type == GUI_MOUSE_MOVE || e->type == GUI_LEAVE) {
-        int h = -1;
+        int h = -1, wh = -1;
         for (int i = 0; e->type == GUI_MOUSE_MOVE && i < PAGES; i++) {
             h = rect_contains(page_rect(i), e->x, e->y) ? i : h;
         }
-        if (h != s->hover_page) {
+        for (int i = 0; e->type == GUI_MOUSE_MOVE && s->page == PAGE_WIFI && i < wifi_n; i++) {
+            wh = rect_contains(wifi_row_rect(i), e->x, e->y) ? i : wh;
+        }
+        if (h != s->hover_page || wh != s->wifi_hover) {
             s->hover_page = h;
+            s->wifi_hover = wh;
             gui_redraw(w);
         }
         return;
@@ -517,6 +698,9 @@ static void s_event_inner(window_t *w, const gui_event_t *e)
             s->page = i;
             if (i == PAGE_CLAUDE) {
                 claude_config_load(&claude_cfg);
+            }
+            if (i == PAGE_WIFI && wifi_state(NULL, 0) != WIFI_OFF) {
+                wifi_scan();
             }
             gui_redraw(w);
             return;
@@ -588,6 +772,29 @@ static void s_event_inner(window_t *w, const gui_event_t *e)
             claude_config_save(&claude_cfg);
         }
         gui_redraw(w);
+    } else if (s->page == PAGE_WIFI && wifi_present()) {
+        const int      st   = wifi_state(NULL, 0);
+        const rect_t   card = wifi_card_rect();
+        wifi_network_t cur;
+        if (rect_contains(rect_make(card.x + card.w - 60, card.y, 60, card.h), e->x, e->y)) {
+            wifi_set_power(st == WIFI_OFF);
+        } else if (st == WIFI_CONNECTED && rect_contains(wifi_leave_rect(), e->x, e->y)) {
+            wifi_leave();
+        } else if (st != WIFI_OFF && rect_contains(wifi_other_rect(), e->x, e->y)) {
+            wifi_menu_other();
+        }
+        for (int i = 0; st != WIFI_OFF && i < wifi_n; i++) {
+            const int joined = st == WIFI_CONNECTED && wifi_current(&cur) && strcmp(cur.ssid, wifi_nets[i].ssid) == 0;
+            if (rect_contains(wifi_row_rect(i), e->x, e->y) && !joined) {
+                wifi_menu_choose(&wifi_nets[i]);
+            }
+        }
+        for (int i = 0; st != WIFI_OFF && i < wifi_known_n && i < WIFI_KNOWN; i++) {
+            if (rect_contains(wifi_forget_rect(i), e->x, e->y)) {
+                wifi_forget(wifi_known_ssid[i]);
+            }
+        }
+        gui_redraw(w);
     } else if (s->page == PAGE_DISPLAY) {
         const uint16_t *mw, *mh;
         const int       n = gui_modes(&mw, &mh);
@@ -643,6 +850,7 @@ static void s_open(window_t *w)
     w->priv = kzalloc(sizeof(set_t));
     if (w->priv != NULL) {
         S(w)->hover_page = -1;
+        S(w)->wifi_hover = -1;
     }
 }
 
