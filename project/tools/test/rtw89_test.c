@@ -22,7 +22,9 @@
  *     chip would read it (descriptor, WD page, sequence, address, bytes),
  *     each release report returning its page; firmware commands across
  *     their ring's end; full rings that refuse instead of overwriting;
- *     and received packets of every kind, damaged ones included.
+ *     and received packets of every kind, damaged ones included;
+ *   - the interrupt status, polled: the rings' events counted and never
+ *     fatal, a halted firmware noticed, only Linux's bits cleared.
  *
  *   cc -O1 -Wall -Wextra -I include -DNYRF_RTW89_HOST -o build/rtw89_test tools/test/rtw89_test.c \
  *      kernel/dev/rtw89/cam.c kernel/dev/rtw89/compat.c kernel/dev/rtw89/core.c kernel/dev/rtw89/mac.c \
@@ -237,6 +239,10 @@ void rtw89_sim_write(u32 addr, u32 data, int bytes)
         return;
     if (addr >= 0x10000)
         bb_writes++;
+    if (addr == R_AX_HISR0 || addr == R_AX_PCIE_HISR00 || addr == R_AX_PCIE_HISR10) {
+        regs[addr / 4] &= ~data; /* interrupt status: a one written clears */
+        return;
+    }
     {
         const u32 shift = (addr & 3) * 8;
         const u32 mask = (bytes == 4 ? 0xffffffffu : bytes == 2 ? 0xffffu : 0xffu) << shift;
@@ -795,6 +801,26 @@ static void test_rings(void)
     }
 }
 
+static void test_isr(void)
+{
+    struct rtw89_dev *rtwdev = &rtw89_the_dev;
+
+    printf("the chip's error status:\n");
+    dev_init();
+    regs[R_AX_PCIE_HISR00 / 4] = 0xffffffffu & ~(u32)0x80000000u; /* every PCIe event but none fatal */
+    CHECK(rtw89_pci_check_isr(rtwdev) == 0, "PCIe events taken for a failure");
+    CHECK(rtwdev->pci.rdu == 1, "descriptors running out not counted");
+    CHECK(regs[R_AX_PCIE_HISR00 / 4] == (0x7fffffffu & ~(u32)(B_AX_TXDMA_STUCK_INT_EN | B_AX_RXDMA_INT_EN |
+          B_AX_RXP1DMA_INT_EN | B_AX_RPQDMA_INT_EN | B_AX_RXDMA_STUCK_INT_EN | B_AX_RDU_INT_EN |
+          B_AX_RPQBD_FULL_INT_EN | B_AX_HS0ISR_IND_INT_EN)), "other bits cleared: %08x", regs[R_AX_PCIE_HISR00 / 4]);
+    regs[R_AX_HISR0 / 4] = B_AX_WDT_TIMEOUT_INT_EN;
+    CHECK(rtw89_pci_check_isr(rtwdev) == 0, "the watchdog bit, which Linux masks for this chip, stopped it");
+    regs[R_AX_HISR0 / 4] |= B_AX_HALT_C2H_INT_EN;
+    CHECK(rtw89_pci_check_isr(rtwdev) != 0, "a halted firmware not noticed");
+    CHECK(regs[R_AX_HISR0 / 4] == B_AX_WDT_TIMEOUT_INT_EN, "HISR0 left %08x", regs[R_AX_HISR0 / 4]);
+    printf("  events of the rings counted, not fatal; a halted firmware noticed; only those bits cleared\n");
+}
+
 static void test_rx(void)
 {
     struct rtw89_dev *rtwdev = &rtw89_the_dev;
@@ -908,6 +934,7 @@ int main(int argc, char **argv)
     test_tx_desc();
     test_rings();
     test_rx();
+    test_isr();
     rtw89_pci_free_rings(&rtw89_the_dev);
     CHECK(rx_posted_dropped == 0, "%d packets found the receive ring full", rx_posted_dropped);
     printf("%d checks, %d failed\n", checks, failures);

@@ -2274,12 +2274,20 @@ int rtw89_pci_config_write8(struct rtw89_dev *rtwdev, u16 addr, u8 value)
 
 /* Nothing here takes the chip's interrupts: its masks stay clear, and the
  * poll task reads the status registers instead - Linux's
- * rtw89_pci_recognize_intrs() and the two events its interrupt thread
- * acts on besides the rings: the firmware halting (a "halt C2H", with an
- * error code, the start of Linux's error recovery, which this driver
- * does not have) and the MAC's watchdog. Each is counted and logged, and
- * the poll task stops the radio cleanly on either (rtw89_pci_check_isr
- * returns nonzero). */
+ * rtw89_pci_recognize_intrs(), with the bits its rtw89_pci_config_intr_mask()
+ * enables for this chip, and of the events its interrupt thread acts on
+ * besides the rings, the one an AX chip can raise: the firmware halting
+ * (a "halt C2H", with an error code, the start of Linux's error recovery,
+ * which this driver does not have). That is logged and the poll task
+ * stops the radio cleanly (rtw89_pci_check_isr returns nonzero). Linux
+ * checks the MAC watchdog only in the halt status, where an AX chip's
+ * mask never lets it through, so it is not looked for here either. As
+ * Linux does, only the bits it reads are cleared. */
+#define RTW89_NYRF_INTRS0 (B_AX_TXDMA_STUCK_INT_EN | B_AX_RXDMA_INT_EN | B_AX_RXP1DMA_INT_EN | \
+                           B_AX_RPQDMA_INT_EN | B_AX_RXDMA_STUCK_INT_EN | B_AX_RDU_INT_EN |     \
+                           B_AX_RPQBD_FULL_INT_EN | B_AX_HS0ISR_IND_INT_EN)
+#define RTW89_NYRF_INTRS1 B_AX_HC10ISR_IND_INT_EN
+
 void rtw89_pci_disable_intr_nyrf(struct rtw89_dev *rtwdev)
 {
     rtw89_write32(rtwdev, R_AX_HIMR0, 0);
@@ -2291,15 +2299,17 @@ int rtw89_pci_check_isr(struct rtw89_dev *rtwdev)
 {
     const struct rtw89_pci_gen_def *gen_def = rtwdev->pci_info->gen_def;
     struct rtw89_pci *rtwpci = &rtwdev->pci;
-    u32 halt, isr0, isr1;
+    u32 hisr0, hisr00, halt, isr0, isr1;
 
-    halt = rtw89_read32(rtwdev, R_AX_HISR0);
-    isr0 = rtw89_read32(rtwdev, R_AX_PCIE_HISR00);
-    isr1 = rtw89_read32(rtwdev, R_AX_PCIE_HISR10);
-    if (halt == 0xffffffff && isr0 == 0xffffffff) {
+    hisr0 = rtw89_read32(rtwdev, R_AX_HISR0);
+    hisr00 = rtw89_read32(rtwdev, R_AX_PCIE_HISR00);
+    if (hisr0 == 0xffffffff && hisr00 == 0xffffffff) {
         rtw89_err(rtwdev, "the chip reads all ones: it has gone from the bus\n");
         return -ENODEV;
     }
+    halt = hisr0 & B_AX_HALT_C2H_INT_EN; /* rtwpci->halt_c2h_intrs */
+    isr0 = hisr00 & RTW89_NYRF_INTRS0;
+    isr1 = rtw89_read32(rtwdev, R_AX_PCIE_HISR10) & RTW89_NYRF_INTRS1;
     if (halt)
         rtw89_write32(rtwdev, R_AX_HISR0, halt);
     if (isr0)
@@ -2313,12 +2323,7 @@ int rtw89_pci_check_isr(struct rtw89_dev *rtwdev)
     if (halt & gen_def->isr_halt_c2h) {
         rtwpci->halt_c2h++;
         rtw89_err(rtwdev, "firmware halted: error status %08x (HISR0 %08x)\n",
-              rtw89_mac_get_err_status(rtwdev), halt);
-        return -EIO;
-    }
-    if (isr0 & gen_def->isr_wdt_timeout) {
-        rtwpci->wdt_timeout++;
-        rtw89_err(rtwdev, "MAC watchdog timed out (PCIE_HISR00 %08x)\n", isr0);
+              rtw89_mac_get_err_status(rtwdev), hisr0);
         return -EIO;
     }
     return 0;

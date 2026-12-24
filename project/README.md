@@ -1643,7 +1643,8 @@ the counters since. [`tools/test/rtw89_test.c`](tools/test/rtw89_test.c)
 runs the driver's files on the host against a simulated chip: the
 firmware file and 3000 damaged copies, the tables, the descriptors
 against Linux's bit positions, the rings across their ends, full rings,
-and every kind of received packet - 30028 checks. On the chip itself it
+every kind of received packet, and the polled error status - 30034
+checks. On the chip itself it
 is untested.
 
 **USB storage** ([`usbstore.c`](kernel/dev/usbstore.c)): sticks and USB

@@ -1404,9 +1404,9 @@ int rtw89_cmd_wifihw(int argc, char **argv)
         term_printf("         %-10s %6llu %9llu %9llu %7llu %9u\n", qname[i], cnt, acked, retry, other, busy);
     }
     term_printf("         refused %llu\n", txs.refused);
-    term_printf(C_BOLD "pcie" C_RESET "     RX descriptors ran out %llu times; firmware halts %llu, watchdog %llu; "
+    term_printf(C_BOLD "pcie" C_RESET "     RX descriptors ran out %llu times; firmware halts %llu; "
                 "RX ring errors %llu, release ring errors %llu\n",
-                rtwdev->pci.rdu, rtwdev->pci.halt_c2h, rtwdev->pci.wdt_timeout,
+                rtwdev->pci.rdu, rtwdev->pci.halt_c2h,
                 rtwdev->pci.rx_rings[RTW89_RXCH_RXQ].errors, rtwdev->pci.rx_rings[RTW89_RXCH_RPQ].errors);
     term_printf(C_BOLD "cal" C_RESET "      DACK %s, IQK failures %u, DPK A %s B %s, TSSI mode A %u B %u; thermal "
                 "A %lu B %lu\n",

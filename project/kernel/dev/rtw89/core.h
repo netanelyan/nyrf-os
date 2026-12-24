@@ -359,7 +359,7 @@ struct rtw89_pci {
     struct rtw89_pci_tx_ring tx_rings[RTW89_TXCH_NUM];
     struct rtw89_pci_rx_ring rx_rings[RTW89_RXCH_NUM];
     bool running;
-    u64 rdu, halt_c2h, wdt_timeout;
+    u64 rdu, halt_c2h;
 };
 
 /* -- the rest of the state ----------------------------------------------------------- */
