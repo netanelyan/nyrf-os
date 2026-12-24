@@ -1447,6 +1447,26 @@ registers it leaves, the link, a thousand frames each way across the
 rings' ends, full rings and damaged frames; on the chip itself it is
 untested.
 
+**USB storage** ([`usbstore.c`](kernel/dev/usbstore.c)): sticks and USB
+drives, as disks like the SSD - their partitions read, nyrf's FAT32 on them
+mounted, every write still only inside nyrf's own partitions. Bulk-Only
+Transport with SCSI commands, which almost every stick speaks: a 31-byte
+wrapper, the data in one transfer of up to 64 KiB (sixteen pages physically
+one run, from `pmm_alloc_run()`), and the 13-byte status asked for once the
+data is in - asked for before, QEMU's stick never sends it when the data
+exactly filled its last packet, and Linux goes step by step too. A command
+the device fails is asked about (REQUEST SENSE) and tried again; a device
+that stops answering is given up on, and its disk fails as an unplugged one
+does. **nyrf runs from a stick:** `nyrf-usb.img` is laid out as an install
+is, and when the loader booted a system partition no disk has yet, the
+kernel starts the USB controller early and waits, up to eight seconds, for
+the stick to show itself, then mounts its nyrf-system and nyrf-home -
+the home, `update` and the rollback all on the stick. Tested in QEMU with
+`tools/drive.py --usb=IMG` beside a disk laid out as the laptop's, with its
+own nyrf partitions: the stick's were used, a file outlived a reboot, an
+update went into the stick's slot b, came up and was kept, and the laptop
+disk hashed the same, partition for partition, before and after.
+
 **USB networking** ([`usbnet.c`](kernel/dev/usbnet.c)), the way to a network
 that can be tested today. The xHCI driver offers every device that is
 not a keyboard or a pointer to class drivers, each of its configurations
@@ -2296,6 +2316,7 @@ a calibration error that a 10 ms window cannot.
 | `kernel/dev/xhci.c` | USB: the xHCI controller, keyboards, mice, tablets |
 | `kernel/dev/xhci.c` | USB: the xHCI controller, keyboards, mice, tablets; class drivers' endpoints |
 | `kernel/dev/usbnet.c` | USB network devices: CDC-ECM, CDC-NCM, RNDIS |
+| `kernel/dev/usbstore.c` | USB storage: sticks and drives, Bulk-Only and SCSI, as disks |
 | `kernel/dev/pci.c` | PCI: every function, through the bridges; claims and names, for lspci |
 | `kernel/dev/bootlog.c` | the boot log: COM1 kept, written to `~/.log/boot-N.log` |
 | `kernel/dev/iommu.c` | Intel VT-d, turned off if the firmware left it on |

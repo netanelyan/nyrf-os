@@ -82,6 +82,11 @@ const manifest_file_t *manifest_find(const manifest_t *m, const char *name);
 
 /* At boot, before persist_init(). */
 void sysvol_init(const boot_info_t *bi);
+/* Installed, but the system partition is on no disk found yet - the boot
+ * was from a USB stick, whose disk comes with the USB controller. Then:
+ * once a new disk is there, look again. */
+int  sysvol_missing(void);
+void sysvol_retry(void);
 int  sysvol_installed(void); /* the loader booted a slot of nyrf-system */
 int  sysvol_mounted(void);   /* and that partition is mounted on /system */
 int  sysvol_disk(void);      /* the disk it is on; -1 if none nyrf can reach */

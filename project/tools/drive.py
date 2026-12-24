@@ -150,6 +150,11 @@ class Session:
         elif a.nvme:
             cmd += ["-drive", "file=%s,if=none,id=nv0,format=raw" % os.path.abspath(a.nvme),
                     "-device", "nvme,serial=nyrf0,drive=nv0"]
+        elif getattr(a, "usb", None):
+            # A USB stick, booted from: on its own xHCI controller.
+            cmd += ["-device", "qemu-xhci,id=usbhc",
+                    "-drive", "file=%s,if=none,id=stick,format=raw" % os.path.abspath(a.usb),
+                    "-device", "usb-storage,bus=usbhc.0,drive=stick,bootindex=0"]
         else:
             cmd += ["-drive", "format=raw,file=fat:rw:" + esp]
         if a.home:
@@ -321,6 +326,7 @@ def main():
     ap.add_argument("--esp", default=os.path.join(PROJECT, "build", "esp"),
                     help="directory presented as the boot FAT volume")
     ap.add_argument("--image", help="boot this raw disk image instead of --esp")
+    ap.add_argument("--usb", help="boot this raw disk image as a USB stick")
     ap.add_argument("--nvme", help="boot this raw disk image as an NVMe drive instead of --esp")
     ap.add_argument("--early", action="store_true", help="run the steps from power-on, not from the shell's prompt")
     ap.add_argument("--home", help="a raw disk image attached as the second disk")

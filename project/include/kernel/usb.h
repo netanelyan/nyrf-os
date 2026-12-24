@@ -61,7 +61,7 @@ typedef struct {
     void (*detach)(usb_dev_t *d); /* unplugged: before the controller lets the slot go */
 } usb_class_t;
 
-extern const usb_class_t usbnet_class;
+extern const usb_class_t usbnet_class, usbstore_class;
 
 /* A control transfer on endpoint 0, up to 2048 bytes: 1 if the device did it. */
 int  usb_control(usb_dev_t *d, uint8_t type, uint8_t req, uint16_t value, uint16_t index, uint16_t len, void *buf);

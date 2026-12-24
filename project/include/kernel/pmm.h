@@ -53,6 +53,12 @@ void pmm_reclaim_boot_memory(const boot_info_t *bi);
  * happens. */
 void pmm_free_page(uint64_t phys);
 
+/* pages physically one after another - a power of two up to 64 - starting
+ * at a multiple of their own size, for a device that wants one buffer it
+ * can reach in one go (USB's transfers may not cross 64 KiB). 0 if no such
+ * run is free. Freed a page at a time with pmm_free_page(). */
+uint64_t pmm_alloc_run(int pages);
+
 /* Counts in pages, for logging and for the self-test. */
 uint64_t pmm_free_count(void);
 uint64_t pmm_tracked_count(void);

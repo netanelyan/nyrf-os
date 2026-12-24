@@ -454,8 +454,13 @@ dist-files: $(EFI_APP) $(KERNEL) $(INITRD)
 	$(PYTHON) tools/nyrfimg.py manifest $(DIST)/manifest.txt --version '$(VERSION)' \
 	  $(if $(RELEASE_BASE),--base '$(RELEASE_BASE)') $(DIST_FILES)
 
+# The stick's home: 3 GiB, so the whole image fits a 4 GB stick; empty, it
+# gzips to almost nothing for the release. make dist USB_HOME_MIB=128 for a
+# small one to test with.
+USB_HOME_MIB ?= 3072
+
 dist: dist-files
-	$(PYTHON) tools/nyrfimg.py usb $(DIST)/nyrf-usb.img --dist $(DIST)
+	$(PYTHON) tools/nyrfimg.py usb $(DIST)/nyrf-usb.img --dist $(DIST) --home-mib $(USB_HOME_MIB)
 	cp tools/install-windows.ps1 tools/uninstall-windows.ps1 tools/install-linux.sh ../INSTALL.md $(DIST)/
 	@echo "dist: nyrf $(VERSION) in $(DIST)/"
 

@@ -271,6 +271,35 @@ uint64_t pmm_alloc_page(void)
     return phys;
 }
 
+uint64_t pmm_alloc_run(int pages)
+{
+    if (pages < 1 || pages > 64 || (pages & (pages - 1)) != 0) {
+        return 0;
+    }
+    /* A run aligned to its size lies within one word of the bitmap: look
+     * at each aligned slice of each word for all zeros. */
+    const uint64_t mask = pages == 64 ? ~0ULL : ((1ULL << pages) - 1);
+    uint64_t       phys = 0;
+    sched_preempt_disable();
+    for (uint64_t w = 0; w < bitmap_words && phys == 0; w++) {
+        if (bitmap[w] == ~0ULL) {
+            continue;
+        }
+        for (int at = 0; at < 64; at += pages) {
+            if (((bitmap[w] >> at) & mask) == 0) {
+                const uint64_t first = w * 64 + (uint64_t)at;
+                for (int i = 0; i < pages; i++) {
+                    mark_used(first + (uint64_t)i);
+                }
+                phys = first << PMM_PAGE_SHIFT;
+                break;
+            }
+        }
+    }
+    sched_preempt_enable();
+    return phys;
+}
+
 void pmm_free_page(uint64_t phys)
 {
     const uint64_t page = phys >> PMM_PAGE_SHIFT;
