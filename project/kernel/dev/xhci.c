@@ -13,6 +13,14 @@
  *   mouse     boot protocol: buttons and movement, added up into a position
  *   tablet    absolute (QEMU's usb-tablet): buttons, x and y of 32767, wheel
  *
+ * A keyboard's media keys are not in its boot reports but on a second HID
+ * interface of the same device, in the consumer page (0x0C): its report
+ * descriptor is read and parsed (hid.c), its endpoint added to the slot,
+ * and mute, the volume, play or pause, stop, previous, next and the
+ * brightness become the input queue's media keys (input.h). A boot
+ * report's own volume keys (usages 0x7F to 0x81, which few send) become
+ * the 0xE0 scancodes the PS/2 decoder knows them by.
+ *
  * Devices may come and go: a port's change event sets one up, or lets it
  * go, while the system runs. Polled, like the disk and the network card -
  * a task looks at the event ring every 2 ms. One command ring, one event
@@ -33,6 +41,8 @@
 #include <kernel/cpu.h>
 #include <kernel/disk.h>
 #include <kernel/fmt.h>
+#include <kernel/heap.h>
+#include <kernel/hid.h>
 #include <kernel/input.h>
 #include <kernel/pci.h>
 #include <kernel/pmm.h>
@@ -107,6 +117,13 @@ struct usb_dev {
     int                neps;
     char               what[32];
     int                fails; /* transfers that failed: logged at first, then rarely */
+    /* A keyboard's media keys, on an interface of their own: its endpoint,
+     * the consumer page's fields, and the usages held. */
+    int                cdci, cmps, cuses_ids, ncons, nheld;
+    ring_t             cep;
+    hid_field_t        cons[4];
+    uint16_t           held[8];
+    uint8_t            held_id[8];
 };
 
 /* The class drivers, in the order they are asked. */
@@ -213,6 +230,7 @@ static int next_event(trb_t *out)
 }
 
 static void handle_report(usb_dev_t *d, const trb_t *e);
+static void consumer_report(usb_dev_t *d, const trb_t *e);
 
 static volatile uint32_t *ctx(uint64_t phys, int index);
 
@@ -262,6 +280,8 @@ static void dispatch(const trb_t *e)
                 }
             } else if (d->kind != HID_NONE && d->dci == dci) {
                 handle_report(d, e);
+            } else if (d->kind == HID_KEYBOARD && d->cdci != 0 && d->cdci == dci) {
+                consumer_report(d, e);
             }
         }
     } else if (trb_type(e) == TRB_PORT_CHANGE) {
@@ -354,7 +374,7 @@ static int control(usb_dev_t *d, uint8_t type, uint8_t req, uint16_t value, uint
 /* -- keys and pointers ---------------------------------------------------------------------- */
 
 /* HID usage to PS/2 set-1 scancode; 0x1xx means an 0xE0 prefix. */
-static const uint16_t usage_to_set1[0x68] = {
+static const uint16_t usage_to_set1[0x82] = {
     [0x04] = 0x1E, [0x05] = 0x30, [0x06] = 0x2E, [0x07] = 0x20, [0x08] = 0x12, [0x09] = 0x21, [0x0A] = 0x22,
     [0x0B] = 0x23, [0x0C] = 0x17, [0x0D] = 0x24, [0x0E] = 0x25, [0x0F] = 0x26, [0x10] = 0x32, [0x11] = 0x31,
     [0x12] = 0x18, [0x13] = 0x19, [0x14] = 0x10, [0x15] = 0x13, [0x16] = 0x1F, [0x17] = 0x14, [0x18] = 0x16,
@@ -369,6 +389,7 @@ static const uint16_t usage_to_set1[0x68] = {
     [0x51] = 0x150, [0x52] = 0x148, [0x53] = 0x45, [0x54] = 0x135, [0x55] = 0x37, [0x56] = 0x4A, [0x57] = 0x4E,
     [0x58] = 0x11C, [0x59] = 0x4F, [0x5A] = 0x50, [0x5B] = 0x51, [0x5C] = 0x4B, [0x5D] = 0x4C, [0x5E] = 0x4D,
     [0x5F] = 0x47, [0x60] = 0x48, [0x61] = 0x49, [0x62] = 0x52, [0x63] = 0x53, [0x64] = 0x56,
+    [0x7F] = 0x120, [0x80] = 0x130, [0x81] = 0x12E, /* mute, louder, quieter */
 };
 /* The modifier byte, bit by bit: left Ctrl, Shift, Alt, GUI, then the right ones. */
 static const uint16_t modifier_set1[8] = { 0x1D, 0x2A, 0x38, 0x15B, 0x11D, 0x36, 0x138, 0x15C };
@@ -455,6 +476,110 @@ static void pointer(int abs, const uint8_t *r, int len)
     input_push_mouse(mouse_x, mouse_y, r[0] & 7, wheel, rdtsc());
 }
 
+/* A consumer control usage as the input queue's media key; 0 if none. */
+static uint16_t consumer_key(uint16_t usage)
+{
+    switch (usage) {
+    case 0xE2: return KEY_MUTE;
+    case 0xE9: return KEY_VOLUME_UP;
+    case 0xEA: return KEY_VOLUME_DOWN;
+    case 0xCD: case 0xB0: case 0xB1: return KEY_PLAY; /* play or pause; play; pause */
+    case 0xB7: return KEY_STOP;
+    case 0xB6: return KEY_PREVIOUS;
+    case 0xB5: return KEY_NEXT;
+    case 0x6F: return KEY_BRIGHTNESS_UP;
+    case 0x70: return KEY_BRIGHTNESS_DOWN;
+    default: return 0;
+    }
+}
+
+static void consumer_push(uint16_t usage, int pressed)
+{
+    const uint16_t key = consumer_key(usage);
+    static int     said;
+    if (key == 0) {
+        if (pressed && said < 8) {
+            klog("[usb]   consumer usage %03x: nothing takes it\n", usage);
+            said++;
+        }
+        return;
+    }
+    const uint64_t flags = irq_save(); /* the input queue's producers do not interleave */
+    input_push(key, pressed, INPUT_SOURCE_KEYBOARD, rdtsc());
+    irq_restore(flags);
+}
+
+static void queue_consumer(usb_dev_t *d)
+{
+    ring_push(&d->cep, d->buf_phys + 3072, (uint32_t)d->cmps, ((uint32_t)TRB_NORMAL << 10) | (1u << 5) | (1u << 2));
+    doorbell(d->slot, d->cdci);
+}
+
+/* A report of the media keys' interface: the usages it holds, against
+ * those the last report of its ID held. */
+static void consumer_report(usb_dev_t *d, const trb_t *e)
+{
+    const int cc = (int)(e->status >> 24);
+    if (cc == CC_STALL) {
+        unstall(d, &d->cep, d->cdci);
+        queue_consumer(d);
+        return;
+    }
+    if (cc != CC_SUCCESS && cc != CC_SHORT) {
+        return;
+    }
+    const uint8_t *r   = d->buf + 3072;
+    const int      len = d->cmps - (int)(e->status & 0xFFFFFF);
+    const int      id  = d->cuses_ids && len > 0 ? r[0] : 0;
+    const uint8_t *data = d->cuses_ids ? r + 1 : r;
+    const size_t   n    = (size_t)(len - (d->cuses_ids ? 1 : 0) > 0 ? len - (d->cuses_ids ? 1 : 0) : 0);
+    uint16_t       now[8];
+    int            nn = 0, ours = 0;
+    for (int i = 0; i < d->ncons; i++) {
+        const hid_field_t *f = &d->cons[i];
+        if (f->report_id != id) {
+            continue;
+        }
+        ours = 1;
+        for (int k = 0; k < f->count && nn < 8; k++) {
+            const int32_t v = hid_get(f, data, n, k);
+            if (f->flags & HID_VARIABLE) {
+                if (v != 0) {
+                    now[nn++] = f->usage; /* one usage a bit */
+                }
+            } else if (v >= f->min && v <= f->max && f->usage + (v - f->min) != 0) {
+                now[nn++] = (uint16_t)(f->usage + (v - f->min)); /* an array: each element a usage's index */
+            }
+        }
+    }
+    if (ours) {
+        for (int i = 0; i < d->nheld;) { /* let go: held under this ID, and not in this report */
+            int still = d->held_id[i] != id;
+            for (int k = 0; k < nn && !still; k++) {
+                still = now[k] == d->held[i];
+            }
+            if (!still) {
+                consumer_push(d->held[i], 0);
+                d->held[i] = d->held[d->nheld - 1], d->held_id[i] = d->held_id[d->nheld - 1];
+                d->nheld--;
+            } else {
+                i++;
+            }
+        }
+        for (int k = 0; k < nn; k++) { /* pressed: in this report, not held before */
+            int was = 0;
+            for (int i = 0; i < d->nheld && !was; i++) {
+                was = d->held[i] == now[k] && d->held_id[i] == id;
+            }
+            if (!was && d->nheld < 8) {
+                d->held[d->nheld] = now[k], d->held_id[d->nheld] = (uint8_t)id, d->nheld++;
+                consumer_push(now[k], 1);
+            }
+        }
+    }
+    queue_consumer(d);
+}
+
 static void queue_report(usb_dev_t *d)
 {
     ring_push(&d->ep, d->buf_phys + 2048, (uint32_t)d->mps,
@@ -515,7 +640,11 @@ static void release_slot(usb_dev_t *d)
     const int      slot  = d->slot;
     d->slot              = 0;
     d->neps              = 0;
+    d->cdci              = 0;
     irq_restore(flags);
+    for (; d->nheld > 0; d->nheld--) {
+        consumer_push(d->held[d->nheld - 1], 0); /* whatever media key was held, let go */
+    }
     command(0, ((uint32_t)TRB_DISABLE_SLOT << 10) | ((uint32_t)slot << 24), NULL);
     dcbaa[slot] = 0;
     d->kind     = HID_NONE;
@@ -731,6 +860,29 @@ static int setup_class(usb_dev_t *d, int nconf, int total0)
 }
 
 /* A device that has just appeared on a port, set up: 1 if it is one of ours. */
+/* An interrupt IN endpoint's context, in the input context, its ring
+ * given. The polling interval, as 2^n x 125 us: full and low speed give
+ * milliseconds, high and super speed the exponent plus one. */
+static void interrupt_in(usb_dev_t *d, int dci, const ring_t *r, int mps, int interval)
+{
+    int exp = 3;
+    if (d->speed <= 2) {
+        while (exp < 10 && (1 << (exp + 1)) <= interval * 8) {
+            exp++;
+        }
+    } else {
+        exp = interval > 0 ? interval - 1 : 0;
+    }
+    volatile uint32_t *ep = ctx(d->in_phys, dci + 1);
+    ep[0]                 = (uint32_t)exp << 16;
+    ep[1]                 = (3u << 1) | (7u << 3) | ((uint32_t)mps << 16); /* 3 retries, interrupt IN */
+    ep[2]                 = (uint32_t)r->phys | 1;
+    ep[3]                 = (uint32_t)(r->phys >> 32);
+    ep[4]                 = (uint32_t)mps | ((uint32_t)mps << 16);
+}
+
+static void media_keys(usb_dev_t *d, int iface, int ep_addr, int mps, int interval, int rlen);
+
 static int setup_device(int port)
 {
     usb_dev_t *d = NULL;
@@ -816,10 +968,16 @@ static int setup_device(int port)
      * interrupt IN endpoint. Boot keyboards and mice say so (subclass 1);
      * QEMU's tablet says nothing, and is known by name. */
     int iface = -1, kind = HID_NONE, chosen = 0, ep_addr = 0, interval = 10, mps = 8;
+    int c_iface = -1, c_ep = 0, c_mps = 8, c_interval = 10, c_rlen = 0, in_c = 0; /* the media keys' */
     for (int at = 0; at + 2 <= total && cfg[at] >= 2; at += cfg[at]) {
         const uint8_t t = cfg[at + 1];
         if (t == 4 && at + 9 <= total) {
             chosen = 0;
+            in_c   = 0;
+            if (kind == HID_KEYBOARD && cfg[at + 5] == 3 && cfg[at + 3] == 0 && c_iface < 0) {
+                c_iface = cfg[at + 2]; /* another HID interface after the keyboard's */
+                in_c    = 1;
+            }
             if (kind == HID_NONE && cfg[at + 5] == 3) {
                 const uint8_t sub = cfg[at + 6], proto = cfg[at + 7];
                 kind = strstr(d->name, "Tablet") != NULL || (sub == 0 && d->vendor == 0x0627) ? HID_TABLET
@@ -836,6 +994,12 @@ static int setup_device(int port)
             ep_addr  = cfg[at + 2];
             mps      = cfg[at + 4] | (cfg[at + 5] & 7) << 8;
             interval = cfg[at + 6];
+        } else if (t == 0x21 && at + 9 <= total && in_c && cfg[at + 6] == 0x22) {
+            c_rlen = cfg[at + 7] | cfg[at + 8] << 8; /* its report descriptor's length */
+        } else if (t == 5 && at + 7 <= total && in_c && c_ep == 0 && (cfg[at + 2] & 0x80) && (cfg[at + 3] & 3) == 3) {
+            c_ep       = cfg[at + 2];
+            c_mps      = cfg[at + 4] | (cfg[at + 5] & 7) << 8;
+            c_interval = cfg[at + 6];
         }
     }
     if (kind == HID_NONE || ep_addr == 0) {
@@ -861,28 +1025,16 @@ static int setup_device(int port)
     slot_cx               = ctx(d->in_phys, 1);
     slot_cx[0]            = ((uint32_t)d->dci << 27) | ((uint32_t)speed << 20);
     slot_cx[1]            = (uint32_t)port << 16;
-    /* The polling interval, as 2^n x 125 us: full and low speed give
-     * milliseconds, high and super speed the exponent plus one. */
-    int exp = 3;
-    if (speed <= 2) {
-        while (exp < 10 && (1 << (exp + 1)) <= interval * 8) {
-            exp++;
-        }
-    } else {
-        exp = interval > 0 ? interval - 1 : 0;
-    }
-    volatile uint32_t *ep = ctx(d->in_phys, d->dci + 1);
-    ep[0]                 = (uint32_t)exp << 16;
-    ep[1]                 = (3u << 1) | (7u << 3) | ((uint32_t)d->mps << 16); /* 3 retries, interrupt IN */
-    ep[2]                 = (uint32_t)d->ep.phys | 1;
-    ep[3]                 = (uint32_t)(d->ep.phys >> 32);
-    ep[4]                 = (uint32_t)d->mps | ((uint32_t)d->mps << 16);
+    interrupt_in(d, d->dci, &d->ep, d->mps, interval);
     if (command(d->in_phys, ((uint32_t)TRB_CONFIGURE << 10) | ((uint32_t)slot << 24), NULL) != CC_SUCCESS) {
         release_slot(d);
         return 0;
     }
     d->kind = kind;
     queue_report(d);
+    if (kind == HID_KEYBOARD && c_iface >= 0 && c_ep != 0 && c_rlen > 0) {
+        media_keys(d, c_iface, c_ep, c_mps, c_interval, c_rlen);
+    }
     char id[16];
     ksnprintf(id, sizeof(id), "%04x:%04x", d->vendor, d->product);
     klog("[usb]   port %u: %s, %s (%s)\n", (unsigned)port, kind_name(d), d->name[0] ? d->name : "no name",
@@ -898,6 +1050,55 @@ static usb_dev_t *on_port(int port)
         }
     }
     return NULL;
+}
+
+/* A keyboard's media keys: the interface's report descriptor read and its
+ * consumer page found, then its endpoint added to the slot - the keyboard
+ * keeps working whatever goes wrong here. */
+static void media_keys(usb_dev_t *d, int iface, int ep_addr, int mps, int interval, int rlen)
+{
+    d->ncons = d->nheld = d->cdci = 0;
+    if (rlen > 1024) {
+        return;
+    }
+    uint8_t    *rd = kmalloc((size_t)rlen);
+    hid_desc_t *h  = kzalloc(sizeof(hid_desc_t));
+    if (rd != NULL && h != NULL && control(d, 0x81, 6, 0x2200, (uint16_t)iface, (uint16_t)rlen, rd)) {
+        hid_parse(rd, (size_t)rlen, h);
+        for (int i = 0; i < h->nfields && d->ncons < 4; i++) {
+            const hid_field_t *f = &h->field[i];
+            if (f->type == HID_INPUT && f->page == HID_PAGE_CONSUMER && f->app_page == HID_PAGE_CONSUMER) {
+                d->cons[d->ncons++] = *f;
+            }
+        }
+        d->cuses_ids = h->uses_ids;
+    }
+    kfree(rd);
+    kfree(h);
+    if (d->ncons == 0) {
+        return; /* not media keys: a touchpad's, a vendor's */
+    }
+    control(d, 0x21, 0x0A, 0, (uint16_t)iface, 0, NULL); /* SET_IDLE */
+    const int dci = (ep_addr & 0x0F) * 2 + 1;
+    d->cmps       = mps > 64 ? 64 : mps < 8 ? 8 : mps;
+    if (dci == d->dci || !ring_init(&d->cep)) {
+        return;
+    }
+    /* The slot, its last endpoint now perhaps this one, and the endpoint. */
+    memset(phys_to_virt(d->in_phys), 0, 4096);
+    ctx(d->in_phys, 0)[1]       = 1u | (1u << dci);
+    volatile uint32_t *slot_cx = ctx(d->in_phys, 1);
+    slot_cx[0]                  = ((uint32_t)(dci > d->dci ? dci : d->dci) << 27) | ((uint32_t)d->speed << 20);
+    slot_cx[1]                  = (uint32_t)d->port << 16;
+    interrupt_in(d, dci, &d->cep, d->cmps, interval);
+    if (command(d->in_phys, ((uint32_t)TRB_CONFIGURE << 10) | ((uint32_t)d->slot << 24), NULL) != CC_SUCCESS) {
+        klog("[usb]   port %u: its media keys' endpoint was refused\n", (unsigned)d->port);
+        return;
+    }
+    d->cdci = dci;
+    queue_consumer(d);
+    klog("[usb]   port %u: and its media keys, interface %d (%d consumer field%s)\n", (unsigned)d->port, iface, d->ncons,
+         d->ncons == 1 ? "" : "s");
 }
 
 /* A port whose state changed: a device plugged in, or pulled out. */

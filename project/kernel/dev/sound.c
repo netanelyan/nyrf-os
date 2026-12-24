@@ -18,7 +18,16 @@
  * A laptop's codec has the speakers on one pin and the headphone jack on
  * another; both are driven, the speakers through their external amplifier
  * (EAPD), and the sound task looks at the jack twice a second: with
- * headphones in, the speakers go quiet. */
+ * headphones in, the speakers go quiet.
+ *
+ * The volume. A level from 0 to 100, heard as its square - a slider's
+ * half way is a quarter of the loudness, -12 dB, as a person hears it
+ * rather than as the samples count - scaled in the mixer, which works on
+ * any card. Muted, the mixer gives silence, and the codec's converters are
+ * muted too (their output amplifiers' mute bit), so not even the noise of
+ * the amplifier is left; the sound task sends those verbs, as it is the
+ * one that talks to the codec, and the level is kept for when the mute
+ * ends. */
 
 #include <kernel/bootlog.h>
 #include <kernel/cpu.h>
@@ -47,7 +56,11 @@ static volatile uint8_t *sd;              /* the output stream's registers */
 static int16_t          *ring_page[PAGES];
 static int               present;
 static char              describe_text[112] = "no sound card";
-static int               volume = 70;
+static int               volume = 75;     /* 0..100, kept under a mute */
+static volatile int      muted;
+static volatile int32_t  gain = 75 * 75 * 65536 / 10000; /* what the mixer multiplies by: 1/65536 */
+static int               amp_muted;       /* what the codec's converters were told */
+static int               dacs[2], dac_codec[2], dac_gain[2], ndacs;
 /* A laptop's two outputs: the speaker pin, and the headphone pin whose
  * jack is watched; 0 when there is no such pair. */
 static int               out_codec, speaker_pin, headphone_pin, headphones_in = -1;
@@ -141,8 +154,11 @@ static int route(int codec, int pin, uint32_t pinctl)
     verb(codec, dac, 0x706, 1 << 4, 0); /* stream 1, channel 0 */
     verb(codec, dac, 0x2, 0x0011, 1);   /* 48 kHz, 16 bits, two channels */
     const uint32_t amp  = param(codec, dac, 0x12);
-    const uint32_t gain = amp & 0x7F;   /* 0 dB */
-    verb(codec, dac, 0x3, 0xB000 | gain, 1);
+    const uint32_t zero = amp & 0x7F;   /* 0 dB */
+    verb(codec, dac, 0x3, 0xB000 | zero, 1);
+    if (ndacs < 2) {
+        dacs[ndacs] = dac, dac_codec[ndacs] = codec, dac_gain[ndacs] = (int)zero, ndacs++; /* for the mute */
+    }
     return dac;
 }
 
@@ -386,14 +402,51 @@ void sound_tone(int hz, int ms)
     start_voice(c.pcm, c.frames, c.pcm);
 }
 
+static void set_gain(void)
+{
+    gain = muted ? 0 : (int32_t)((int64_t)volume * volume * 65536 / 10000);
+}
+
 void sound_set_volume(int percent)
 {
     volume = percent < 0 ? 0 : percent > 100 ? 100 : percent;
+    muted  = 0; /* a level chosen is a level heard */
+    set_gain();
 }
 
 int sound_volume(void)
 {
+    return muted ? 0 : volume;
+}
+
+int sound_level(void)
+{
     return volume;
+}
+
+void sound_set_muted(int on)
+{
+    muted = on != 0;
+    set_gain();
+}
+
+int sound_muted(void)
+{
+    return muted;
+}
+
+/* The converters' output amplifiers muted, or not, as the mute is: from
+ * the sound task, which owns the codec. */
+static void apply_mute(void)
+{
+    const int want = muted || volume == 0;
+    if (want == amp_muted) {
+        return;
+    }
+    for (int i = 0; i < ndacs; i++) {
+        verb(dac_codec[i], dacs[i], 0x3, 0xB000 | (want ? 0x80u : 0u) | (uint32_t)dac_gain[i], 1);
+    }
+    amp_muted = want;
 }
 
 int sound_available(void)
@@ -521,8 +574,8 @@ static void mix(uint32_t from, uint32_t to)
             stream_played++;
         }
         sched_preempt_enable();
-        l = l * volume / 100;
-        r = r * volume / 100;
+        l = (int32_t)((int64_t)l * gain / 65536);
+        r = (int32_t)((int64_t)r * gain / 65536);
         l = l > 32767 ? 32767 : l < -32768 ? -32768 : l;
         r = r > 32767 ? 32767 : r < -32768 ? -32768 : r;
         int16_t *page = ring_page[f / 1024];
@@ -544,6 +597,7 @@ static void sound_main(void *arg)
         if (headphone_pin != 0 && pass % 100 == 0) {
             watch_jack(); /* twice a second */
         }
+        apply_mute();
         const uint32_t pos  = lpib() / 4;
         const uint32_t want = (pos + LEAD) % FRAMES;
         /* From what is written to LEAD past the card - unless the card has got ahead of us. */
