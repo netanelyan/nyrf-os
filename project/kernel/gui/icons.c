@@ -289,6 +289,24 @@ static void render(canvas_t *c, int id, int x, int y, int size)
         path_fill(c, &p, gfx_rgba(0xFFFFFF, 245));
         break;
     }
+    case ICON_CLOCK: {
+        base(c, x, y, size, 0x3a3f4d, 0x121419);
+        /* A face, its quarters marked, ten past ten. */
+        const int32_t cx = U(32) + FX(x), cy = U(32) + FX(y);
+        gfx_circle(c, cx, cy, U(21), GFX_RGB(0xf4f6fa));
+        path_stroke(&p, cx, cy - U(18), cx, cy - U(15), U(2));
+        path_stroke(&p, cx, cy + U(15), cx, cy + U(18), U(2));
+        path_stroke(&p, cx - U(18), cy, cx - U(15), cy, U(2));
+        path_stroke(&p, cx + U(15), cy, cx + U(18), cy, U(2));
+        path_stroke(&p, cx, cy, cx - U(9), cy - U(5), U(3));
+        path_stroke(&p, cx, cy, cx + U(9), cy - U(11), U(2) + 64);
+        path_fill(c, &p, GFX_RGB(0x1d2027));
+        path_init(&p, segs, 4096);
+        path_stroke(&p, cx - U(4), cy + U(5), cx + U(7), cy - U(9), U(1));
+        path_fill(c, &p, GFX_RGB(0xff8a3d));
+        gfx_circle(c, cx, cy, U(2), GFX_RGB(0xff8a3d));
+        break;
+    }
     case ICON_PICTURE: {
         /* A picture in a list: the print alone. */
         path_rrect(&p, U(7) + FX(x), U(12) + FX(y), U(50), U(40), U(5));

@@ -186,7 +186,7 @@ static int cmd_bigclock(int argc, char **argv)
     int last_second = -1;
     for (;;) {
         rtc_time_t t;
-        timer_walltime(&t);
+        timer_localtime(&t);
         if ((int)t.second != last_second) {
             last_second = (int)t.second;
 

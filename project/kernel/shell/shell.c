@@ -912,7 +912,7 @@ void nysh_status_update(void)
 static void status_right(pl_t *r, char *right, size_t cap, int level, int ntasks, uint64_t load)
 {
     rtc_time_t wall;
-    timer_walltime(&wall);
+    timer_localtime(&wall);
 
     /* The CPU history, each bar in the colour of its own load. */
     static char spark[320];

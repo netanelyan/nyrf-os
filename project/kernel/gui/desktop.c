@@ -416,8 +416,8 @@ void desktop_glass(canvas_t *c, rect_t r, int radius, uint32_t tint)
 #define DOCK_RADIUS 22
 #define DOCK_LIFT   14 /* how far a hovered icon rises */
 
-static const app_t *const pinned[] = { &app_terminal, &app_web, &app_files, &app_music, &app_weather, &app_monitor,
-                                        &app_settings, &app_calc, &app_comet, &app_about };
+static const app_t *const pinned[] = { &app_terminal, &app_web, &app_files, &app_music, &app_weather, &app_clock,
+                                        &app_monitor, &app_settings, &app_calc, &app_comet, &app_about };
 #define PINNED   ((int)(sizeof(pinned) / sizeof(pinned[0])))
 #define DOCK_MAX 14
 #define DOCK_SEP 16 /* the room a separator takes, before apps not kept there */
@@ -635,7 +635,7 @@ static void topbar_paint(canvas_t *c)
 
     /* Middle: the date and the time. */
     rtc_time_t t;
-    timer_walltime(&t);
+    timer_localtime(&t);
     char date[32], clock[8];
     ksnprintf(date, sizeof(date), "%s %u %s", day_short[weekday(t.year, t.month, t.day)], (unsigned)t.day,
               month_short[(t.month + 11) % 12]);
@@ -696,15 +696,23 @@ static struct {
     char     title[48], body[96];
     uint64_t t0;
     int      on;
+    int      held; /* an alarm's: it stays while the alarm rings */
 } toast;
+
+void gui_notify_held(const char *title, const char *body)
+{
+    gui_notify(title, body);
+    toast.held = 1;
+}
 
 void gui_notify(const char *title, const char *body)
 {
     sound_play(SFX_CHIME);
     ksnprintf(toast.title, sizeof(toast.title), "%s", title);
     ksnprintf(toast.body, sizeof(toast.body), "%s", body);
-    toast.t0 = gui_now_ms();
-    toast.on = 1;
+    toast.t0   = gui_now_ms();
+    toast.on   = 1;
+    toast.held = 0;
     input_gui_wake();
 }
 
@@ -783,7 +791,7 @@ static void cal_show(int on)
 {
     if (on && !cal_open) {
         rtc_time_t t;
-        timer_walltime(&t);
+        timer_localtime(&t);
         cal_year  = t.year;
         cal_month = t.month;
     }
@@ -813,7 +821,7 @@ static void cal_paint(canvas_t *c)
         text_draw_centered(c, face_bold, 11, x0 + i * cell + cell / 2, y0, GFX_RGB(i >= 5 ? UI_TEXT3 : UI_TEXT2), wd[i]);
     }
     rtc_time_t now;
-    timer_walltime(&now);
+    timer_localtime(&now);
     const int first = (weekday(cal_year, cal_month, 1) + 6) % 7; /* Monday first */
     for (int d = 1; d <= days_in(cal_year, cal_month); d++) {
         const int  k = first + d - 1;
@@ -1200,8 +1208,18 @@ void desktop_context_menu(int x, int y)
 
 /* -- the parts together -------------------------------------------------------------------------- */
 
+void desktop_time_changed(void)
+{
+    shown_minute = -1;
+    gui_damage_top(rect_make(0, 0, scr_w, TOPBAR_H));
+    if (cal_open) {
+        gui_damage_top(rect_inset(cal_rect(), -30));
+    }
+}
+
 void desktop_init(void)
 {
+    alarms_load();
     wall       = surface_new(scr_w, scr_h);
     wall_glass = surface_new((scr_w + 7) / 8, (scr_h + 7) / 8);
     int picture = 0;
@@ -1391,6 +1409,7 @@ int desktop_mouse(int x, int y, uint8_t buttons, uint8_t down, uint8_t up, int w
     if (toast.on && rect_contains(toast_rect(gui_now_ms()), x, y)) {
         if (down & MOUSE_LEFT) {
             toast.t0 = gui_now_ms() - 4300; /* dismissed: out it goes */
+            alarms_silence();                /* and an alarm's ringing with it */
         }
         return 1;
     }
@@ -1460,6 +1479,13 @@ uint64_t desktop_tick(uint64_t now)
     }
 
     /* The toast slides. */
+    if (toast.on && toast.held) {
+        if (alarms_ringing()) {
+            toast.t0 = now - toast.t0 > 1000 ? now - 1000 : toast.t0; /* in, and held there */
+        } else {
+            toast.held = 0;
+        }
+    }
     if (toast.on) {
         const uint64_t age = now - toast.t0;
         gui_damage_top(rect_inset(rect_make(scr_w - TOAST_W - 30, TOPBAR_H + 10, TOAST_W + 30, TOAST_H), -24));
@@ -1482,14 +1508,15 @@ uint64_t desktop_tick(uint64_t now)
         cpu_last_ticks           = ticks;
         cpu_last_idle            = idle;
         gui_damage_top(rect_make(scr_w - 520, 0, 520, TOPBAR_H));
+        alarms_tick();
         if (cc_open) {
             gui_damage_top(rect_inset(cc_rect(), -30));
         }
     }
     rtc_time_t t;
-    timer_walltime(&t);
-    if (t.minute != shown_minute) {
-        shown_minute = t.minute;
+    timer_localtime(&t);
+    if (t.hour * 60 + t.minute != shown_minute) {
+        shown_minute = t.hour * 60 + t.minute;
         gui_damage_top(rect_make(scr_w / 2 - 120, 0, 240, TOPBAR_H));
     }
     const uint64_t to_second = 1000 - (ticks - cpu_last_ticks) * 1000 / timer_ms_to_ticks(1000);

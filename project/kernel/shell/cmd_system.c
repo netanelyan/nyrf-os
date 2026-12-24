@@ -10,6 +10,7 @@
 #include <kernel/string.h>
 #include <kernel/terminal.h>
 #include <kernel/usb.h>
+#include <kernel/vfs.h>
 #include <kernel/smp.h>
 
 /* -- CPUID ------------------------------------------------------------------- */
@@ -67,9 +68,34 @@ static int cmd_date(int argc, char **argv)
     (void)argc;
     (void)argv;
     rtc_time_t t;
-    timer_walltime(&t);
-    term_printf(C_BOLD "%02u:%02u:%02u" C_RESET "  %u %s %u " C_GREY "UTC" C_RESET "\n", t.hour, t.minute,
-                t.second, t.day, month_names[(t.month + 11) % 12], t.year);
+    timer_localtime(&t);
+    char zone[16];
+    timer_zone_name(timer_zone(), zone, sizeof(zone));
+    term_printf(C_BOLD "%02u:%02u:%02u" C_RESET "  %u %s %u " C_GREY "%s" C_RESET "\n", t.hour, t.minute,
+                t.second, t.day, month_names[(t.month + 11) % 12], t.year, zone);
+    return 0;
+}
+
+static int cmd_timezone(int argc, char **argv)
+{
+    char zone[16];
+    if (argc >= 2) {
+        int m;
+        if (!timer_zone_parse(argv[1], &m)) {
+            term_printf(C_RED "timezone: %s: not a zone" C_RESET C_GREY "   e.g. UTC+2, UTC-5, UTC+5:30, UTC" C_RESET "\n",
+                        argv[1]);
+            return 2;
+        }
+        timer_set_zone(m);
+        if (timer_zone_save() != VFS_OK) {
+            term_puts(C_RED "timezone: could not keep it in ~/.config/timezone" C_RESET "\n");
+        }
+    }
+    timer_zone_name(timer_zone(), zone, sizeof(zone));
+    rtc_time_t t;
+    timer_localtime(&t);
+    term_printf(C_BOLD "%s" C_RESET "  " C_GREY "it is %02u:%02u here; daylight saving is not followed" C_RESET "\n", zone,
+                t.hour, t.minute);
     return 0;
 }
 
@@ -330,7 +356,7 @@ static int cmd_cal(int argc, char **argv)
     (void)argc;
     (void)argv;
     rtc_time_t now;
-    timer_walltime(&now);
+    timer_localtime(&now);
     const int y = now.year, m = now.month;
 
     char title[40];
@@ -364,6 +390,7 @@ const command_t cmds_system[] = {
     { "uptime", "",  "time since boot, ticks, switches, load",     "system", cmd_uptime, NULL, 0 },
     { "date",   "",  "the wall clock (RTC at boot + uptime)",      "system", cmd_date, NULL, 0 },
     { "cal",    "",  "this month, today marked",                   "system", cmd_cal, NULL, 0 },
+    { "timezone", "[UTC+2]", "the time zone shown, kept in ~/.config/timezone", "system", cmd_timezone, NULL, 0 },
     { "clock",  "",  "time sources and calibration",               "system", cmd_clock, NULL, 0 },
     { "cpu",    "",  "what CPUID says, and the measured clock",    "system", cmd_cpu, NULL, 0 },
     { "mem",    "",  "physical memory in use",                     "system", cmd_mem, NULL, 0 },

@@ -101,6 +101,18 @@ const timer_info_t *timer_info(void);
 /* The wall clock: the RTC read once at timer_init(), plus the TSC since. */
 void timer_walltime(rtc_time_t *out);
 
+/* The same where the person is: UTC moved by the time zone, a fixed number
+ * of minutes east (+) or west (-) - no daylight saving, which changes by
+ * law and by year. Kept in ~/.config/timezone as "UTC+2" or "UTC-3:30".
+ * What is shown uses it; file times and certificates stay in UTC. */
+void timer_localtime(rtc_time_t *out);
+void timer_set_zone(int minutes);
+int  timer_zone(void);
+int  timer_zone_parse(const char *s, int *minutes); /* 1 if s is a zone */
+void timer_zone_name(int minutes, char *out, unsigned cap);
+void timer_zone_load(void);                          /* from ~/.config/timezone, at boot */
+int  timer_zone_save(void);
+
 /* The same as seconds since 1970-01-01 UTC, for file times. 0 before
  * timer_init(). */
 uint64_t timer_unix_time(void);

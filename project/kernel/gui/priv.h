@@ -104,7 +104,8 @@ void switcher_paint(canvas_t *c);
 #define ICON_WEB      15
 #define ICON_WEATHER  16
 #define ICON_MUSIC    17
-#define ICON_COUNT    18
+#define ICON_CLOCK    18
+#define ICON_COUNT    19
 
 /* An icon size x size, from a cache; NULL if memory is short. */
 const surface_t *icon_get(int id, int size);
@@ -127,6 +128,33 @@ int        music_handles(const char *name);
 void       music_open_path(const char *path);
 int        music_status(char *title, size_t tcap, char *artist, size_t acap, int *playing, uint32_t *color);
 void       music_command(int what); /* 0 play or pause, 1 next, -1 previous */
+
+/* -- alarms.c: alarms and the countdown, kept by the desktop ----------------------------- */
+
+#define ALARMS_MAX 16
+typedef struct {
+    int  hour, minute;
+    int  days; /* 1 Monday ... 64 Sunday; 0 once */
+    int  on;
+    char label[48];
+} alarm_t;
+extern alarm_t alarms[ALARMS_MAX];
+extern int     nalarms;
+void           alarms_load(void);
+void           alarms_save(void);
+void           alarms_tick(void); /* once a second */
+int            alarms_ringing(void);
+const char    *alarms_ringing_what(void);
+void           alarms_silence(void);
+void           cd_start(uint64_t ms);
+void           cd_pause(void);
+void           cd_resume(void);
+void           cd_reset(void);
+int            cd_running(void);
+uint64_t       cd_left_ms(void);
+uint64_t       cd_total_ms(void);
+void           desktop_time_changed(void); /* the zone moved: the clock drawn again */
+void           gui_notify_held(const char *title, const char *body); /* stays while an alarm rings */
 
 int gui_started(void);
 void terminal_attach(void);

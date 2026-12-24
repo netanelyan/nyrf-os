@@ -735,7 +735,7 @@ static int cmd_watch(int argc, char **argv)
 
         const int  cols = term_cols();
         rtc_time_t wall;
-        timer_walltime(&wall);
+        timer_localtime(&wall);
 
         static char head[512]; /* static: watch never runs inside watch */
         pl_t        p;

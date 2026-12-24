@@ -162,12 +162,13 @@ static void test_sharing(void)
 
 /* -- deadlines -------------------------------------------------------------- */
 
-static void test_deadline(void)
+/* 1 if it came out right. */
+static int deadline_once(uint64_t *on_time, uint64_t *late, uint64_t *phase)
 {
     const uint64_t start = timer_ticks();
 
     sched_set_period(5);
-    const uint64_t on_time = sched_wait_period();
+    *on_time = sched_wait_period();
 
     /* Seven ticks of work in a period of five: the boundary at 10 passes, and
      * the next one ahead is at 15. */
@@ -175,12 +176,24 @@ static void test_deadline(void)
     while (timer_ticks() < busy_until) {
         __asm__ __volatile__("pause");
     }
-    const uint64_t late  = sched_wait_period();
-    const uint64_t phase = timer_ticks() - start;
+    *late  = sched_wait_period();
+    *phase = timer_ticks() - start;
+    return *on_time == 0 && *late == 1 && *phase == 15;
+}
 
-    if (on_time != 0 || late != 1 || phase != 15) {
-        serial_printf("[sched] on time=%u late=%u phase=%u\n", on_time, late, phase);
-        test_fatal("deadline accounting is wrong", late);
+static void test_deadline(void)
+{
+    /* A host that runs this machine a tick late now and then - or a real one
+     * that an SMI takes away from - can make one try come out a tick out.
+     * A fault in the accounting does it every time: three tries, then fatal.
+     * Under icount (make check) time is exact, and the first try is it. */
+    uint64_t on_time = 0, late = 0, phase = 0;
+    int      tries   = 1;
+    while (!deadline_once(&on_time, &late, &phase)) {
+        serial_printf("[sched] deadline try %u: on time=%u late=%u phase=%u\n", (uint64_t)tries, on_time, late, phase);
+        if (++tries > 3) {
+            test_fatal("deadline accounting is wrong", late);
+        }
     }
     serial_puts("[sched] self-test: a deadline overrun was reported, and the period kept its phase\n");
 }

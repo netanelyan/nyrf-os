@@ -703,7 +703,28 @@ sharing the terminal's clipboard; Viewer, for pictures; Monitor (load over
 the last minute, every task's share, the timer's health); Settings (dark or
 light, wallpaper, accent colour, the terminal's theme, size and prompt,
 the screen's size and scale - kept in `~/.config/desktop`); Music; Weather;
-Calculator; About; and Comet.
+Clock; Calculator; About; and Comet.
+
+**Clock** shows the time where you are, in large type, with the date and the
+time zone. The zone is a fixed offset from UTC, stepped in half hours with
+the - and + beside it (or set with `timezone UTC+2`). It is kept in
+`~/.config/timezone`. The top bar, the calendar, the prompt and `date` all
+follow it, while file times and certificate checks stay in UTC. Daylight
+saving is not followed, because it changes by law and by year.
+
+It also has alarms, a timer and a stopwatch:
+- **Alarms.** Each has a time, the days it rings on (or once) and a label.
+  You set the hour and minute with the arrows or the wheel.
+- **Timer.** It counts down from 1, 3, 5, 10, 15 or 30 minutes, round a
+  ring that empties. It can be paused and reset.
+- **Stopwatch.** It times in hundredths of a second, with laps.
+
+Alarms and the timer belong to the desktop
+([`kernel/gui/alarms.c`](kernel/gui/alarms.c)), not to the window, so they
+ring with Clock closed. A ring is a notification that stays while it rings,
+plus the chime every two seconds for half a minute. It stops when you click
+the notification, or click Stop or press Esc in Clock. Alarms are kept in
+`~/.config/alarms`. One set to ring once turns itself off.
 
 **Weather** takes a city and Enter, and shows the weather there now, the
 next twelve hours and the next seven days. Each day's low and high sit on

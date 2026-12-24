@@ -67,7 +67,7 @@ static void gather(info_t *in)
     ui_duration(in->took, sizeof(in->took), nysh.last_duration_ns);
 
     rtc_time_t t;
-    timer_walltime(&t);
+    timer_localtime(&t);
     ksnprintf(in->clock, sizeof(in->clock), "%02u:%02u:%02u", t.hour, t.minute, t.second);
 
     static task_info_t tasks[SCHED_SNAPSHOT_MAX];

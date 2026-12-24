@@ -602,7 +602,7 @@ static int cmd_top(int argc, char **argv)
 
         term_puts("\x1b[H");
         rtc_time_t wall;
-        timer_walltime(&wall);
+        timer_localtime(&wall);
         const uint64_t secs = now / TIMER_HZ;
         char head[256];
         ksnprintf(head, sizeof(head), " " C_BOLD C_CYAN G_DIAMOND " top" C_RESET C_GREY "  up %lu:%02lu:%02lu "

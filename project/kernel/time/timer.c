@@ -10,6 +10,12 @@
 #include <kernel/pit.h>
 #include <kernel/sched.h>
 #include <kernel/serial.h>
+#include <kernel/fmt.h>
+#include <kernel/heap.h>
+#include <kernel/nysh.h>
+#include <kernel/rtc.h>
+#include <kernel/string.h>
+#include <kernel/vfs.h>
 
 /* Long enough that the microsecond or so it takes to read the HPET is lost in
  * it, short enough that five of them do not show in the boot time. */
@@ -506,6 +512,104 @@ static int64_t days_from_civil(int64_t y, unsigned m, unsigned d)
     const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
     const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     return era * 146097 + (int64_t)doe - 719468;
+}
+
+static int zone_minutes;
+
+void timer_set_zone(int minutes)
+{
+    zone_minutes = minutes < -14 * 60 ? -14 * 60 : minutes > 14 * 60 ? 14 * 60 : minutes;
+}
+
+int timer_zone(void)
+{
+    return zone_minutes;
+}
+
+void timer_localtime(rtc_time_t *out)
+{
+    const int64_t t = (int64_t)timer_unix_time() + (int64_t)zone_minutes * 60;
+    rtc_from_unix(t > 0 ? (uint64_t)t : 0, out);
+}
+
+int timer_zone_parse(const char *s, int *minutes)
+{
+    while (*s == ' ') {
+        s++;
+    }
+    if ((s[0] | 32) == 'u' && (s[1] | 32) == 't' && (s[2] | 32) == 'c') {
+        s += 3;
+    } else if ((s[0] | 32) == 'g' && (s[1] | 32) == 'm' && (s[2] | 32) == 't') {
+        s += 3;
+    }
+    if (*s == '\0' || *s == '\n') {
+        *minutes = 0;
+        return 1;
+    }
+    const int sign = *s == '-' ? -1 : *s == '+' ? 1 : 0;
+    if (sign == 0) {
+        return 0;
+    }
+    s++;
+    int h = 0, m = 0, digits = 0;
+    while (*s >= '0' && *s <= '9' && digits < 2) {
+        h = h * 10 + (*s++ - '0');
+        digits++;
+    }
+    if (digits == 0) {
+        return 0;
+    }
+    if (*s == ':') {
+        s++;
+        if (s[0] < '0' || s[0] > '9' || s[1] < '0' || s[1] > '9') {
+            return 0;
+        }
+        m = (s[0] - '0') * 10 + (s[1] - '0');
+        s += 2;
+    }
+    if ((*s != '\0' && *s != '\n' && *s != ' ') || h > 14 || m > 59) {
+        return 0;
+    }
+    *minutes = sign * (h * 60 + m);
+    return 1;
+}
+
+void timer_zone_name(int minutes, char *out, unsigned cap)
+{
+    const int a = minutes < 0 ? -minutes : minutes;
+    if (minutes == 0) {
+        ksnprintf(out, cap, "UTC");
+    } else if (a % 60 == 0) {
+        ksnprintf(out, cap, "UTC%c%d", minutes < 0 ? '-' : '+', a / 60);
+    } else {
+        ksnprintf(out, cap, "UTC%c%d:%02d", minutes < 0 ? '-' : '+', a / 60, a % 60);
+    }
+}
+
+#define ZONE_FILE NYSH_HOME "/.config/timezone"
+
+void timer_zone_load(void)
+{
+    char    *data;
+    uint64_t len;
+    int      m;
+    if (vfs_read_file(ZONE_FILE, NULL, &data, &len) != VFS_OK) {
+        return;
+    }
+    if (timer_zone_parse(data, &m)) {
+        timer_set_zone(m);
+    }
+    kfree(data);
+}
+
+int timer_zone_save(void)
+{
+    char line[24];
+    timer_zone_name(zone_minutes, line, sizeof(line) - 1);
+    const size_t n = strlen(line);
+    line[n]        = '\n';
+    vfs_mkdir_p(NYSH_HOME "/.config", NULL);
+    return vfs_write_file(ZONE_FILE, NULL, line, n + 1, 0);
 }
 
 uint64_t timer_unix_time(void)

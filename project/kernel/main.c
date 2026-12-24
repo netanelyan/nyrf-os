@@ -267,6 +267,7 @@ void kernel_main(boot_info_t *bi_phys)
     /* The folders a home has - on a disk kept from before they were thought of, too. */
     vfs_mkdir_p(NYSH_HOME "/Music", NULL);
     vfs_mkdir_p(NYSH_HOME "/Downloads", NULL);
+    timer_zone_load();
     net_init();
     sound_init();
     usb_init();

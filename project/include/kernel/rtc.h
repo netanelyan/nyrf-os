@@ -31,4 +31,7 @@ void rtc_read(rtc_time_t *out);
  * years, leap years included. */
 void rtc_add_seconds(rtc_time_t *t, uint64_t seconds);
 
+/* Seconds since 1970-01-01 as a date and time. */
+void rtc_from_unix(uint64_t unix_time, rtc_time_t *out);
+
 #endif /* NYRF_RTC_H */

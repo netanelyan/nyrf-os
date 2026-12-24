@@ -142,6 +142,20 @@ static void civil_from_days(int64_t z, int64_t *y, unsigned *m, unsigned *d)
     *y = (int64_t)yoe + era * 400 + (*m <= 2);
 }
 
+void rtc_from_unix(uint64_t unix_time, rtc_time_t *out)
+{
+    int64_t  year;
+    unsigned month, day;
+    civil_from_days((int64_t)(unix_time / 86400), &year, &month, &day);
+    const uint64_t rem = unix_time % 86400;
+    out->year          = (uint16_t)year;
+    out->month         = (uint8_t)month;
+    out->day           = (uint8_t)day;
+    out->hour          = (uint8_t)(rem / 3600);
+    out->minute        = (uint8_t)((rem / 60) % 60);
+    out->second        = (uint8_t)(rem % 60);
+}
+
 void rtc_add_seconds(rtc_time_t *t, uint64_t seconds)
 {
     const uint64_t secs = (uint64_t)t->hour * 3600 + (uint64_t)t->minute * 60 +
