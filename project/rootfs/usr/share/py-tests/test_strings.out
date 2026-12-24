@@ -1,0 +1,48 @@
+HELLO, WORLD hello, world hELLO, wORLD Hello, World Hello world
+H d llo Hello World Hlo ol dlroW ,olleH Worl  
+12 4 8 -1 7 3 13
+True True True True
+HeLLo, WorLd HeLLo, World bbbbbb -a-b-c-
+['Hello', 'World'] ['a', 'b', 'c'] ['a', 'b', '', 'c'] ['a', 'b', 'c d'] ['a-b', 'c']
+pad pad     pad hi x
+a-b-c 01234 a, b
+***abc*** abc   |    abc 00042 -0042
+True True True True True True True
+('key', '=', 'value') ('no', '', '') ('a.b', '.', 'c')
+['line1', 'line2', 'line3'] ['x\n', 'y\n']
+name file a   b
+Ann is 30 years and 99.50%    ab|cd   | ff 10 1.234568e+04
+n=007 Hi +5  5 'q'
+1 2 b a 1-2 6 3
+       r|l       |   c    | ***mid**** 0003.142
+1,234,567 1_234_567 1010 12 ff FF 0xff
+1.234568e+04 0.000123 25.000000% 33.3%
+'x' y '\xe9' {literal}       2.72
+3.14      3.142| 'nyrf'     nyrf 00042 0b11111111 x=3.14159 1 + 2 = 3
+nested 1 1 1 True None
+1,234,567.89 -5 +5 10% c ab
+3.0 1e+20 1.5 1.2e+02 1e-07 0.5
+"it's" 'say "hi"' 'both \' and "' 'tab\there\nnew' '\x00\x7f' 'é ☃'
+123 1.5 None [1, 'a'] (1,) {'k': (1, 2)} [None, True]
+13 é ☃ llo w HÉLLO WÖRLD ☃ 6 ☃ dlröw olléh b'h\xc3\xa9llo w\xc3\xb6rld \xe2\x98\x83'
+65 233 9731 A é ☃ True
+b'\xc3\xa9' é b'abc' b'na\xefve'
+b'hello\x00\xff' 7 104 b'el' [97, 98, 99] b'AB' b'\x00\x00\x00' b'abcd' b'ababab'
+[b'a', b'b'] b'x' b'ABC' 616263 b'hi' True
+bytearray(b'Abcd') b'Abcd' 4 Abcd
+True True True aaa True True True
+['e', 'h', 'l', 'l', 'o'] ['a', 'b', 'c'] ('a', 'b') True cba
+False True A B True
+The Quick Brown Fox
+xxyyzz heo 1
+abc|  3.1|42    | 3 [1]
+tab	and\back single 'quote' unicode é • raw \n stays 2
+triple
+quoted 1 abc multiline
+b'bytes' b"q'uote" b'x' and b'y'
+['snake', 'case', 'name'] camelcase axbxc 2
+['1', '2,3'] ['', 'a', ''] [] ['', '']
+mainly ['in', 'the', 'rain', 'falls', 'spain', 'mainly'] ['niar', 'niaps', 'ylniam']
+left      |     right| dyn   |  1.50  |
+003.1|+1.23e+04|1.234E-05 0o10 0xff
+  tabx  | 1000000 1.00e-03   +123 -0.0 2 4

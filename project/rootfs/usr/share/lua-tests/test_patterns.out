@@ -1,0 +1,49 @@
+hello
+key value
+2024 12 24
+spaces
+abc 123 def
+tag (a(b)c) {x{y}z}
+1 3 4
+ aaa aaa aaa a
+20 nil
+3 3 3 3
+a ab
+. + 100%
+Camel x1y2z3 x
+1F 	 ,
+é  nil
+4 d d$
+] a- ^x nil
+nil 2 nil 1 1
+4 the|quick|brown|fox
+a:1 b:2 c:3
+<1><22><><333>
+2,4,6
+two,three
+hell0 w0rld 2
+hell0 world 1
+-h-e-l-l-o- 6
+aabbcc 3
+<hello> <world> 2
+world hello 1
+Ann is 30 2
+Ann is $unknown 2
+2 4 6 3
+A b C 3
+% 1
+-a-c- 3
+a  b   1
+he[2]o 1
+abbc 1
+path\to\file.txt 2
+CSV;line;here 2
+1=x 2=y 2
+aaa 0
+tab    sep 1
+true x 2
+false malformed pattern (missing ']')
+false invalid capture index %2
+false malformed pattern (ends with '%')
+false bad argument #1 to 'string.rep' (string expected, got no value)
+cat=1 end=1 mat=1 on=1 sat=1 the=3 

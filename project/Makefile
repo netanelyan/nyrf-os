@@ -288,6 +288,12 @@ USER_LINK     = $(subst kernel/link.ld,userland/user.ld,$(KERNEL_LINK))
 USER_LIB_OBJ := $(BUILD)/userland/lib/crt0.asm.o $(patsubst userland/lib/%.c,$(BUILD)/user/lib/%.o,$(wildcard userland/lib/*.c))
 USER_PROGS   := $(basename $(notdir $(wildcard userland/bin/*.c)))
 USER_BINS    := $(USER_PROGS:%=$(BUILD)/userroot/bin/%)
+# Python and Lua, interpreters of our own: too big for one file, each is
+# userland/<name>/*.c over the layer both stand on (userland/lang/).
+LANG_PROGS   := python lua
+LANG_COMMON  := $(patsubst userland/%.c,$(BUILD)/user/%.o,$(wildcard userland/lang/*.c))
+LANG_OBJ      = $(patsubst userland/%.c,$(BUILD)/user/%.o,$(wildcard userland/$(1)/*.c)) $(LANG_COMMON)
+USER_BINS    += $(LANG_PROGS:%=$(BUILD)/userroot/bin/%)
 # The programs cc can compile on nyrf itself, their source in /usr/src -
 # cc's own among them, with its parts in /usr/src/cc.
 CC_SOURCES   := hello primes guess words dirtree snake sysinfo sysbench fault fstest calc mandel cc c make as
@@ -309,6 +315,14 @@ $(BUILD)/user/%.o: userland/%.c userland/include/nyrf.h
 $(BUILD)/userroot/bin/%: $(BUILD)/user/bin/%.o $(USER_LIB_OBJ) userland/user.ld
 	@mkdir -p $(dir $@)
 	$(USER_LINK) -o $@ $(USER_LIB_OBJ) $<
+
+$(BUILD)/userroot/bin/python: $(call LANG_OBJ,python) $(USER_LIB_OBJ) userland/user.ld
+	@mkdir -p $(dir $@)
+	$(USER_LINK) -o $@ $(USER_LIB_OBJ) $(call LANG_OBJ,python)
+
+$(BUILD)/userroot/bin/lua: $(call LANG_OBJ,lua) $(USER_LIB_OBJ) userland/user.ld
+	@mkdir -p $(dir $@)
+	$(USER_LINK) -o $@ $(USER_LIB_OBJ) $(call LANG_OBJ,lua)
 
 # Programs of more than one file: each directory userland/apps/<name>/ is
 # one program, /bin/<name>, made of every .c in it (a game, an

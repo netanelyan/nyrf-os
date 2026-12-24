@@ -175,15 +175,33 @@ tools/host/                       nyrf.h for building cc and its tools on Linux;
 packages/                         a directory a package: PKG, src/, files/, icon.png (make packages)
 rootfs/                           the initrd: /etc/nyshrc, /home/root, the fonts;
                                   /usr/share/web/dom.js (the browser's objects for
-                                  scripts), /usr/share/js-tests (js -t)
+                                  scripts), /usr/share/js-tests (js -t);
+                                  usr/lib/python/ (Python's modules written in Python),
+                                  usr/share/py-tests/ and lua-tests/ (run.py, run.lua and
+                                  test files with the reference's .out), usr/src/py/ and
+                                  usr/src/lua/ (sample programs)
 rootfs/usr/include/, usr/lib/nyrf/ the headers and C library cc builds programs with
 rootfs/usr/src/                   sources cc builds on nyrf: tests/ (cc's suite and its runner),
                                   make-demo/, hello.asm; /bin's own are copied in at build time
-userland/                         user programs: lib/ (crt0, libc, math, gui), bin/ (into /bin;
+userland/                         user programs: lib/ (crt0, libc, math, gui, readline), bin/ (into /bin;
                                   bin/js.c is the js command, on kernel/js/'s files),
                                   apps/<name>/ (a program of several files), include/gui.h (windows)
 userland/bin/cc.c, cc/            cc: lex, pp, type, parse, init, gen, object, link, util
 userland/bin/c.c, make.c, as.c    the C shell (cc's passes linked in), make, the assembler
+userland/lang/                    what both interpreters stand on: plat (files, time, keys,
+                                  setjmp, stack switching; nyrf or POSIX), gc (mark and
+                                  sweep, conservative over the C stack), dtoa (exact float
+                                  <-> text), dmath (exp, log, pow, trig in double-double)
+userland/python/                  python: parser (tokens, INDENT/DEDENT, f-strings, tree),
+                                  compile (scopes, bytecode), vm (frames, calls,
+                                  generators, exceptions), object (types, attributes,
+                                  classes, descriptors), num, str, list, dict, exc,
+                                  builtins, modules (sys, os, math, time, random, nyrf),
+                                  json, import, match, main (the command and its prompt)
+userland/lua/                     lua: lex, parse (tree, names resolved), code (bytecode),
+                                  vm (calls, metamethods, errors, coroutines), object
+                                  (strings, tables, GC hooks), lib* (base, string, table,
+                                  math, io, os, utf8, nyrf), main (the command and prompt)
 userland/apps/outbound/           Outbound, the driving game, and its software renderer:
     ├── ob.h                      the shared state (G) and every file's functions
     ├── main.c                    the window, the keys, the frame; --bench, --shot, --icon

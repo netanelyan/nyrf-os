@@ -638,6 +638,7 @@ static void user_return(interrupt_frame_t *frame)
 static int read_line(proc_t *p, char *out, int cap)
 {
     int n = 0;
+    term_flush(); /* what the program wrote is on the screen before it waits */
     for (;;) {
         input_event_t ev;
         if (!input_read(&ev, timer_ms_to_ticks(50) + 1)) {
@@ -866,6 +867,7 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
     case SYS_GETPID: return p->pid;
     case SYS_TIME: return (int64_t)timer_unix_time();
     case SYS_SLEEP: {
+        term_flush();
         const uint64_t until = timer_ticks() + timer_ms_to_ticks(a);
         while (timer_ticks() < until && !*p->kill) {
             const uint64_t left = until - timer_ticks();
@@ -1096,6 +1098,7 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
         }
     }
     case SYS_GETKEY: {
+        term_flush(); /* a game's frame drawn before it waits for a key */
         input_event_t  ev;
         const uint64_t until = timer_ticks() + timer_ms_to_ticks(a);
         if (p->detached) {

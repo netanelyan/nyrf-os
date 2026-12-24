@@ -1,0 +1,42 @@
+generic makes a sound | rex makes woof | small bit makes woof
+Animal('generic') rex [Puppy('bit')] lab dog animal dog 3
+True True False True False
+Puppy (<class '__main__.Puppy'>, <class '__main__.Dog'>, <class '__main__.Animal'>, <class 'object'>) (<class '__main__.Dog'>,) Dog Dog
+True default {'name': 'rex', 'breed': 'lab'}
+3 {'name': 'rex', 'breed': 'lab', 'age': 3}
+False
+Vector(4, 6) Vector(2, 2) Vector(3, 6) Vector(2, 4) Vector(-1, -2) 5.0 True True True [Vector(1, 2), Vector(3, 4)]
+False True [1, 2] 2 2 a (3, 4) Vector(3, 4)
+3 4 [2, 4] True
+Vector(4, 6)
+25 77.0 a temperature a temperature 100
+30
+ValueError too cold
+AttributeError
+1 6 True
+enter
+inside 6
+exit None
+enter
+exit KeyError
+after with
+enter
+exit ValueError
+propagated not suppressed
+[5, 4, 3, 2, 1] 10 [3, 2, 1]
+Base1 only2 Diamond>Left>Right>Base1 ['Diamond', 'Left', 'Right', 'Base1', 'object']
+[1, 2, 3] 4 4 4 [1, 2, 3] True 6 1 [2, 3]
+1 5 {'a': 1, 'hello': 5} 2 True
+9 4 True 0
+NotImplementedError
+1
+TypeError: unhashable type: 'Point'
+True True
+[1, 2] True
+Meta Meta True
+42 Dynamic
+[O1, O2, O3] True True O9
+<object  object type NoneType
+HELLO X
+got class attr
+Animal True Animal

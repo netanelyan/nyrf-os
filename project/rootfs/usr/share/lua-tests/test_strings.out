@@ -1,0 +1,16 @@
+12	12	HELLO, WORLD	hello, world	dlroW ,olleH
+Hello	World	Worl	World	Hello, World			Hel
+72	100	72	101	108
+Lua	
+ababab	ab,ab,ab			
+42	8	5	9	nil
+nil	1	13	nil	3	3
+2	2	2	2
+tab:	|	nl escaped	quote:"	single:'	back\slash
+ABCD	continued	1	0	97
+long
+string	with ]] inside	20
+߿	true	4	6
+X	ÄÖ	mixed
+2	nil	0
+ERROR: test_strings.lua:21: attempt to index a number value

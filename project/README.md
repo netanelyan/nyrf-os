@@ -676,7 +676,14 @@ or a path like `./a.out`.
   `mandel [x y zoom]` (the Mandelbrot set in colour, two pixels to a
   character), `fputest [copies [seconds]]`, `fstest` (each file call,
   tried and checked), `windemo`, `outbound`, and for programming `cc`, `c` (C a
-  line at a time), `make` and `as`.
+  line at a time), `make`, `as`, `python` (also `py`) and `lua`.
+- **Line editing.** `readline()` on the terminal edits the line itself
+  ([`readline.c`](userland/lib/readline.c)): Left, Right, Home, End,
+  Backspace, Delete, Ctrl+U, Ctrl+K and Ctrl+W, Tab as four spaces, and Up
+  and Down for the lines entered before. It reads keys one at a time and
+  draws only from the cursor rightwards, so it needs to know nothing of the
+  prompt. From a pipe or a file it reads as before. `calc`, `guess`,
+  Python's `input()` and both interpreters' prompts have it.
 
 ### Windows of their own
 
@@ -1081,6 +1088,135 @@ time. 2536 pass, on the host and on nyrf (in under half a second); the three tha
 are one Grisu2 tie and two places where a regular expression without `u`
 should see an astral character as two units. jQuery, React, lodash, d3,
 three.js, Babel and the TypeScript compiler (3 MB) all parse.
+
+### python: Python 3, interpreted on nyrf
+
+[`userland/python/`](userland/python/) is a Python 3 of our own, about
+27,000 lines of C: `python file.py args`, `python -c 'code'`, `python -m
+module`, or the `>>>` prompt with no arguments. It is four stages:
+- **Tokens.** INDENT and DEDENT from a stack of widths; strings come out
+  with their escapes done, except f-strings, whose fields the parser cuts
+  out and parses with a tokenizer of their own.
+- **A parser** to a syntax tree, recursive descent from the grammar's
+  loosest level to its tightest. Errors are SyntaxError and IndentationError
+  with CPython's words: `expected ':'`, `unexpected indent`, `'(' was never
+  closed`.
+- **A compiler** finds every scope - module, function, lambda, class body,
+  comprehension - and what each name is in it (local, cell, free, global),
+  then writes 32-bit instructions for a stack machine, counting the stack's
+  depth so each frame gets exactly the room it needs. A return, break or
+  continue out of a `try`, a `with` or an `except` runs that block's exits
+  where it happens.
+- **The machine** runs a call from Python to Python in its own loop: the
+  new frame is just the current one. Recursion goes as deep as
+  `sys.setrecursionlimit` allows (150,000 is fine), and only calls through C
+  - a `__repr__` that `print` calls, a sort's key - nest, each checked
+  against the C stack: too deep is RecursionError, never a fault.
+
+Small ints live inside the value, so counting allocates nothing; bigger
+ones are arbitrary precision (Knuth's division, CPython's 4300-digit limit
+on text). Strings are UTF-8, indexed by code point. A dict keeps insertion
+order the compact way CPython does; a set probes as CPython's, so `{3, 1,
+2}` prints `{1, 2, 3}` here too. Classes have the C3 order, `super()`,
+properties, class and static methods, metaclasses, `__slots__` taken as
+plain attributes, and every dunder; a subclass of list, dict, int or str
+keeps the built-in value inside. There are generators with `send`, `throw`
+and `yield from`, `with`, `match`, the walrus, f-strings with the whole
+format mini-language, and `%`. A float prints as CPython prints it, the
+shortest text that reads back, by exact decimal conversion
+([`dtoa.c`](userland/lang/dtoa.c)); `math` and `**` use functions worked in
+double-double and rounded once ([`dmath.c`](userland/lang/dmath.c)),
+because the system's libm, good to a few units in the last place, would
+print `2 ** 0.5` as 1.414213562373095.
+
+An exception nothing caught prints its traceback as CPython does - `File
+"/home/root/x.py", line 3, in main`, the line's text, `ZeroDivisionError:
+division by zero` - which is what an editor reads to put the error on its
+line. Out of memory is MemoryError: a large allocation that fails says so at
+once, and a small one is met from a reserve while the next instruction
+raises it.
+
+The modules in C are `sys`, `os` and `os.path`, `time`, `math`, `random`,
+`json`, `string`, `gc` and `nyrf` - the terminal: `nyrf.getkey(timeout)`,
+`nyrf.termsize()`, `nyrf.sleep(ms)` and the keys' codes. The rest are
+Python in [`/usr/lib/python`](rootfs/usr/lib/python/): collections
+(Counter, defaultdict, deque, namedtuple, OrderedDict), itertools,
+functools (`lru_cache`, `partial`, `wraps`), dataclasses, enum, abc, copy,
+heapq, bisect, operator, typing, io (`StringIO`), traceback, warnings,
+statistics, textwrap, fnmatch and glob. `import` finds `.py` files in the
+script's folder and there.
+
+[`/usr/share/py-tests`](rootfs/usr/share/py-tests/) has eleven test files
+and what CPython 3.14 printed for each; `python /usr/share/py-tests/run.py`
+runs them with their output captured and compares every line. **481 of 481
+lines match, on Linux and in nyrf**, and they still match when the collector
+runs every 16 KiB of allocation, which is how a collector's blind spots
+show. [`/usr/src/py`](rootfs/usr/src/py/) has programs to try: a word
+counter, a sieve, a JSON round trip, hangman on `nyrf.getkey`, and a
+benchmark. In nyrf (WHPX):
+
+| | Python |
+| --- | --- |
+| fib(25), recursive | 32 ms |
+| a 1e6-step `for` loop | 24 ms |
+| a 1e6-step `while` loop | 49 ms |
+| a list of 100,000 by `append` | 9 ms |
+| 20,000 string concatenations | 62 ms |
+| a dict of 100,000 string keys | 103 ms |
+| sorting 100,000 floats | 113 ms |
+| 100,000 objects, a method each | 254 ms |
+| the primes below a million | 46 ms |
+
+Not there: complex numbers, `re`, threads, `async`, `datetime`, `__del__`
+(nothing runs Python code when the collector frees), and the C extension
+API.
+
+### lua: Lua 5.4, interpreted on nyrf
+
+[`userland/lua/`](userland/lua/) is a Lua 5.4 of our own: `lua file.lua
+args`, `lua -e 'code'`, `lua -` or the `>` prompt, where a line is tried as
+an expression first. A parser resolves every name to a local slot, an
+upvalue or a field of `_ENV`, and the tree compiles to bytecode for a stack
+machine whose Lua-to-Lua calls never grow the C stack; tail calls reuse
+their frame. Integers and floats are separate subtypes, with `//` and the
+bitwise operators; tables have an array part and a hash part; short strings
+are interned in a weak table. Each coroutine runs on a C stack of its own,
+so `coroutine.yield` works from inside `pcall`, metamethods, and even
+`table.sort` and `gsub` callbacks. Errors and tracebacks read as the
+reference's, `(global 'x')` included, and an uncaught one prints `lua:
+path:line: message` and a `stack traceback:`. The string library has its
+own pattern matcher; `math.random` steps xoshiro256** as 5.4 does.
+Libraries: base, string, table, math, os, io, utf8, coroutine,
+package/require, a basic debug, and `nyrf` (`getkey`, `termsize`, `sleep`).
+
+[`/usr/share/lua-tests`](rootfs/usr/share/lua-tests/) holds thirteen files
+with what Lua 5.4.8 printed: **507 of 507 lines match, on Linux and in
+nyrf**. [`/usr/src/lua`](rootfs/usr/src/lua/) has a word counter, a sieve,
+JSON and 2048. In nyrf fib(25) takes 18 ms, a 1e6-step loop 29 ms, a
+100,000-element table 16 ms and 100,000 coroutine switches 21 ms. Filling
+memory, a 1 GiB `string.rep` and a recursion of ten million each give an
+error `pcall` catches. Not there: `__gc`, `__close` (a `<close>` is a
+`<const>`), binary chunks and `string.pack`.
+
+### The ground both stand on
+
+Both interpreters are written over [`userland/lang/`](userland/lang/), and
+over nothing of the system but the C library, so the same sources build into `/bin` and
+into an ordinary Linux program, where their tests run in seconds beside
+the real CPython and Lua. [`plat.c`](userland/lang/plat.c) is files,
+output, time, keys and the terminal's size on nyrf's system calls or on
+POSIX, plus a `setjmp` and the stack switch coroutines run on.
+[`gc.c`](userland/lang/gc.c) is their heap: mark and sweep, objects up to
+4 KiB in 64 KiB blocks of one cell size, larger ones on their own. Marking
+starts from the interpreter's roots and from every word of the C stack and
+registers that points into an object, so C code holds objects in local
+variables across any allocation without registering them; cycles go like
+everything else. A collection starts when what was allocated since the
+last one reaches what survived it, and the mark stack, if the heap is too
+full for it to grow, drops what it cannot hold and traces the marked
+objects again. [`dtoa.c`](userland/lang/dtoa.c) and
+[`dmath.c`](userland/lang/dmath.c) are the exact conversions and functions
+above.
 
 ### Every CPU
 
@@ -2011,6 +2147,10 @@ a calibration error that a 10 ms window cannot.
 | `rootfs/usr/lib/nyrf/`, `rootfs/usr/include/` | the C library cc compiles into every program, and its headers |
 | `rootfs/usr/src/tests/` | cc's tests, and `run.c`, which runs them on nyrf |
 | `tools/host/` | cc built on Linux, and `nyrfemu`, which runs nyrf's programs there |
+| `userland/lang/` | what the interpreters share: the collected heap, exact float text and functions, the platform |
+| `userland/python/`, `rootfs/usr/lib/python/` | Python: parser, compiler, machine, objects; the modules written in Python |
+| `userland/lua/` | Lua 5.4: parser, bytecode, machine, libraries |
+| `rootfs/usr/share/py-tests/`, `lua-tests/` | each language's tests, with what the reference printed |
 | `kernel/web/html.c`, `css.c`, `layout.c` | the web engine: tree, styles, boxes |
 | `kernel/web/script.c`, `dom.c` | pages' scripts: their task, the lock and the rings; the DOM |
 | `rootfs/usr/share/web/dom.js` | the browser's objects for scripts: events, timers, fetch, location, storage |

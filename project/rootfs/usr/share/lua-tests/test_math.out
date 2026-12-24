@@ -1,0 +1,34 @@
+3 -4 4 -3 5 0
+integer	float	0
+5 5.500000 -9223372036854775808 0.000000
+7 2 1 -1.500000 5
+float	float
+1 -1 1 1.500000 -1.500000
+false	bad argument #2 to 'math.fmod' (zero)
+true
+3 -3 5 inf 0.000000
+4.000000 1.414214 1.000000 2.718282 0.000000 2.000000
+3.000000 2.000000 3.000000 10.000000
+0.000000 1.000000 1.000000 -1.000000 1.000000
+1.570796 0.000000 0.785398 2.356194 -2.356194 3.141593
+3.141593 inf -inf
+9223372036854775807	-9223372036854775808	true
+5	nil	nil	nil
+integer	float	nil	true	false
+3	3.0	-4	2.0	4.0	2.5
+repeatable	true
+in range	true
+7	false	bad argument #1 to 'math.random' (interval is empty)
+integer
+true	true	true
+inf	-inf	true
+inf	0.0	inf	-inf	false
+0.000000	inf
+-1	1	-1.0	1.0	-0.5
+-3	-3	-2
+4	16	9223372036854775804	0	4	15
+1	false	test_math.lua:58: number has no integer representation
+division laws	true
+true	9007199254740992	false
+true	true
+4611686018427387904	4611686018427387904

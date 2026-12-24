@@ -1,0 +1,94 @@
+ZeroDivisionError: division by zero
+IndexError: list index out of range
+KeyError: 'k'
+ValueError: invalid literal for int() with base 10: 'x'
+NameError: name 'undefined_name' is not defined
+AttributeError: 'NoneType' object has no attribute 'attr'
+TypeError: can only concatenate str (not "int") to str
+TypeError: unsupported operand type(s) for +: 'int' and 'str'
+TypeError: object of type 'int' has no len()
+ValueError: list.index(x): x not in list
+ValueError: substring not found
+KeyError: 2
+IndexError: pop from empty list
+TypeError: 'int' object is not iterable
+StopIteration: 
+ValueError: could not convert string to float: 'abc'
+ValueError: invalid literal for int() with base 2: '12'
+ValueError: chr() arg not in range(0x110000)
+TypeError: ord() expected a character, but string of length 2 found
+TypeError: %d format: a real number is required, not str
+IndexError: Replacement index 0 out of range for positional args tuple
+ValueError: max() iterable argument is empty
+TypeError: '<' not supported between instances of 'str' and 'int'
+TypeError: unhashable type: 'list'
+IndexError: tuple index out of range
+IndexError: string index out of range
+AttributeError: 'object' object has no attribute 'x'
+AttributeError: 'int' object has no attribute '__foo__'
+TypeError: can't multiply sequence by non-int of type 'str'
+TypeError: bad operand type for abs(): 'str'
+TypeError: bad operand type for unary -: 'str'
+OverflowError: int too large to convert to float
+TypeError: 'float' object cannot be interpreted as an integer
+TypeError: list indices must be integers or slices, not float
+TypeError: <lambda>.<locals>.<lambda>() missing 1 required positional argument: 'b'
+TypeError: <lambda>.<locals>.<lambda>() takes 1 positional argument but 2 were given
+TypeError: <lambda>.<locals>.<lambda>() got an unexpected keyword argument 'x'
+KeyError: 'b'
+TypeError: int() argument must be a string, a bytes-like object or a real number, not 'NoneType'
+TypeError: 'int' object is not iterable
+TypeError: '<' not supported between instances of 'int' and 'str'
+KeyError: 'popitem(): dictionary is empty'
+ValueError: bytes must be in range(0, 256)
+TypeError: can't multiply sequence by non-int of type 'float'
+ValueError: slice step cannot be zero
+ZeroDivisionError: zero to a negative power
+ZeroDivisionError: division by zero
+ZeroDivisionError: division by zero
+ValueError: Exceeds the limit (4300 digits) for integer string conversion: value has 5000 digits; use sys.set_int_max_str_digits() to increase the limit
+caught ValueError ('bad value',)
+finally runs
+else runs
+finally too
+finally before return
+cleanup after except
+try 2 from except
+DatabaseError table users failed with 42 users 42 True ('table users failed with 42',)
+wrapped ZeroDivisionError True
+during handling KeyError None
+no context None True
+handling, then re-raise
+re-raised original
+IndexError ['LookupError', 'Exception', 'BaseException', 'object']
+KeyError ['LookupError', 'Exception', 'BaseException', 'object']
+ZeroDivisionError ['ArithmeticError', 'Exception', 'BaseException', 'object']
+FileNotFoundError ['OSError', 'Exception', 'BaseException', 'object']
+RecursionError ['RuntimeError', 'Exception', 'BaseException', 'object']
+UnboundLocalError ['NameError', 'Exception', 'BaseException', 'object']
+True True True
+AssertionError math is broken
+bare assert AssertionError()
+('a', 1) ('a', 1) ValueError('a', 1) KeyError('k') 'k'  Exception()
+SystemExit 3
+StopIteration 7
+2 No such file or directory /no/such/file.txt [Errno 2] No such file or directory: '/no/such/file.txt'
+[0, 'f0', 'f1', 2, 'f2']
+finally 0
+finally 1
+finally 2
+2
+value 1
+caught from generator
+UnboundLocalError: cannot access local variable 'x' where it is not associated with a value
+TypeError() ()
+class raised ValueError
+TypeError: exceptions must derive from BaseException
+True Exception True
+SyntaxError '(' was never closed 1
+SyntaxError 1
+SyntaxError invalid syntax
+[1, 'bad', 2, 'none']
+inner finally
+outer caught 1
+ZeroDivisionError False
