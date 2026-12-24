@@ -416,7 +416,7 @@ void desktop_glass(canvas_t *c, rect_t r, int radius, uint32_t tint)
 #define DOCK_RADIUS 22
 #define DOCK_LIFT   14 /* how far a hovered icon rises */
 
-static const app_t *const pinned[] = { &app_terminal, &app_web, &app_files, &app_feeds, &app_music, &app_weather,
+static const app_t *const pinned[] = { &app_terminal, &app_web, &app_files, &app_code, &app_feeds, &app_music, &app_weather,
                                         &app_clock, &app_monitor, &app_settings, &app_calc, &app_comet, &app_about };
 #define PINNED   ((int)(sizeof(pinned) / sizeof(pinned[0])))
 #define DOCK_MAX 14
@@ -1436,7 +1436,8 @@ int desktop_key(const input_event_t *ev)
     if (ev->pressed) {
         super_alone = 0;
     }
-    if (ev->pressed && ev->key == ' ' && (ev->data & MOD_CTRL)) {
+    if (ev->pressed && ev->key == ' ' && (ev->data & MOD_CTRL) &&
+        (launcher_open() || win_focus == NULL || !(win_focus->app->flags & APP_OWN_KEYS))) {
         launcher_show(!launcher_open());
         return 1;
     }

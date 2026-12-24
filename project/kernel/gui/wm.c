@@ -997,7 +997,7 @@ void wm_key(const input_event_t *ev)
             }
             return;
         }
-        if (mods & MOD_ALT) {
+        if ((mods & MOD_ALT) && (w == NULL || !(w->app->flags & APP_OWN_KEYS))) {
             return; /* Alt combinations are the desktop's, and do nothing else */
         }
     }

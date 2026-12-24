@@ -41,6 +41,14 @@ typedef struct {
     int    refs;
 } input_t;
 
+/* proc_run_captured(): where the output of a program run for a task that is
+ * no shell's goes instead of a terminal - shared with the programs it starts. */
+typedef struct {
+    char  *buf;
+    size_t cap, len;
+    int    refs;
+} sink_t;
+
 struct proc {
     int          pid, task;
     uint64_t     space;
@@ -58,6 +66,7 @@ struct proc {
     int          nkids;
     waitq_t      kids_wq; /* a kid ended */
     input_t     *in;      /* fd 0, if it is not the keyboard */
+    sink_t      *sink;    /* fds 1 and 2, if they are not the terminal */
 };
 
 /* The shell's piped text as plain text: each line's escapes taken out. */
@@ -101,6 +110,27 @@ static volatile int live;
 static proc_t *self(void)
 {
     return sched_tls[SCHED_TLS_PROC];
+}
+
+/* What a program says on its terminal: there, or into its sink. */
+static void say(proc_t *p, const char *s, size_t n)
+{
+    if (p == NULL || p->sink == NULL) {
+        term_write(s, n);
+        return;
+    }
+    sink_t      *k    = p->sink;
+    const size_t room = k->len < k->cap ? k->cap - k->len : 0;
+    const size_t take = n < room ? n : room;
+    memcpy(k->buf + k->len, s, take);
+    k->len += take;
+}
+
+static void sink_drop(sink_t *k)
+{
+    if (k != NULL && --k->refs == 0) {
+        kfree(k);
+    }
 }
 
 int proc_count(void)
@@ -349,9 +379,11 @@ static void proc_exit(proc_t *p, int status)
     p->nkids = 0;
     input_drop(p->in);
     p->in = NULL;
-    if (p->parent == NULL) {
+    if (p->parent == NULL && p->sink == NULL) {
         input_set_foreground(NULL);
     }
+    sink_drop(p->sink);
+    p->sink = NULL;
     sched_set_space(0);
     vmm_space_free(p->space);
     p->space = 0;
@@ -369,7 +401,8 @@ static void proc_exit(proc_t *p, int status)
     }
 }
 
-static proc_t *spawn(proc_t *parent, const char *path, int argc, char **argv, const char *cwd, char *err, size_t errcap)
+static proc_t *spawn(proc_t *parent, const char *path, int argc, char **argv, const char *cwd, char *err, size_t errcap,
+                     sink_t *sink)
 {
     char    *data;
     uint64_t len;
@@ -409,22 +442,35 @@ static proc_t *spawn(proc_t *parent, const char *path, int argc, char **argv, co
     p->pid    = next_pid++;
     p->parent = parent;
     p->kill   = parent != NULL ? parent->kill : &p->killed;
-    p->in     = parent != NULL ? parent->in : input_from_shell();
-    if (parent != NULL && p->in != NULL) {
-        p->in->refs++;
+    p->sink   = parent != NULL ? parent->sink : sink;
+    if (p->sink != NULL) {
+        p->sink->refs++;
+    }
+    if (parent == NULL && sink != NULL) {
+        /* Run for a task that is no shell's: no keyboard, nothing to read. */
+        p->in = kzalloc(sizeof(input_t));
+        if (p->in != NULL) {
+            p->in->refs = 1;
+        }
+    } else {
+        p->in = parent != NULL ? parent->in : input_from_shell();
+        if (parent != NULL && p->in != NULL) {
+            p->in->refs++;
+        }
     }
     live++;
-    if (parent == NULL) {
+    if (parent == NULL && sink == NULL) {
         input_set_foreground(&p->killed);
     }
     p->task = sched_create(p->name, proc_main, p, SCHED_PRIO_SHELL);
     if (p->task < 0) {
         live--;
-        if (parent == NULL) {
+        if (parent == NULL && sink == NULL) {
             input_set_foreground(NULL);
         }
         vmm_space_free(p->space);
         input_drop(p->in);
+        sink_drop(p->sink);
         kfree(p);
         ksnprintf(err, errcap, "no memory for a task");
         return NULL;
@@ -437,7 +483,44 @@ static proc_t *spawn(proc_t *parent, const char *path, int argc, char **argv, co
 
 proc_t *proc_spawn(const char *path, int argc, char **argv, const char *cwd, char *err, size_t errcap)
 {
-    return spawn(NULL, path, argc, argv, cwd, err, errcap);
+    return spawn(NULL, path, argc, argv, cwd, err, errcap, NULL);
+}
+
+int proc_run_captured(const char *path, int argc, char **argv, const char *cwd, char *out, size_t cap, size_t *len,
+                      uint64_t timeout_ms, char *err, size_t errcap)
+{
+    *len   = 0;
+    err[0] = '\0';
+    /* The sink is shared with the program and whatever it starts, and goes
+     * with the last of them: the text is copied out of it here. */
+    sink_t *k = kzalloc(sizeof(sink_t) + cap);
+    if (k == NULL) {
+        ksnprintf(err, errcap, "out of memory");
+        return -1;
+    }
+    k->buf  = (char *)(k + 1);
+    k->cap  = cap;
+    k->refs = 1;
+    proc_t *p = spawn(NULL, path, argc, argv, cwd, err, errcap, k);
+    if (p == NULL) {
+        sink_drop(k);
+        return -1;
+    }
+    const uint64_t until = timer_ticks() + timer_ms_to_ticks(timeout_ms);
+    const uint64_t flags = irq_save();
+    while (!p->done) {
+        if (timer_ticks() >= until) {
+            p->killed = 1; /* ended at its next system call or interrupt */
+        }
+        sched_wait(&p->wq, timer_ms_to_ticks(50) + 1);
+    }
+    irq_restore(flags);
+    const int status = p->status;
+    kfree(p);
+    memcpy(out, k->buf, k->len);
+    *len = k->len;
+    sink_drop(k);
+    return status;
 }
 
 int proc_wait(proc_t *p)
@@ -478,7 +561,7 @@ static void user_fault(interrupt_frame_t *frame)
     } else {
         ksnprintf(msg, sizeof(msg), "\n%s: %s at %p (pid %d)\n", p->name, what, (void *)frame->rip, p->pid);
     }
-    term_write(msg, strlen(msg));
+    say(p, msg, strlen(msg));
     proc_exit(p, 128 + signal);
 }
 
@@ -488,7 +571,7 @@ static void user_return(interrupt_frame_t *frame)
     proc_t *p = self();
     if (p != NULL && *p->kill) {
         __asm__ __volatile__("sti");
-        term_write("^C\n", 3);
+        say(p, "^C\n", 3);
         proc_exit(p, 130);
     }
 }
@@ -578,7 +661,7 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
                 return -14;
             }
             if (p->fd[a].node == NULL) {
-                term_write(chunk, kk);
+                say(p, chunk, kk);
             } else {
                 const int64_t w = vfs_write(p->fd[a].node, p->fd[a].off, chunk, kk);
                 if (w < 0) {
@@ -729,7 +812,8 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
     }
     case SYS_YIELD: sched_yield(); return 0;
     case SYS_TERMSIZE: return (int64_t)term_cols() | (int64_t)term_rows() << 16;
-    case SYS_ISATTY: return a < FD_MAX && p->fd[a].used && p->fd[a].node == NULL && !(a == 0 && p->in != NULL);
+    case SYS_ISATTY:
+        return a < FD_MAX && p->fd[a].used && p->fd[a].node == NULL && !(a == 0 && p->in != NULL) && p->sink == NULL;
     case SYS_SPAWN: {
         /* The program: by name from /bin, or a path from where this one is. */
         char path[VFS_PATH_MAX], abs[VFS_PATH_MAX];
@@ -765,7 +849,7 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
             argv[argc++] = path;
         }
         char          err[96] = "";
-        const proc_t *k       = spawn(p, abs, argc, argv, p->cwd, err, sizeof(err));
+        const proc_t *k       = spawn(p, abs, argc, argv, p->cwd, err, sizeof(err), NULL);
         return k != NULL ? k->pid : -2;
     }
     case SYS_WAIT: {

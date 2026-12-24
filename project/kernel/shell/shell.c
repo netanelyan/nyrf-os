@@ -29,6 +29,8 @@ struct nysh_instance {
     volatile int   closing;
     void (*on_exit)(void *ctx);
     void          *exit_ctx;
+    char           dir[VFS_PATH_MAX]; /* where it starts, if not at home */
+    int            quiet;             /* no banner: a terminal inside an app */
 };
 
 extern char __nysh_state_start[], __nysh_state_end[];
@@ -108,6 +110,7 @@ static const struct {
     { cmds_archive, &cmds_archive_count },
     { cmds_audio, &cmds_audio_count },
     { cmds_claude, &cmds_claude_count },
+    { cmds_code, &cmds_code_count },
 };
 
 #define TABLE_COUNT ((int)(sizeof(tables) / sizeof(tables[0])))
@@ -1806,9 +1809,14 @@ void shell_main(void *arg)
     nysh_source("/etc/nyshrc");
     nysh_source(NYSH_HOME "/.nyshrc");
     history_load();
+    if (me->dir[0] != '\0') {
+        nysh_chdir(me->dir);
+    }
 
     term_puts("\x1b]0;shell\x07");
-    banner();
+    if (!me->quiet) {
+        banner();
+    }
     nysh_status_update();
     next_status_tick = timer_ticks() + timer_ms_to_ticks(STATUS_MS);
     next_blink_tick  = timer_ticks() + timer_ms_to_ticks(BLINK_MS);
@@ -1861,10 +1869,19 @@ void shell_main(void *arg)
 
 int nysh_spawn(term_t *t, input_queue_t *q, void (*on_exit)(void *ctx), void *ctx)
 {
+    return nysh_spawn_in(t, q, NULL, 0, on_exit, ctx);
+}
+
+int nysh_spawn_in(term_t *t, input_queue_t *q, const char *dir, int quiet, void (*on_exit)(void *ctx), void *ctx)
+{
     nysh_instance_t *i = kzalloc(sizeof(*i));
     if (i == NULL) {
         return -1;
     }
+    if (dir != NULL) {
+        ksnprintf(i->dir, sizeof(i->dir), "%s", dir);
+    }
+    i->quiet    = quiet;
     i->term     = t;
     i->queue    = q;
     i->on_exit  = on_exit;

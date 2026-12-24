@@ -323,6 +323,27 @@ static void render(canvas_t *c, int id, int x, int y, int size)
         path_fill(c, &p, GFX_RGB(0xffffff));
         break;
     }
+    case ICON_IDE: {
+        base(c, x, y, size, 0x3d9bff, 0x1846c9);
+        /* Code: a pair of angle brackets and a slash, and the four-pointed
+         * spark of the assistant beside them. */
+        const int32_t w = U(5);
+#define L(a, b, c2, d) path_stroke(&p, U(a) + FX(x), U(b) + FX(y), U(c2) + FX(x), U(d) + FX(y), w)
+        L(22, 22, 12, 33);
+        L(12, 33, 22, 44);
+        L(42, 22, 52, 33);
+        L(52, 33, 42, 44);
+#undef L
+        path_fill(c, &p, gfx_rgba(0xFFFFFF, 250));
+        path_init(&p, segs, 4096);
+        path_stroke(&p, U(35) + FX(x), U(19) + FX(y), U(29) + FX(x), U(47) + FX(y), U(4));
+        path_fill(c, &p, gfx_rgba(0xFFFFFF, 190));
+        path_init(&p, segs, 4096);
+        static const int16_t spark[] = { 50, 6, 52, 12, 58, 14, 52, 16, 50, 22, 48, 16, 42, 14, 48, 12 };
+        poly(&p, spark, 8, size, x, y);
+        path_fill(c, &p, GFX_RGB(0xffd27a));
+        break;
+    }
     case ICON_PICTURE: {
         /* A picture in a list: the print alone. */
         path_rrect(&p, U(7) + FX(x), U(12) + FX(y), U(50), U(40), U(5));

@@ -8,7 +8,7 @@
 #include <kernel/gui.h>
 
 const app_t *const gui_apps[] = {
-    &app_terminal, &app_web, &app_files, &app_editor, &app_monitor, &app_settings, &app_calc, &app_weather,
+    &app_terminal, &app_web, &app_files, &app_code, &app_editor, &app_monitor, &app_settings, &app_calc, &app_weather,
     &app_music, &app_clock, &app_feeds, &app_viewer, &app_comet, &app_about,
 };
 const int gui_app_count = (int)(sizeof(gui_apps) / sizeof(gui_apps[0]));
