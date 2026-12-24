@@ -13,6 +13,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define OB_HOST 1 /* main.c's profile reads the real clock */
+
 #define O_READ   0
 #define O_WRITE  1
 

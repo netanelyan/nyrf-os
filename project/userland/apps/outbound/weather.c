@@ -116,7 +116,13 @@ uint32_t light_lambert(const float albedo[3], const float n[3], const float emis
 void env_at(float y, float out[3])
 {
     static const float stop[5] = { 0.00f, 0.36f, 0.49f, 0.52f, 1.00f };
-    const float        v       = 0.5f - (float)asin(clampd(y, -1, 1)) * INV_PI;
+    /* asin by Abramowitz and Stegun's 4.4.45, good to 5e-5: this is asked for
+     * once or twice for every face of every car, every frame */
+    const float ay   = clampf(y < 0 ? -y : y, 0, 1);
+    const float poly = 1.5707288f + ay * (-0.2121144f + ay * (0.0742610f - 0.0187293f * ay));
+    float       as   = 1.5707963f - fsqrt(1 - ay) * poly;
+    as               = y < 0 ? -as : as;
+    const float v    = 0.5f - as * INV_PI;
     int                i       = 0;
     while (i < 3 && v > stop[i + 1]) {
         i++;

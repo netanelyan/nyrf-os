@@ -26,6 +26,18 @@ void sleep_ms(uint64_t ms)
     (void)ms;
 }
 
+/* the machine's own clock, for the profile */
+__declspec(dllimport) int __stdcall QueryPerformanceCounter(long long *c);
+__declspec(dllimport) int __stdcall QueryPerformanceFrequency(long long *f);
+
+uint64_t host_real_ns(void)
+{
+    long long c, f;
+    QueryPerformanceCounter(&c);
+    QueryPerformanceFrequency(&f);
+    return (uint64_t)((double)c / (double)f * 1e9);
+}
+
 int host_open(const char *path, int mode)
 {
     return _open(path, mode == O_WRITE ? (_O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY) : (_O_RDONLY | _O_BINARY),

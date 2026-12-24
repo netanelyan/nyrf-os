@@ -21,7 +21,7 @@
 #include "ob.h"
 
 #define FS    48000.0
-#define LEAD  3400 /* frames kept queued ahead of the card */
+#define LEAD  4000 /* frames kept queued ahead of the card: 83 ms */
 #define BLOCK 64
 
 typedef struct {

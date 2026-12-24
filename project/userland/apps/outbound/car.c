@@ -203,9 +203,15 @@ static void expand(const pt_t *p, int n, float e, pt_t *out)
     }
 }
 
-/* An extruded profile across [-half-bt, half+bt]; bt = bs = 0 is a plain slab. */
-static void shell(cmesh_t *cm, const p2_t *prof, int np, float width, float bevel, int mat, double (*sec)(double, double))
+/* An extruded profile across [-half-bt, half+bt]; bt = bs = 0 is a plain slab.
+ * fine: the player's car, each edge in four and the sides split twice, with
+ * a ring at 45 degrees in the bevel; otherwise a traffic car's, which is
+ * seen smaller and twenty times over - each edge in two, the sides split once,
+ * the bevel a single step. */
+static void shell(cmesh_t *cm, const p2_t *prof, int np, float width, float bevel, int mat, double (*sec)(double, double),
+                  int fine)
 {
+    const int split = fine ? 4 : 2, depth = fine ? 2 : 1;
     warp = sec;
     pt_t base[MAXP / 4];
     int  n = np < MAXP / 4 ? np : MAXP / 4;
@@ -219,20 +225,26 @@ static void shell(cmesh_t *cm, const p2_t *prof, int np, float width, float beve
             base[n - 1 - i] = t;
         }
     }
-    /* the outline, each edge in four, to meet the sides' split triangles */
+    /* the outline, each edge split to meet the sides' split triangles */
     pt_t o[MAXP];
     int  no = 0;
     for (int i = 0; i < n; i++) {
         const pt_t a = base[i], b = base[(i + 1) % n];
-        for (int k = 0; k < 4; k++) {
-            o[no++] = (pt_t){ a.u + (b.u - a.u) * k / 4, a.v + (b.v - a.v) * k / 4 };
+        for (int k = 0; k < split; k++) {
+            o[no++] = (pt_t){ a.u + (b.u - a.u) * k / split, a.v + (b.v - a.v) * k / split };
         }
     }
     const float half = width / 2;
     /* rings: x, and how far out the outline is at it */
     float xs[6], es[6];
     int   nr;
-    if (bevel > 0) {
+    if (bevel > 0 && !fine) {
+        const float x0[4] = { -(half + bevel), -half, half, half + bevel };
+        const float e0[4] = { 0, bevel, bevel, 0 };
+        memcpy(xs, x0, sizeof(x0));
+        memcpy(es, e0, sizeof(e0));
+        nr = 4;
+    } else if (bevel > 0) {
         const float bt = bevel, bs = bevel;
         const float x0[6] = { -(half + bt), -(half + bt * 0.7071f), -half, half, half + bt * 0.7071f, half + bt };
         const float e0[6] = { 0, bs * 0.7071f, bs, bs, bs * 0.7071f, 0 };
@@ -277,7 +289,7 @@ static void shell(cmesh_t *cm, const p2_t *prof, int np, float width, float beve
         const float x         = s ? xs[nr - 1] : xs[0];
         const float toward[3] = { s ? 1.0f : -1.0f, 0, 0 };
         for (int t = 0; t < nt; t++) {
-            cap_tri(cm, x, base[tris[t][0]], base[tris[t][1]], base[tris[t][2]], 2, mat, toward);
+            cap_tri(cm, x, base[tris[t][0]], base[tris[t][1]], base[tris[t][2]], depth, mat, toward);
         }
     }
 }
@@ -422,9 +434,9 @@ static void build_car(int i)
     const car_spec_t *s = CARS[i];
     built_t          *b = &built[i];
     cm_init(&b->body);
-    shell(&b->body, s->body, s->nbody, s->width, 0.09f, CM_PAINT, s->section);
+    shell(&b->body, s->body, s->nbody, s->width, 0.09f, CM_PAINT, s->section, 1);
     for (int g = 0; g < s->nglasses; g++) {
-        shell(&b->body, s->glass[g], s->nglass[g], s->glass_width, 0, CM_GLASS, s->section);
+        shell(&b->body, s->glass[g], s->nglass[g], s->glass_width, 0, CM_GLASS, s->section, 1);
     }
     for (int t = 0; t < s->ntrim; t++) {
         const trim_t *tr = &s->trim[t];
@@ -448,14 +460,14 @@ static void build_car(int i)
 void traffic_build(void)
 {
     cm_init(&tr_body);
-    shell(&tr_body, TRAFFIC_BODY, 12, 1.62f, 0.09f, CM_BODY_TRAFFIC, traffic_section);
-    shell(&tr_body, TRAFFIC_GLASS, 6, 1.86f, 0, CM_DARK, traffic_section);
+    shell(&tr_body, TRAFFIC_BODY, 12, 1.62f, 0.09f, CM_BODY_TRAFFIC, traffic_section, 0);
+    shell(&tr_body, TRAFFIC_GLASS, 6, 1.86f, 0, CM_DARK, traffic_section, 0);
     static const float wp[4][2] = { { -0.76f, -1.30f }, { 0.76f, -1.30f }, { -0.76f, 1.30f }, { 0.76f, 1.30f } };
     for (int i = 0; i < 4; i++) {
         /* a cylinder along x: a disc along z, turned */
         cmesh_t tmp;
         cm_init(&tmp);
-        cm_disc(&tmp, 0.32f, 0.24f, 0, 0, 0, CM_DARK, 10);
+        cm_disc(&tmp, 0.32f, 0.24f, 0, 0, 0, CM_DARK, 8);
         for (int t = 0; t < tmp.m.nt; t++) {
             float p[3][3];
             const int ix[3] = { tmp.m.t[t].a, tmp.m.t[t].b, tmp.m.t[t].c };
@@ -575,7 +587,11 @@ static void relight(cmesh_t *cm, const float R[9], double ox, double oy, double 
         const double wy = oy + R[3] * cl[0] + R[4] * cl[1] + R[5] * cl[2];
         const double wz = oz + R[6] * cl[0] + R[7] * cl[1] + R[8] * cl[2];
         v[0]            = (float)(CAM.ex - wx), v[1] = (float)(CAM.ey - wy), v[2] = (float)(CAM.ez - wz);
-        const float l   = fsqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        /* turned away from the eye: the fill will cull it, so do not light it */
+        if (n[0] * v[0] + n[1] * v[1] + n[2] * v[2] < 0) {
+            continue;
+        }
+        const float l = fsqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
         if (l > 0) {
             v[0] /= l, v[1] /= l, v[2] /= l;
         }

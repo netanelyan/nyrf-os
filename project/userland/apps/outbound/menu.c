@@ -275,58 +275,60 @@ void menu_draw(gwin_t *w)
         dx += ww + S(7);
     }
 
-    /* -- along the bottom -- */
+    /* -- along the bottom, laid out from the foot up by the sizes the type
+     * actually came out at: below 900 lines a lot of it is held at nine
+     * pixels, and spacing laid out for the CSS sizes would let it collide -- */
     const int bottom = V.y + V.h - (int)(V.h * 0.026f);
-    const int hs     = F(10);
-    help_line(cx, bottom - S(6) - 2 * S(19.5f), "*W*/*S* gas & brake   *A*/*D* steer   *Space* handbrake   *C* camera   *G* autopilot   *H* headlights", hs);
-    help_line(cx, bottom - S(6) - S(19.5f), "*E* cruise on/off   *Shift* clutch - hold to change gear   *1*-*7* gears   *0* neutral   *T* back to auto", hs);
-    help_line(cx, bottom - S(6), "reverse: *R* to select it, then *S* to back up and *W* to stop  \xc2\xb7  *P* fresh car   *M* sound   *Esc* back here", hs);
-    const int go_y = bottom - S(6) - 2 * S(19.5f) - S(16) - S(8);
+    const int hs = F(10), lh = S(19.5f) > hs + 5 ? S(19.5f) : hs + 5;
+    help_line(cx, bottom - 2 * lh, "*W*/*S* gas & brake   *A*/*D* steer   *Space* handbrake   *C* camera   *G* autopilot   *H* headlights", hs);
+    help_line(cx, bottom - lh, "*E* cruise on/off   *Shift* clutch - hold to change gear   *1*-*7* gears   *0* neutral   *T* back to auto", hs);
+    help_line(cx, bottom, "reverse: *R* to select it, then *S* to back up and *W* to stop  \xc2\xb7  *P* fresh car   *M* sound   *Esc* back here", hs);
+    const int go_y = bottom - 2 * lh - hs - (S(16) > 8 ? S(16) : 8);
     /* the one thing on the screen you are meant to press, pulsing */
     const double ph  = 0.5 + 0.5 * sin(G.t * 2 * M_PI / 2.1);
     const uint32_t gc = mix(0x8a7440, 0xffd166, (int)(ph * 255));
-    const int gw = spaced_w("DRIVE", F(15), FACE_SEMIBOLD, 6), kw = text_w(W, "Enter", F(12), FACE_SEMIBOLD, 0) + S(18);
+    const int gw = spaced_w("DRIVE", F(15), FACE_SEMIBOLD, 6), kw = text_w(W, "Enter", F(12), FACE_SEMIBOLD, 0) + S(18) + 4;
     const int gx = cx - (gw + kw + S(12)) / 2;
-    draw_round(W, gx, go_y - F(12) - S(4), kw, F(12) + S(9), S(5), 0xffd166, 40);
-    draw_text(W, gx + S(9), go_y - S(1), "Enter", F(12), gc, FACE_SEMIBOLD);
+    draw_round(W, gx, go_y - F(12) - 3, kw, F(12) + 7, 4, 0xffd166, 40);
+    draw_text(W, gx + (kw - text_w(W, "Enter", F(12), FACE_SEMIBOLD, 0)) / 2, go_y, "Enter", F(12), gc, FACE_SEMIBOLD);
     spaced(gx + kw + S(12) + gw / 2, go_y, "DRIVE", F(15), gc, FACE_SEMIBOLD, 6);
     hit(gx, go_y - F(15) - S(6), gw + kw + S(12), F(15) + S(12), HIT_GO, 0);
     /* what the row you are on is, in two lines */
-    const char *st = row_stats(row, pend[row]);
+    const char *st  = row_stats(row, pend[row]);
     const char *bar = strchr(st, '|');
-    const int   desc_y = go_y - S(4) - F(15) - S(4);
+    const int   dl  = F(11) + (S(8) > 4 ? S(8) : 4);
+    const int   desc_y = go_y - F(15) - (S(13) > 7 ? S(13) : 7);
     if (bar != NULL) {
         snprintf(buf, sizeof(buf), "%.*s", (int)(bar - st), st);
-        spaced(cx, desc_y - F(11) * 17 / 10, buf, F(11), 0x908c94, FACE_REGULAR, 0);
+        spaced(cx, desc_y - dl, buf, F(11), 0x908c94, FACE_REGULAR, 0);
         spaced(cx, desc_y, bar + 1, F(11), 0x908c94, FACE_REGULAR, 0);
     } else {
         spaced(cx, desc_y, st, F(11), 0x908c94, FACE_REGULAR, 0);
     }
     /* the pills */
-    const int pill_bottom = desc_y - F(11) * 17 / 10 - F(11) - S(13);
-    const int ph_         = S(8) + F(8) + S(4) + F(13) + S(9);
+    const int pad = S(8) > 5 ? S(8) : 5, gap = S(4) > 3 ? S(4) : 3;
+    const int pill_bottom = desc_y - dl - F(11) - (S(13) > 8 ? S(13) : 8);
+    const int ph_         = pad + F(8) + gap + F(13) + pad + 2;
     int       pw[NROWS], ptot = 0;
     for (int r = 1; r < NROWS; r++) {
         const int w1 = spaced_w(row_value(r, pend[r]), F(13), FACE_SEMIBOLD, 1.4f);
         const int w2 = spaced_w(ROW_LABEL[r], F(8), FACE_REGULAR, 2.4f);
-        pw[r]        = (w1 > w2 ? w1 : w2) + S(30);
+        pw[r]        = (w1 > w2 ? w1 : w2) + S(30) + 6;
         ptot += pw[r] + (r > 1 ? S(9) : 0);
     }
     int px = cx - ptot / 2;
     for (int r = 1; r < NROWS; r++) {
         const int on = r == row;
-        const int py = pill_bottom - ph_ - (on ? S(3) : 0);
-        draw_round(W, px, py, pw[r], ph_, S(9), on ? 0xffd166 : 0xffffff, on ? 34 : 12);
+        const int py = pill_bottom - ph_ - (on ? S(3) + 1 : 0);
         if (on) {
-            /* the border, as a ring of the same rounded box */
-            draw_round(W, px, py, pw[r], 1, 0, 0xffd166, 200);
-            draw_round(W, px, py + ph_ - 1, pw[r], 1, 0, 0xffd166, 200);
-            draw_fill_alpha(W, px, py + S(4), 1, ph_ - S(8), 0xffd166, 200);
-            draw_fill_alpha(W, px + pw[r] - 1, py + S(4), 1, ph_ - S(8), 0xffd166, 200);
+            /* the gold border: the box a pixel larger, under the fill */
+            draw_round(W, px - 1, py - 1, pw[r] + 2, ph_ + 2, S(9) + 1, 0xffd166, 210);
+            draw_round(W, px, py, pw[r], ph_, S(9), 0x2a2218, 255);
         }
+        draw_round(W, px, py, pw[r], ph_, S(9), on ? 0xffd166 : 0xffffff, on ? 34 : 12);
         const int m = px + pw[r] / 2;
-        spaced(m, py + S(8) + F(8), ROW_LABEL[r], F(8), on ? 0xd8b060 : 0x6e6a74, FACE_REGULAR, 2.4f);
-        spaced(m, py + S(8) + F(8) + S(4) + F(13), row_value(r, pend[r]), F(13), 0xf0f0f0, FACE_SEMIBOLD, 1.4f);
+        spaced(m, py + pad + F(8), ROW_LABEL[r], F(8), on ? 0xd8b060 : 0x6e6a74, FACE_REGULAR, 2.4f);
+        spaced(m, py + pad + F(8) + gap + F(13), row_value(r, pend[r]), F(13), 0xf0f0f0, FACE_SEMIBOLD, 1.4f);
         hit(px, py, pw[r], ph_, HIT_PILL, r);
         px += pw[r] + S(9);
     }

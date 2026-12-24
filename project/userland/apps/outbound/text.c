@@ -63,15 +63,24 @@ int text_at(gwin_t *w, int x, int y, const char *s, int size, uint32_t col, int 
         draw_text(w, cx, y, s, size, col, face);
         return width;
     }
-    char one[2] = { 0, 0 };
+    char one[8];
     for (const char *p = s; *p; p++) {
         if (*p == ' ') {
             cx += char_w(w, ' ', size, face) + spacing;
             continue;
         }
-        one[0] = *p;
+        /* a character, all of its UTF-8 bytes */
+        int len = 1;
+        if ((unsigned char)*p >= 0xC0) {
+            while (len < 6 && (((unsigned char)p[len]) & 0xC0) == 0x80) {
+                len++;
+            }
+        }
+        memcpy(one, p, (size_t)len);
+        one[len] = 0;
         draw_text(w, cx, y, one, size, col, face);
-        cx += char_w(w, *p, size, face) + spacing;
+        cx += (len == 1 ? char_w(w, *p, size, face) : text_width(w, one, size, face)) + spacing;
+        p += len - 1;
     }
     return width;
 }

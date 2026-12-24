@@ -39,6 +39,22 @@ uint64_t now_ns(void)
     return uptime_ns();
 }
 
+/* The clock the profile is read by: on nyrf the same one, and in the host
+ * build the machine's real one, whose simulated clock only moves at each
+ * present. */
+#ifdef OB_HOST
+uint64_t host_real_ns(void);
+static uint64_t prof_ns(void)
+{
+    return host_real_ns();
+}
+#else
+static uint64_t prof_ns(void)
+{
+    return uptime_ns();
+}
+#endif
+
 /* The picture's place in the window: the largest 16:9 that fits, and the
  * inner picture that size divided by the whole number that brings it nearest
  * the quality's height - so every pixel is simply repeated, which is the
@@ -180,37 +196,37 @@ static const char *const prof_name[P_N] = { "world", "cars", "paint", "sky", "po
 static void render(void)
 {
     uint64_t t[P_N + 1];
-    t[0] = now_ns();
+    t[0] = prof_ns();
     r3d_begin();
     fog_set(L.fog_rgb, L.horizon_rgb, L.fog_density, (float)(world_ahead() * CHUNK * SEG));
     world_draw();
-    t[1] = now_ns();
+    t[1] = prof_ns();
     car_draw();
     traffic_draw();
-    t[2] = now_ns();
+    t[2] = prof_ns();
     world_draw_paint();
     car_draw_shadow();
-    t[3] = now_ns();
+    t[3] = prof_ns();
     sky_draw();
     rain_draw();
-    t[4] = now_ns();
+    t[4] = prof_ns();
     const condition_t *c = &CONDITIONS[G.cond];
     post_vignette(c->vignette, c->vignette_a);
     if (G.picking) {
         menu_shade();
     }
-    t[5] = now_ns();
+    t[5] = prof_ns();
     post_present(win, V.x, V.y, V.w, V.h);
-    t[6] = now_ns();
+    t[6] = prof_ns();
     if (G.picking) {
         menu_draw(win);
     } else {
         hud_draw(win);
     }
-    t[7] = now_ns();
+    t[7] = prof_ns();
     /* only the picture: the bars either side of it do not change */
     win_present_rect(win, V.x, V.y, V.w, V.h);
-    t[8] = now_ns();
+    t[8] = prof_ns();
     for (int i = 0; i < P_N; i++) {
         prof_ms[i] = prof_ms[i] * 0.9 + (double)(t[i + 1] - t[i]) / 1e6 * 0.1;
     }
@@ -238,7 +254,10 @@ static int make_icon(const char *path)
     V = (view_t){ 0, 0, S * K, S * K, 1 };
     world_stream(1);
     const double fx = sin(G.yaw), fz = -cos(G.yaw), rx = cos(G.yaw), rz = sin(G.yaw);
-    cam_look(G.px - fx * 7.5 - rx * 2.2, G.py + 2.2, G.pz - fz * 7.5 - rz * 2.2, G.px + fx * 30, G.py + 1.2, G.pz + fz * 30, 46);
+    /* behind the car and a little to one side, low, the road running out to
+     * the horizon past it: the original's favicon, with the car in it */
+    cam_look(G.px - fx * 6.4 - rx * 0.4, G.py + 2.1, G.pz - fz * 6.4 - rz * 0.4, G.px + fx * 10 - rx * 0.4, G.py + 0.1,
+             G.pz + fz * 10 - rz * 0.4, 44);
     r3d_begin();
     fog_set(L.fog_rgb, L.horizon_rgb, L.fog_density, (float)(world_ahead() * CHUNK * SEG));
     world_draw();
@@ -356,6 +375,9 @@ int main(int argc, char **argv)
     G.s_est   = START_S;
     apply_quality(quality);
     apply_terrain(road); /* and the conditions */
+    if (icon != NULL && at_what == NULL) {
+        at_what = "5200"; /* where the road curves away at dusk: the icon in the launcher */
+    }
     if (at_what != NULL) {
         /* an arc length, or "village": a little before the first one */
         if (strcmp(at_what, "village") == 0) {

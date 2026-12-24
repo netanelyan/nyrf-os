@@ -285,23 +285,56 @@ static double f_right_edge(int k)
     return rows[k].er - 0.30;
 }
 
-/* A strip over rows k0..k1, solid or polish. */
+/* The two corners of a strip across row k, into a mesh: their indices. */
+static void strip_row(chunk_t *c, int slot, int k, double off, double half, int what, int v[2])
+{
+    const row_t *r  = &rows[k];
+    const double rx = cos(r->h), rz = sin(r->h);
+    mesh_t      *m  = &c->m[slot];
+    for (int side = 0; side < 2; side++) {
+        const double o = off + (side ? half : -half);
+        v[side] = mesh_vert(m, (float)(r->x + rx * o), (float)(r->y + 0.085), (float)(r->z + rz * o),
+                            what == PAINT ? paint_rgb : polish_rgb);
+        if (what == POLISH) {
+            lin_put(c, slot, v[side], r->lin);
+        }
+    }
+}
+
+/* A strip over rows k0..k1, solid or polish, each row's two corners shared
+ * by the quads either side of it while they are in the same cell. */
 static void strip(chunk_t *c, int k0, int k1, off_fn off, double half, int what)
 {
+    int prev[2] = { -1, -1 }, prev_slot = -1, prev_k = -1;
     for (int k = k0; k < k1; k++) {
         const row_t *r0 = &rows[k], *r1 = &rows[k + 1];
-        const double a[5] = { r0->x, off(k), r0->y, r0->h, r0->z };
-        const double b[5] = { r1->x, off(k + 1), r1->y, r1->h, r1->z };
+        const double o0 = off(k), o1 = off(k + 1);
         /* The polish is the road darkened, so it stops where the road does:
          * as a lane tapers away its wheel tracks would run on over the
          * verge, where 30% of rubber on grass is nothing at all. */
         if (what == POLISH) {
-            const double o = absd(a[1]) + half, e0 = a[1] < 0 ? r0->el : r0->er, e1 = a[1] < 0 ? r1->el : r1->er;
+            const double o = absd(o0) + half, e0 = o0 < 0 ? r0->el : r0->er, e1 = o0 < 0 ? r1->el : r1->er;
             if (o > e0 - 0.4 || o > e1 - 0.4) {
+                prev_k = -1;
                 continue;
             }
         }
-        paint_quad(c, what, quarter_of_row(k), a, b, half, r0->lin);
+        const int q    = quarter_of_row(k);
+        const int slot = what == PAINT ? S_PAINT(q) : S_POLISH(q);
+        int       a[2], b[2];
+        if (prev_k == k && prev_slot == slot) {
+            a[0] = prev[0], a[1] = prev[1];
+        } else {
+            strip_row(c, slot, k, o0, half, what, a);
+        }
+        strip_row(c, slot, k + 1, o1, half, what, b);
+        mesh_t *m = &c->m[slot];
+        mesh_tri(m, a[0], a[1], b[0], 0);
+        mesh_tri(m, a[1], b[1], b[0], 0);
+        if (what == POLISH) {
+            c->sheen[slot] = 1;
+        }
+        prev[0] = b[0], prev[1] = b[1], prev_slot = slot, prev_k = k + 1;
     }
 }
 
