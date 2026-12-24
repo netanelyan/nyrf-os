@@ -169,11 +169,18 @@ void scenery_hedges(chunk_t *c)
 
 /* -- scrub and loose stone ---------------------------------------------------------- */
 
-void scenery_scrub(chunk_t *c)
+/* A forest chunk's nine hundred bushes are the longest thing in a build, so
+ * they are planted a few hundred at a time, a frame apart if need be: the
+ * chunk keeps its place (c->sub) and its random stream, so the order the
+ * numbers are drawn in - and so the bushes - is the same either way. 1 when
+ * the scrub and the stones are all down. */
+#define SCRUB_BATCH 300
+
+int scenery_scrub(chunk_t *c)
 {
     const terrain_t *T = &TERRAIN[G.terrain];
     if (T->city) {
-        return;
+        return 1;
     }
     const int    forest = T->forest;
     const double band = c->band, farm = c->farm;
@@ -181,7 +188,8 @@ void scenery_scrub(chunk_t *c)
      * the country becomes farmed, and the hedges take over. */
     int scrub = (int)round((forest ? 640 + 260 : 640) * (1 - farm * 0.88));
     scrub     = scrub < 1 ? 1 : scrub;
-    for (int b = 0; b < scrub; b++) {
+    const int b0 = c->sub, b1 = c->sub + SCRUB_BATCH < scrub ? c->sub + SCRUB_BATCH : scrub;
+    for (int b = b0; b < b1; b++) {
         const int    ki   = (int)ffloor(rnd(c) * CHUNK);
         const double s    = s_at(c, ki);
         const int    side = rnd(c) < 0.5 ? -1 : 1;
@@ -216,6 +224,11 @@ void scenery_scrub(chunk_t *c)
         emit_octa(obj(c, s, side, beyond, 1), &x, &mt);
         emit_tetra(obj(c, s, side, beyond, 2), &x, &mt);
     }
+    c->sub = b1;
+    if (b1 < scrub) {
+        return 0;
+    }
+    c->sub = 0;
 
     /* Loose stone: cheap variety where the heather thins out, cleared off the
      * farmland into the walls. */
@@ -241,6 +254,7 @@ void scenery_scrub(chunk_t *c)
         emit_dodeca(obj(c, s, side, dist - edge, 0), &x, &rock);
         emit_octa(obj(c, s, side, dist - edge, 1), &x, &rock);
     }
+    return 1;
 }
 
 /* -- trees, boulders, marker posts -------------------------------------------------- */

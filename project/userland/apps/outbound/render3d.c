@@ -229,11 +229,13 @@ static uint32_t fogcol[FOG_N];
  * silhouette. The other is this port's: the world ends where its last chunk
  * does, nearer than the original's when the quality is lowered, and an edge
  * there would show - so over the last quarter of the distance everything goes
- * into the sky's own colour at the horizon, which is what is behind it. Per
- * depth, the two make one colour and one amount. */
+ * the rest of the way into a colour of its own. (The horizon's was tried, and
+ * a hill whose top stood above the horizon line came out a pale dome against
+ * the darker sky there; main.c gives the fog's own colour, which leaves the
+ * far hills the silhouettes the original's screenshot has.) Per depth, the
+ * two make one colour and one amount. */
 void fog_set(uint32_t rgb, uint32_t horizon, float density, float end)
 {
-
     for (int i = 0; i < FOG_N; i++) {
         const double d = (double)i;
         const double f = 1 - exp(-(density * d) * (density * d));
@@ -349,9 +351,11 @@ static inline int span(const setup_t *s, int y, int *x0, int *x1)
 static void fill_gouraud(const sv_t *p0, const sv_t *p1, const sv_t *p2, int mark)
 {
     setup_t s;
+    R3D_STATS.fills++;
     if (!setup(&s, p0, p1, p2)) {
         return;
     }
+    R3D_STATS.setups++;
     const sv_t *a = s.a;
     float       zdx, zdy, rdx, rdy, gdx, gdy, bdx, bdy;
     grad(&s, a->iz, s.b->iz, s.c->iz, &zdx, &zdy);
@@ -389,13 +393,23 @@ static void fill_gouraud(const sv_t *p0, const sv_t *p1, const sv_t *p2, int mar
             }
             continue;
         }
-        const float ex = dx + (float)(n - 1);
-        const float r0 = clamp255(ra + rdx * dx + rdy * dy), r1 = clamp255(ra + rdx * ex + rdy * dy);
-        const float g0 = clamp255(ga + gdx * dx + gdy * dy), g1 = clamp255(ga + gdx * ex + gdy * dy);
-        const float b0 = clamp255(ba + bdx * dx + bdy * dy), b1 = clamp255(ba + bdx * ex + bdy * dy);
-        const float k  = n > 1 ? 65536.0f / (float)(n - 1) : 0;
-        int32_t     r = (int32_t)(r0 * 65536), g = (int32_t)(g0 * 65536), b = (int32_t)(b0 * 65536);
-        const int32_t dr = (int32_t)((r1 - r0) * k), dg = (int32_t)((g1 - g0) * k), db = (int32_t)((b1 - b0) * k);
+        /* Stepped by the plane's own gradient: every pixel centre on the
+         * span is inside the triangle, so the colour there is between the
+         * corners' and the steps stay in range. Only when rounding says
+         * otherwise at an end - a sliver, its planes steep - are both ends
+         * clamped and the step worked out between them. */
+        const float fn = (float)(n - 1);
+        float       r0 = ra + rdx * dx + rdy * dy, g0 = ga + gdx * dx + gdy * dy, b0 = ba + bdx * dx + bdy * dy;
+        float       sr = rdx, sg = gdx, sb = bdx;
+        const float r1 = r0 + sr * fn, g1 = g0 + sg * fn, b1 = b0 + sb * fn;
+        if (r0 < 0 || r0 > 255.49f || g0 < 0 || g0 > 255.49f || b0 < 0 || b0 > 255.49f || r1 < 0 || r1 > 255.49f ||
+            g1 < 0 || g1 > 255.49f || b1 < 0 || b1 > 255.49f) {
+            r0 = clamp255(r0), g0 = clamp255(g0), b0 = clamp255(b0);
+            const float k = n > 1 ? 1.0f / fn : 0;
+            sr = (clamp255(r1) - r0) * k, sg = (clamp255(g1) - g0) * k, sb = (clamp255(b1) - b0) * k;
+        }
+        int32_t       r = (int32_t)(r0 * 65536), g = (int32_t)(g0 * 65536), b = (int32_t)(b0 * 65536);
+        const int32_t dr = (int32_t)(sr * 65536), dg = (int32_t)(sg * 65536), db = (int32_t)(sb * 65536);
         if (mark) {
             for (int x = x0; x < x1; x++, iz += zdx, r += dr, g += dg, b += db) {
                 if (iz >= zb[x] * MARK_TOL) {
@@ -614,6 +628,7 @@ static void draw_with(const mesh_t *m, const float M[9], const float T[3], const
         pv     = p;
         pv_cap = m->nv;
     }
+    const uint64_t c0 = __builtin_ia32_rdtsc();
     for (int i = 0; i < m->nv; i++) {
         const vtx_t *v = &m->v[i];
         pv_t        *p = &pv[i];
@@ -622,6 +637,9 @@ static void draw_with(const mesh_t *m, const float M[9], const float T[3], const
         p->z           = M[6] * v->x + M[7] * v->y + M[8] * v->z + T[2];
         project(p);
     }
+    const uint64_t c1 = __builtin_ia32_rdtsc();
+    R3D_STATS.cyc_vert += c1 - c0;
+    R3D_STATS.verts += m->nv;
     R3D_STATS.meshes++;
     R3D_STATS.tris_in += m->nt;
     const int      kind = m->kind;
@@ -663,6 +681,16 @@ static void draw_with(const mesh_t *m, const float M[9], const float T[3], const
                 continue;
             }
         }
+        /* No pixel centre's row between its top and its bottom: nothing to
+         * fill, and a third of the far triangles in a forest are that. */
+        {
+            float ylo = a->sy < b->sy ? a->sy : b->sy, yhi = a->sy > b->sy ? a->sy : b->sy;
+            ylo       = c->sy < ylo ? c->sy : ylo;
+            yhi       = c->sy > yhi ? c->sy : yhi;
+            if (iceil(ylo - 0.5f) >= iceil(yhi - 0.5f)) {
+                continue;
+            }
+        }
         R3D_STATS.tris_drawn++;
         sv_t s[3];
         const pv_t *p[3] = { a, b, c };
@@ -694,10 +722,19 @@ static void draw_with(const mesh_t *m, const float M[9], const float T[3], const
         }
         fill_gouraud(&s[0], &s[1], &s[2], kind == M_MARK);
     }
+    R3D_STATS.cyc_tri += __builtin_ia32_rdtsc() - c1;
 }
 
 static int lod_ok(const mesh_t *m, float dist)
 {
+    /* Things standing on the ground whose nearest point is already all but
+     * fog are not drawn: in the forest's and the city's thick air that is
+     * most of the far cells, and what they would have drawn is the fog's
+     * colour over the fogged ground behind them. The ground itself always
+     * is, because its edge against the sky is the horizon. */
+    if (m->kind != M_SMOOTH && m->kind != M_MARK && fog_at(dist) >= 250) {
+        return 0;
+    }
     if (m->lod_max <= 0) {
         return 1;
     }

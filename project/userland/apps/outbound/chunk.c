@@ -688,8 +688,14 @@ static chunk_t *find(int ci)
     return c->used && c->ci == ci ? c : NULL;
 }
 
+/* how long each stage takes, at worst and in all, for --debug */
+static double stage_max[8], stage_sum[8];
+static int    stage_n[8];
+
 static void stage(chunk_t *c)
 {
+    const uint64_t t0 = clock_ns();
+    const int      st = c->stage < 7 ? c->stage : 7;
     switch (c->stage) {
     case 0: {
         road_ensure(c->ci * CHUNK + CHUNK + 2);
@@ -708,7 +714,11 @@ static void stage(chunk_t *c)
     case 1: road_rows(c); ground(c, -1); break;
     case 2: road_rows(c); ground(c, 1); break;
     case 3: scenery_hedges(c); break;
-    case 4: scenery_scrub(c); break;
+    case 4:
+        if (!scenery_scrub(c)) {
+            return; /* more of it next time, in this same stage */
+        }
+        break;
     case 5: scenery_trees(c); break;
     case 6: scenery_buildings(c); break;
     default:
@@ -719,6 +729,10 @@ static void stage(chunk_t *c)
         break;
     }
     c->stage++;
+    const double ms = (double)(clock_ns() - t0) / 1e6;
+    stage_max[st]   = ms > stage_max[st] ? ms : stage_max[st];
+    stage_sum[st] += ms;
+    stage_n[st]++;
 }
 
 static void start(int ci)
@@ -822,6 +836,10 @@ void world_debug(void)
             }
             printf(" [%d%s %d]", c->ci, c->ready ? "" : " building", nt);
         }
+    }
+    printf("\noutbound: stages, mean/worst ms:");
+    for (int i = 0; i < 8; i++) {
+        printf(" %d %.1f/%.1f", i, stage_n[i] ? stage_sum[i] / stage_n[i] : 0, stage_max[i]);
     }
     printf("\n");
 }

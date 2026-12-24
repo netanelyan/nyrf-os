@@ -31,6 +31,7 @@ extern const float OBJ_BAND_END[OBJ_BANDS];
 
 typedef struct {
     int      used, ci, stage, ready;
+    int      sub;  /* how far into a stage done in parts (the scrub) */
     double   ox, oy, oz; /* the origin every mesh is about: the chunk's first road point */
     uint32_t rnd;
     double   band, farm;
@@ -57,7 +58,7 @@ static inline void chunk_local(const chunk_t *c, double x, double y, double z, f
 
 /* scenery.c: the build's stages after the road and the ground */
 void scenery_hedges(chunk_t *c);
-void scenery_scrub(chunk_t *c);
+int  scenery_scrub(chunk_t *c); /* 1 when done; it may take several calls */
 void scenery_trees(chunk_t *c);
 void scenery_buildings(chunk_t *c);
 

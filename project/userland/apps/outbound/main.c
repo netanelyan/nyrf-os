@@ -44,16 +44,17 @@ uint64_t now_ns(void)
  * present. */
 #ifdef OB_HOST
 uint64_t host_real_ns(void);
-static uint64_t prof_ns(void)
+uint64_t clock_ns(void)
 {
     return host_real_ns();
 }
 #else
-static uint64_t prof_ns(void)
+uint64_t clock_ns(void)
 {
     return uptime_ns();
 }
 #endif
+#define prof_ns clock_ns
 
 /* The picture's place in the window: the largest 16:9 that fits, and the
  * inner picture that size divided by the whole number that brings it nearest
@@ -198,7 +199,7 @@ static void render(void)
     uint64_t t[P_N + 1];
     t[0] = prof_ns();
     r3d_begin();
-    fog_set(L.fog_rgb, L.horizon_rgb, L.fog_density, (float)(world_ahead() * CHUNK * SEG));
+    fog_set(L.fog_rgb, L.fog_rgb, L.fog_density, (float)(world_ahead() * CHUNK * SEG));
     world_draw();
     t[1] = prof_ns();
     car_draw();
@@ -259,7 +260,7 @@ static int make_icon(const char *path)
     cam_look(G.px - fx * 6.4 - rx * 0.4, G.py + 2.1, G.pz - fz * 6.4 - rz * 0.4, G.px + fx * 10 - rx * 0.4, G.py + 0.1,
              G.pz + fz * 10 - rz * 0.4, 44);
     r3d_begin();
-    fog_set(L.fog_rgb, L.horizon_rgb, L.fog_density, (float)(world_ahead() * CHUNK * SEG));
+    fog_set(L.fog_rgb, L.fog_rgb, L.fog_density, (float)(world_ahead() * CHUNK * SEG));
     world_draw();
     car_draw();
     world_draw_paint();
@@ -311,7 +312,7 @@ int main(int argc, char **argv)
     static const char *const road_keys[NTERRAIN] = { "open", "forest", "city", "autobahn" };
     static const char *const cond_keys[NCOND] = { "morning", "evening", "rain", "snow" };
     int    car = 0, road = 0, cond = 1, trafficn = 2, manual = 0, autod = 0, cam = 0, quality = 1, bench = 0;
-    int    menu = 1, debug = 0, lights = -1, w = 960, h = 540;
+    int    menu = 1, debug = 0, lights = -1, w = 960, h = 540, repeat = 0;
     double seconds = 0, at = START_S;
     const char *shot = NULL, *icon = NULL, *at_what = NULL;
     for (int i = 1; i < argc; i++) {
@@ -352,6 +353,8 @@ int main(int argc, char **argv)
             menu = 0;
         } else if (strcmp(a, "--at") == 0) {
             at_what = v, i++;
+        } else if (strcmp(a, "--repeat") == 0) {
+            repeat = atoi(v), i++, menu = 0;
         }
     }
     if (bench && seconds <= 0) {
@@ -414,6 +417,32 @@ int main(int argc, char **argv)
     }
     layout();
     world_stream(1);
+    if (repeat > 0) {
+        /* One frame drawn again and again, the world standing still: the
+         * least time it took is what the renderer costs, whatever else the
+         * machine was doing meanwhile. */
+        for (int i = 0; i < 90; i++) { /* drive in a little, so it is moving */
+            sim_step(1.0 / 60, 0, 0, 0, 0, 0, 0);
+            camera_update(1.0 / 60);
+        }
+        double best = 1e9, best_world = 1e9;
+        for (int i = 0; i < repeat; i++) {
+            const uint64_t t0 = clock_ns();
+            render();
+            const double ms = (double)(clock_ns() - t0) / 1e6;
+            best            = ms < best ? ms : best;
+            best_world      = prof_ms[P_WORLD] < best_world ? prof_ms[P_WORLD] : best_world;
+        }
+        printf("outbound repeat: %s, %s, %dx%d: best frame %.2f ms; %d of %d tris, %d pixels\n", TERRAIN[G.terrain].name,
+               CONDITIONS[G.cond].name, FB.w, FB.h, best, R3D_STATS.tris_drawn, R3D_STATS.tris_in, R3D_STATS.pixels);
+        printf("outbound repeat: ");
+        for (int i = 0; i < P_N; i++) {
+            printf("%s %.2f  ", prof_name[i], prof_ms[i]);
+        }
+        printf("ms (averages)\n");
+        win_close(win);
+        return 0;
+    }
     if (menu) {
         menu_open();
     }
@@ -421,7 +450,8 @@ int main(int argc, char **argv)
 
     uint64_t last = now_ns(), next = last, start = last;
     double   sum = 0, worst = 0, sum_sim = 0, sum_draw = 0, sum_out = 0;
-    int      n = 0, ntris = 0;
+    int      n = 0, ntris = 0, nin = 0;
+    double   npix = 0;
     static float hist[8192];
     for (;;) {
         gevent_t e;
@@ -472,6 +502,8 @@ int main(int argc, char **argv)
             sum += frame;
             sum_sim += G.sim_ms, sum_draw += G.render_ms, sum_out += G.present_ms;
             ntris += R3D_STATS.tris_drawn;
+            nin += R3D_STATS.tris_in;
+            npix += R3D_STATS.pixels;
             worst = frame > worst ? frame : worst;
             if (n < 8192) {
                 hist[n] = (float)frame;
@@ -499,10 +531,13 @@ int main(int argc, char **argv)
                     hist[j + 1] = t;
                 }
                 printf("outbound bench: %s, %s, %s, %dx%d, %d frames: %.2f ms a frame (%.1f fps), p95 %.2f, worst %.2f;"
-                       " sim %.2f, draw %.2f, out %.2f; %d tris a frame; %.1f km\n",
+                       " sim %.2f, draw %.2f, out %.2f; %d of %d tris a frame, %.0f pixels filled; %.1f km\n",
                        car_name(G.car), TERRAIN[G.terrain].name, CONDITIONS[G.cond].name, FB.w, FB.h, n, sum / n,
-                       1000 * n / sum, hist[m * 95 / 100], worst, sum_sim / n, sum_draw / n, sum_out / n, ntris / n,
+                       1000 * n / sum, hist[m * 95 / 100], worst, sum_sim / n, sum_draw / n, sum_out / n, ntris / n, nin / n, npix / n,
                        G.odo / 1000);
+                printf("outbound bench: last frame %d meshes, %d vertices in %.2f Mcycles, %d tris (%d filled of %d) in %.2f Mcycles\n",
+                       R3D_STATS.meshes, R3D_STATS.verts, R3D_STATS.cyc_vert / 1e6, R3D_STATS.tris_in, R3D_STATS.setups,
+                       R3D_STATS.fills, R3D_STATS.cyc_tri / 1e6);
                 printf("outbound bench: ");
                 for (int i = 0; i < P_N; i++) {
                     printf("%s %.2f  ", prof_name[i], prof_ms[i]);

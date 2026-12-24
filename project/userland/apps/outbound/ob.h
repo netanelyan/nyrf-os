@@ -428,6 +428,7 @@ int png_write(const char *path, const uint32_t *px, int w, int h, int stride, in
 
 void apply_terrain(int i);
 void apply_quality(int q);
-uint64_t now_ns(void);
+uint64_t now_ns(void);   /* the simulation's clock */
+uint64_t clock_ns(void); /* the profile's: the machine's own, even in the host build */
 
 #endif /* OB_H */

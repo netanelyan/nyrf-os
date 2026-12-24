@@ -120,7 +120,8 @@ void r3d_dot(double x, double y, double z, float size_m, uint32_t rgb, int alpha
 float r3d_visible(double x, double y, double z, float r);
 
 typedef struct {
-    int tris_in, tris_drawn, meshes, pixels;
+    int      tris_in, tris_drawn, meshes, pixels, verts, fills, setups;
+    uint64_t cyc_vert, cyc_tri; /* cycles transforming vertices; in the triangle loop, fills and all */
 } r3d_stats_t;
 extern r3d_stats_t R3D_STATS;
 
