@@ -476,37 +476,47 @@ static void known_load(void)
 
 static void known_save(void)
 {
-    static known_t copy[KNOWN_MAX];
-    static char    text[KNOWN_MAX * 220 + 64];
-    uint64_t       flags = irq_save();
+    /* Saved from the station's task and from wifi_forget()'s caller: no
+     * buffer of its own is shared between them. */
+    const size_t cap  = KNOWN_MAX * 220 + 64;
+    known_t     *copy = kmalloc(sizeof(known));
+    char        *text = kmalloc(cap);
+    if (copy == NULL || text == NULL) {
+        kfree(copy);
+        kfree(text);
+        return;
+    }
+    uint64_t flags = irq_save();
     const int      n     = nknown;
-    memcpy(copy, known, sizeof(copy));
+    memcpy(copy, known, sizeof(known));
     irq_restore(flags);
-    size_t at = (size_t)ksnprintf(text, sizeof(text), "power %s\n", saved_power ? "on" : "off");
+    size_t at = (size_t)ksnprintf(text, cap, "power %s\n", saved_power ? "on" : "off");
     for (int i = 0; i < n; i++) {
         if (copy[i].secured) {
-            at += (size_t)ksnprintf(text + at, sizeof(text) - at, "wpa2 ");
+            at += (size_t)ksnprintf(text + at, cap - at, "wpa2 ");
             for (int k = 0; k < 32; k++) {
-                at += (size_t)ksnprintf(text + at, sizeof(text) - at, "%02x", copy[i].pmk[k]);
+                at += (size_t)ksnprintf(text + at, cap - at, "%02x", copy[i].pmk[k]);
             }
             text[at++] = ' ';
         } else {
-            at += (size_t)ksnprintf(text + at, sizeof(text) - at, "open ");
+            at += (size_t)ksnprintf(text + at, cap - at, "open ");
         }
         for (const char *s = copy[i].ssid; *s != '\0'; s++) {
             const uint8_t c = (uint8_t)*s;
             if (c < 0x20 || c == 0x7F || c == '\\') {
-                at += (size_t)ksnprintf(text + at, sizeof(text) - at, "\\x%02x", c);
+                at += (size_t)ksnprintf(text + at, cap - at, "\\x%02x", c);
             } else {
                 text[at++] = (char)c;
             }
         }
         text[at++] = '\n';
     }
-    memset(copy, 0, sizeof(copy));
+    memset(copy, 0, sizeof(known));
     vfs_mkdir_p(NYSH_HOME "/.config", NULL);
     vfs_write_file(KNOWN_FILE, NULL, text, at, 0);
-    memset(text, 0, sizeof(text));
+    memset(text, 0, cap);
+    kfree(copy);
+    kfree(text);
 }
 
 static int known_find(const char *ssid)
@@ -1079,9 +1089,13 @@ int wifi_scan(void)
 
 int wifi_networks(wifi_network_t *out, int max)
 {
-    static bss_t   snap[BSS_MAX];
+    /* A copy to read at leisure: the shell and the desktop both ask. */
+    bss_t *snap = kmalloc(sizeof(table));
+    if (snap == NULL) {
+        return 0;
+    }
     const uint64_t flags = irq_save();
-    memcpy(snap, table, sizeof(snap));
+    memcpy(snap, table, sizeof(table));
     irq_restore(flags);
     int n = 0;
     for (int i = 0; i < BSS_MAX; i++) {
@@ -1108,6 +1122,7 @@ int wifi_networks(wifi_network_t *out, int max)
         out[at].rssi     = b->rssi;
         out[at].security = b->security;
     }
+    kfree(snap);
     for (int i = 1; i < n; i++) {
         for (int k = i; k > 0 && out[k].rssi > out[k - 1].rssi; k--) {
             const wifi_network_t t = out[k];
