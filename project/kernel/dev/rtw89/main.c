@@ -1453,22 +1453,6 @@ int rtw89_probe(void)
     return 1;
 }
 
-/* -- until the station is linked in -------------------------------------------------------------- */
-
-/* The station (kernel/net/wifi/) defines these; without it, a radio has
- * nobody to give frames to, and these stand in, so that the driver links
- * on its own. */
-__attribute__((weak)) void wifi_attach(wifi_radio_t *r)
-{
-    (void)r;
-    klog("[rtw89] no 802.11 station in this kernel: the radio stays unused\n");
-}
-
-__attribute__((weak)) void wifi_rx(wifi_radio_t *r, const void *frame, size_t len, int rssi, int band, int channel)
-{
-    (void)r, (void)frame, (void)len, (void)rssi, (void)band, (void)channel;
-}
-
 /* -- wifihw ---------------------------------------------------------------------------------------- */
 
 int rtw89_cmd_wifihw(int argc, char **argv)
