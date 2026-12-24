@@ -60,7 +60,9 @@ typedef uint64_t dma_addr_t;
 #define typeof         __typeof__
 #define __packed       __attribute__((packed))
 #define __aligned(x)   __attribute__((aligned(x)))
+#ifndef __always_inline /* (glibc's headers have one, for the host test) */
 #define __always_inline inline __attribute__((always_inline))
+#endif
 #define __maybe_unused __attribute__((unused))
 #define fallthrough    __attribute__((fallthrough))
 #define likely(x)      __builtin_expect(!!(x), 1)
@@ -84,11 +86,17 @@ typedef uint64_t dma_addr_t;
 
 /* -- bits and fields ------------------------------------------------------------------- */
 
+#ifdef _WIN32
+/* The host test on Windows, where long is 32 bits: Linux's 64-bit masks */
+#define BIT(n)           (1ULL << (n))
+#define GENMASK(h, l)    (((~0ULL) << (l)) & (~0ULL >> (63 - (h))))
+#else
 #define BIT(n)           (1UL << (n))
-#define BIT_ULL(n)       (1ULL << (n))
 #define GENMASK(h, l)    (((~0UL) << (l)) & (~0UL >> (63 - (h))))
+#endif
+#define BIT_ULL(n)       (1ULL << (n))
 #define GENMASK_ULL(h, l) (((~0ULL) << (l)) & (~0ULL >> (63 - (h))))
-#define BITS_PER_LONG    64
+#define BITS_PER_LONG    (8 * (int)sizeof(unsigned long))
 #define BITS_TO_LONGS(n) (((n) + BITS_PER_LONG - 1) / BITS_PER_LONG)
 
 /* The shift of a mask's lowest set bit. A mask of 0 is a bug in the

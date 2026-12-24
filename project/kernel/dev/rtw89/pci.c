@@ -33,6 +33,8 @@
 /* The host test stands a simulated chip behind these. */
 u32  rtw89_sim_read32(u32 addr);
 void rtw89_sim_write(u32 addr, u32 data, int bytes);
+void *rtw89_sim_dma_alloc(u32 size, dma_addr_t *dma);
+void  rtw89_sim_dma_free_all(void);
 static inline u8 readb(const volatile void *a) { return (u8)rtw89_sim_read32((u32)(uintptr_t)a); }
 static inline u16 readw(const volatile void *a) { return (u16)rtw89_sim_read32((u32)(uintptr_t)a); }
 static inline u32 readl(const volatile void *a) { return rtw89_sim_read32((u32)(uintptr_t)a); }
@@ -1671,12 +1673,14 @@ const struct rtw89_pci_info rtw8852b_pci_info = {
 #define RTW89_NYRF_RXBUF_ROOM 16384 /* RTW89_PCI_RX_BUF_SIZE, rounded to pages */
 #define RTW89_NYRF_DMA_RUNS   96
 
+#ifndef NYRF_RTW89_HOST
 static struct {
     u64 phys;
     int pages;
 } dma_runs[RTW89_NYRF_DMA_RUNS];
-static int dma_nruns;
 static int dma_high_logged;
+#endif
+static int dma_nruns;
 
 /* A zeroed run of pages - a power of two of them, up to 64 - below 4 GiB:
  * NULL if there is none. */
@@ -1690,8 +1694,10 @@ static void *rtw89_dma_alloc(u32 size, dma_addr_t *dma)
     if (pages > 64 || dma_nruns == RTW89_NYRF_DMA_RUNS)
         return NULL;
 #ifdef NYRF_RTW89_HOST
-    phys = 0;
-    return NULL;
+    /* the host test's memory, zeroed, with addresses of its own below 4 GiB */
+    (void)phys;
+    dma_nruns++;
+    return rtw89_sim_dma_alloc((u32)pages * 4096, dma);
 #else
     phys = pmm_alloc_run(pages);
     if (!phys)
@@ -1713,7 +1719,9 @@ static void *rtw89_dma_alloc(u32 size, dma_addr_t *dma)
 
 static void rtw89_dma_free_all(void)
 {
-#ifndef NYRF_RTW89_HOST
+#ifdef NYRF_RTW89_HOST
+    rtw89_sim_dma_free_all();
+#else
     int i, k;
 
     for (i = 0; i < dma_nruns; i++)
