@@ -291,10 +291,11 @@ void settings_draw(canvas_t *c, rect_t r)
     claude_key_hint(cfg, hint, sizeof(hint));
     text_draw(c, face_bold, UI_SIZE, x0, y + 24, GFX_RGB(T->fg), "API Key");
     char about[160];
-    ksnprintf(about, sizeof(about), "%s. Kept in ~/.config/claude, shared with the shell's claude command.", hint);
+    ksnprintf(about, sizeof(about), "%s. Kept in ~/.config/claude, shared with the Claude app and the shell.",
+              cfg->key[0] != '\0' ? "Connected" : "Not connected");
     text_draw_ex(c, face_regular, 12, x0, y + 44, GFX_RGB(T->fg2), about, 0, cx - x0 - 24);
     {
-        const char  *label = cfg->key[0] != '\0' ? "Change the key" : "Sign in";
+        const char  *label = cfg->key[0] != '\0' ? "Account" : "Connect";
         const int    bw    = code_text_w(label) + 32;
         const rect_t b     = rect_make(cx + 220 - bw, y + (ROW_H - 30) / 2, bw, 30);
         code_button(c, b, label, 1, hit_hover(H_SETTINGS, 103, 0));

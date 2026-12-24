@@ -892,6 +892,12 @@ void chat_show(int on);
 void chat_ask(const char *prompt, int with_file, int with_sel);
 void chat_folder_changed(void);
 void chat_wheel(int n);
+/* The connect sheet (connect.c), over the whole window while it is up. */
+void chat_show_signin(void);
+int  chat_connect_up(void);
+void chat_connect_draw(canvas_t *c);
+int  chat_connect_event(const gui_event_t *e); /* 1: it was the sheet's */
+int  chat_connect_tick(void);                   /* 1: something to draw */
 
 /* Markdown, drawn: the chat's. Returns the height taken. */
 typedef struct {

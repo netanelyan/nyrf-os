@@ -1293,6 +1293,7 @@ static void c_draw(window_t *w, canvas_t *c)
     draw_toasts(c);
     quick_draw(c);
     draw_dialog(c);
+    chat_connect_draw(c); /* the connect sheet, over everything */
     drawn_once = 1;
     C->drawn_light = ui_light;
     extern uint64_t code_draw_ns;
@@ -1778,6 +1779,9 @@ static void c_event(window_t *w, const gui_event_t *e)
         return;
     }
     const int mods = input_modifiers();
+    if (e->type != GUI_WHEEL && e->type != GUI_FOCUS && e->type != GUI_BLUR && chat_connect_event(e)) {
+        return;
+    }
     switch (e->type) {
     case GUI_MOUSE_DOWN:
         C->mx = e->x, C->my = e->y;
@@ -2230,6 +2234,9 @@ static void dispatch_key(const gui_event_t *e)
 {
     C->now = code_now();
     C->blink_on = 1;
+    if (chat_connect_event(e)) {
+        return;
+    }
     if (C->dialog.open) {
         dialog_t *d = &C->dialog;
         if (e->key == 0x1B) {
@@ -2429,7 +2436,7 @@ static void c_tick(window_t *w)
         return;
     }
     C->now = code_now();
-    int redraw = 0;
+    int redraw = chat_connect_tick();
     if (ui_light != C->drawn_light && S.theme == 0) {
         redraw = 1;
     }

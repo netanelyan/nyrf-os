@@ -56,6 +56,7 @@
 #include <kernel/bootlog.h>
 #include <kernel/iommu.h>
 #include <kernel/i2c.h>
+#include <kernel/claude.h>
 
 /* Deliberate fault, to prove the exception path actually runs.
  *
@@ -305,6 +306,9 @@ void kernel_main(boot_info_t *bi_phys)
     /* The folders a home has - on a disk kept from before they were thought of, too. */
     vfs_mkdir_p(NYSH_HOME "/Music", NULL);
     vfs_mkdir_p(NYSH_HOME "/Downloads", NULL);
+    /* An API key left in the home's root from Windows, as claude-key.txt,
+     * goes where Claude keeps it, and the plain file goes. */
+    claude_key_import(NULL, 0);
     timer_zone_load();
     boot_step("net");
     net_init_cards(!safe);

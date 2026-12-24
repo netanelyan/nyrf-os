@@ -538,7 +538,7 @@ int claude_send(const claude_req_t *q, claude_reply_t *r)
 {
     memset(r, 0, sizeof(*r));
     if (q->cfg->key[0] == '\0') {
-        ksnprintf(r->error, sizeof(r->error), "no API key: set one in Settings, or with `claude key sk-ant-...`");
+        ksnprintf(r->error, sizeof(r->error), "not connected: connect your Anthropic account in Claude, or `claude key sk-ant-...`");
         return -1;
     }
     const char *model = q->model != NULL ? q->model : q->cfg->model;
@@ -577,4 +577,164 @@ void claude_reply_free(claude_reply_t *r)
     kfree(r->content);
     r->text    = NULL;
     r->content = NULL;
+}
+
+/* -- connecting ---------------------------------------------------------------------------- */
+
+static int key_char(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+}
+
+int claude_key_plausible(const char *s)
+{
+    if (strncmp(s, "sk-ant-", 7) != 0) {
+        return 0;
+    }
+    size_t n = 0;
+    for (; s[n] != '\0'; n++) {
+        if (!key_char(s[n])) {
+            return 0;
+        }
+    }
+    return n >= 20 && n < sizeof(((claude_config_t *)0)->key);
+}
+
+int claude_check(const claude_config_t *cfg, const char *key, claude_check_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    char       url[224], *headers;
+    const size_t hcap = strlen(key) + 128;
+    headers = kmalloc(hcap);
+    if (headers == NULL) {
+        ksnprintf(out->error, sizeof(out->error), "out of memory");
+        return -1;
+    }
+    /* The list of models costs nothing, and says what the key may use. */
+    ksnprintf(url, sizeof(url), "%s/v1/models?limit=100", cfg->base);
+    ksnprintf(headers, hcap, "x-api-key: %s\r\n" VERSION_HEADER, key);
+    const http_req_t q = { .method = "GET", .url = url, .headers = headers, .max = 256 * 1024, .timeout_ms = 15000,
+                           .no_redirects = 1 };
+    http_response_t r;
+    const int       e = http_send(&q, &r);
+    kfree(headers);
+    out->status = e == 0 ? r.status : 0;
+    int result = -1;
+    if (e != 0) {
+        ksnprintf(out->error, sizeof(out->error), "%s could not be reached: %s", cfg->base + (starts(cfg->base, "https://") ? 8 : 0),
+                  r.error[0] != '\0' ? r.error : "no answer");
+    } else if (r.status != 200) {
+        if (r.body != NULL) {
+            get_str(json_doc((const char *)r.body, r.len), "error.message", out->error, sizeof(out->error));
+        }
+        if (out->error[0] == '\0') {
+            ksnprintf(out->error, sizeof(out->error), "the API answered %d", r.status);
+        }
+    } else {
+        const json_t doc = json_doc((const char *)r.body, r.len);
+        json_t       data;
+        if (json_get(doc, "data", &data)) {
+            out->models = json_count(data);
+        }
+        get_str(doc, "data.0.display_name", out->model, sizeof(out->model));
+        if (out->model[0] == '\0') {
+            get_str(doc, "data.0.id", out->model, sizeof(out->model));
+        }
+        http_header(&r, "anthropic-organization-id", out->org, sizeof(out->org));
+        result = 0;
+    }
+    http_free(&r);
+    return result;
+}
+
+static char imported[48];
+
+const char *claude_key_imported(void)
+{
+    return imported;
+}
+
+static int lower(int c)
+{
+    return c >= 'A' && c <= 'Z' ? c + 32 : c;
+}
+
+/* The names a key file goes by, in any case - with the second .txt that
+ * Windows adds when it hides extensions and the name was typed with one. */
+static int key_file(const char *name)
+{
+    static const char *const names[] = { "claude-key.txt", "anthropic-key.txt", "claude-key.txt.txt",
+                                         "anthropic-key.txt.txt", "claude-key", "anthropic-key" };
+    for (size_t k = 0; k < sizeof(names) / sizeof(names[0]); k++) {
+        size_t i = 0;
+        while (names[k][i] != '\0' && lower((unsigned char)name[i]) == names[k][i]) {
+            i++;
+        }
+        if (names[k][i] == '\0' && name[i] == '\0') {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* The key in what a person wrote: the first sk-ant-... anywhere in it -
+ * alone, as key=..., as ANTHROPIC_API_KEY="...", after a BOM or a line of
+ * their own. */
+static int key_in(const char *text, size_t len, char *out, size_t cap)
+{
+    for (size_t i = 0; i + 7 <= len; i++) {
+        if (memcmp(text + i, "sk-ant-", 7) != 0 || (i > 0 && key_char(text[i - 1]))) {
+            continue;
+        }
+        size_t n = 0;
+        while (i + n < len && key_char(text[i + n]) && n + 1 < cap) {
+            n++;
+        }
+        memcpy(out, text + i, n);
+        out[n] = '\0';
+        return claude_key_plausible(out);
+    }
+    return 0;
+}
+
+int claude_key_import(char *from, size_t cap)
+{
+    vfs_node_t  *home;
+    vfs_dirent_t e;
+    if (vfs_lookup(NYSH_HOME, NULL, &home) != VFS_OK) {
+        return 0;
+    }
+    for (uint64_t i = 0; vfs_readdir(home, i, &e) > 0; i++) {
+        if (e.type != VFS_FILE || !key_file(e.name) || e.size > 4096) {
+            continue;
+        }
+        char     path[VFS_PATH_MAX], key[256];
+        char    *data;
+        uint64_t len;
+        ksnprintf(path, sizeof(path), "%s/%s", NYSH_HOME, e.name);
+        if (vfs_read_file(path, NULL, &data, &len) != VFS_OK) {
+            continue;
+        }
+        const int found = key_in(data, (size_t)len, key, sizeof(key));
+        kfree(data);
+        if (from != NULL) {
+            ksnprintf(from, cap, "%s", e.name);
+        }
+        if (!found) {
+            serial_printf("[claude] ~/%s has no API key in it (they start sk-ant-): left as it is\n", e.name);
+            return -1;
+        }
+        claude_config_t c;
+        claude_config_load(&c);
+        ksnprintf(c.key, sizeof(c.key), "%s", key);
+        if (claude_config_save(&c) != VFS_OK) {
+            serial_printf("[claude] the key in ~/%s could not be saved: the file is kept\n", e.name);
+            return -1;
+        }
+        vfs_remove(path, NULL);
+        ksnprintf(imported, sizeof(imported), "%s", e.name);
+        serial_printf("[claude] the API key in ~/%s is now in ~/.config/claude/config; the file is deleted\n", e.name);
+        return 1;
+    }
+    return 0;
 }

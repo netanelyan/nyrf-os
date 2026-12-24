@@ -18,10 +18,12 @@
  * and its signature included, and sent back with the next turn, as the
  * Messages API requires.
  *
- * Without a key there is a sign-in card instead: an API key from
- * console.anthropic.com, tested with a request of a few tokens, kept in
- * ~/.config/claude with the shell's `claude` command - a claude.ai
- * subscription cannot be used by a program of our own.
+ * Without a key the drawer says what Claude does here and has Connect,
+ * which brings up the connect sheet (connect.c) over the window - the same
+ * sheet as the Claude app's: paste a key, bring it on the USB stick as
+ * claude-key.txt, or make one in the Console. The key is the one the
+ * Claude app and the shell's `claude` use, in ~/.config/claude/config;
+ * the account button in the drawer's head shows the account the same way.
  *
  * Conversations are kept per folder, in ~/.config/code/chats/, and the
  * history button lists them. */
@@ -56,11 +58,6 @@ static struct {
     int     with_file;
     char    path[VFS_PATH_MAX]; /* where this conversation is kept */
     rect_t  r, body, input_r;
-    int     show_signin;
-    field_t key;
-    int     testing;
-    char    test_result[200];
-    int     test_ok;
     /* @: files to mention */
     int     at_open, at_sel, at_n;
     char    at_items[8][VFS_PATH_MAX];
@@ -649,63 +646,75 @@ static void stop(void)
 
 /* -- signing in ----------------------------------------------------------------------------------- */
 
-static cjob_t *test_job;
+static connect_t cn;
+static int       cn_up;
 
+/* The connect sheet, over the window: the three ways in, or the account. */
 void chat_show_signin(void)
 {
-    ch.show_signin = 1;
-    chat_show(1);
+    if (cn_up) {
+        return;
+    }
+    connect_init(&cn, ai_signed_in() ? CONNECT_ACCOUNT : CONNECT_PASTE);
+    cn_up = 1;
+    code_redraw();
 }
 
-static void test_key(void)
+int chat_connect_up(void)
 {
-    if (test_job != NULL || ch.key.n == 0) {
-        return;
-    }
-    cjob_t *j = kzalloc(sizeof(cjob_t));
-    if (j == NULL) {
-        return;
-    }
-    j->cfg = *ai_config();
-    ksnprintf(j->cfg.key, sizeof(j->cfg.key), "%s", ch.key.s);
-    j->system      = sdup("Reply with the single word OK.");
-    j->texts[0]    = sdup("Say OK.");
-    j->turns[0]    = (claude_turn_t){ CLAUDE_USER, j->texts[0], NULL };
-    j->nturns      = 1;
-    j->max_tokens  = 16;
-    j->test        = 1;
-    j->job.run     = cjob_run;
-    j->job.free    = cjob_free;
-    if (!job_start(&j->job, "code-chat", SCHED_PRIO_SHELL - 1)) {
-        cjob_free(&j->job);
-        kfree(j);
-        return;
-    }
-    test_job   = j;
-    ch.testing = 1;
-    ksnprintf(ch.test_result, sizeof(ch.test_result), "Asking %s for a word...", j->cfg.model);
+    return cn_up;
 }
 
-static void save_key(void)
+static rect_t connect_area(void)
 {
-    if (ch.key.n == 0) {
-        return;
-    }
-    claude_config_t *cfg = ai_config();
-    ksnprintf(cfg->key, sizeof(cfg->key), "%s", ch.key.s);
-    ai_config_saved();
-    ch.show_signin = 0;
-    field_set(&ch.key, "");
-    code_toast(SEV_INFO, "Signed in to Claude: the key is kept in ~/.config/claude");
-    code_focus(F_CHAT);
+    return rect_make(0, 0, C->cw, C->ch);
 }
 
-static void sign_out(void)
+void chat_connect_draw(canvas_t *c)
 {
-    claude_config_t *cfg = ai_config();
-    cfg->key[0]          = '\0';
-    ai_config_saved();
-    ch.show_signin = 1;
+    if (!cn_up) {
+        return;
+    }
+    gfx_fill(c, 0, 0, C->cw, C->ch, gfx_rgba(0x000000, ui_light ? 60 : 120));
+    connect_draw(&cn, c, connect_place(&cn, connect_area()), 1);
+}
+
+static void connect_outcome(int out)
+{
+    if (out == CONNECT_NONE || out == CONNECT_REDRAW) {
+        return;
+    }
+    ai_init(); /* the key as the sheet left it */
+    if (out == CONNECT_DONE || out == CONNECT_CLOSE) {
+        connect_free(&cn);
+        cn_up = 0;
+        if (out == CONNECT_DONE) {
+            code_toast(SEV_INFO, "Connected to your Anthropic account: Claude is ready in Code");
+            chat_show(1);
+            code_focus(F_CHAT);
+        }
+    }
+}
+
+/* The window's events while the sheet is up: all of them are its. */
+int chat_connect_event(const gui_event_t *e)
+{
+    if (!cn_up) {
+        return 0;
+    }
+    connect_outcome(connect_event(&cn, connect_place(&cn, connect_area()), e));
+    code_redraw();
+    return 1;
+}
+
+int chat_connect_tick(void)
+{
+    if (!cn_up) {
+        return 0;
+    }
+    const int out = connect_tick(&cn);
+    connect_outcome(out);
+    return out != CONNECT_NONE;
 }
 
 /* -- Markdown -------------------------------------------------------------------------------------------------- */
@@ -1122,58 +1131,23 @@ static int msg_height(msg_t *m, int w, int i)
 static void draw_signin(canvas_t *c, rect_t r)
 {
     const int x = r.x + PAD, w = r.w - 2 * PAD;
-    int       y = r.y + 24;
+    int       y = r.y + 28;
     icon(c, IC_SPARKLE, x + 14, y + 14, 28, GFX_RGB(UI_FACET2));
-    y += 46;
-    text_draw(c, face_bold, 16, x, y, GFX_RGB(T->fg), ai_signed_in() ? "Claude is signed in" : "Use Claude in Code");
+    y += 50;
+    text_draw(c, face_bold, 16, x, y, GFX_RGB(T->fg), "Connect your Anthropic account");
     y += 14;
     static const char about[] =
-        "Code talks to Claude with an API key from the Anthropic Console: completions as you type, edits from a sentence, "
-        "answers about your code. A claude.ai subscription can't be used by programs like this one - Anthropic keeps "
-        "its sign-in for its own apps - so a key it is.";
-    y += md_inline(c, x, y, w, about, (int)strlen(about), face_regular, UI_SIZE, T->fg2, 0, 20) + 10;
-    static const char link[] = "[Get an API key at console.anthropic.com](https://console.anthropic.com/settings/keys)";
-    y += md_inline(c, x, y, w, link, (int)strlen(link), face_regular, UI_SIZE, T->fg, 0, 20) + 14;
-    if (ai_signed_in()) {
-        char hint[64];
-        claude_key_hint(ai_config(), hint, sizeof(hint));
-        char line[120];
-        ksnprintf(line, sizeof(line), "The key: %s", hint);
-        ui_text(c, x, y + 4, GFX_RGB(T->fg), line, w);
-        y += 18;
-    }
-    code_caps(c, x, y + 10, GFX_RGB(T->fg3), ai_signed_in() ? "A new key" : "API key");
-    y += 18;
-    ch.key.secret      = 1;
-    ch.key.placeholder = "sk-ant-...";
-    const rect_t fr    = rect_make(x, y, w, 28);
-    field_draw(&ch.key, c, fr, C->focus == F_CHAT);
-    hit_add(fr, H_CHAT_KEY, 0, 0, CURSOR_TEXT);
-    y += 40;
-    const char *labels[3] = { "Save", "Test", ai_signed_in() ? "Sign Out" : NULL };
-    int         bx        = x;
-    for (int k = 0; k < 3 && labels[k] != NULL; k++) {
-        const int    bw = code_text_w(labels[k]) + 28;
-        const rect_t b  = rect_make(bx, y, bw, 28);
-        code_button(c, b, labels[k], k == 0, hit_hover(H_CHAT_KEY, k + 1, 0));
-        hit_add(b, H_CHAT_KEY, k + 1, 0, CURSOR_ARROW);
-        bx += bw + 8;
-    }
-    y += 40;
-    if (ch.test_result[0] != '\0') {
-        icon(c, ch.testing ? IC_SYNC : ch.test_ok ? IC_PASS : IC_ERROR, x + 8, y + 9, 16,
-             GFX_RGB(ch.testing ? T->fg2 : ch.test_ok ? T->ok : T->error));
-        md_inline(c, x + 22, y - 2, w - 22, ch.test_result, (int)strlen(ch.test_result), face_regular, UI_SIZE, T->fg, 0, 20);
-        y += 30;
-    }
-    static const char where[] = "The key is kept in ~/.config/claude, shared with the shell's `claude` command; the models are chosen "
-                                "in Settings (Haiku is the fastest for completions).";
-    md_inline(c, x, y, w, where, (int)strlen(where), face_regular, 12, T->fg2, 0, 18);
-    if (ai_signed_in()) {
-        const rect_t back = rect_make(x, r.y + r.h - 46, w, 30);
-        code_button(c, back, "Back to the conversation", 0, hit_hover(H_CHAT_KEY, 9, 0));
-        hit_add(back, H_CHAT_KEY, 9, 0, CURSOR_ARROW);
-    }
+        "Claude in Code writes completions as you type, edits from a sentence and answers about your code. "
+        "It connects with an API key from your Anthropic account - the same key as the Claude app's.";
+    y += md_inline(c, x, y, w, about, (int)strlen(about), face_regular, UI_SIZE, T->fg2, 0, 20) + 14;
+    const int    bw = code_text_w("Connect") + 36;
+    const rect_t b  = rect_make(x, y, bw, 30);
+    code_button(c, b, "Connect", 1, hit_hover(H_CHAT_KEY, 1, 0));
+    hit_add(b, H_CHAT_KEY, 1, 0, CURSOR_ARROW);
+    y += 46;
+    static const char where[] = "Paste a key, bring it on the USB stick as claude-key.txt, or make one at "
+                                "console.anthropic.com. The models are chosen in Settings.";
+    md_inline(c, x, y, w, where, (int)strlen(where), face_regular, 12, T->fg3, 0, 18);
 }
 
 static void draw_empty(canvas_t *c, rect_t r)
@@ -1226,10 +1200,7 @@ void chat_draw(canvas_t *c, rect_t r)
         ax -= 26;
     }
     const rect_t below = rect_make(r.x, r.y + HEAD_H, r.w, r.h - HEAD_H);
-    if (ch.key.s == NULL) {
-        field_init(&ch.key, 250);
-    }
-    if (!ai_signed_in() || ch.show_signin) {
+    if (!ai_signed_in()) {
         draw_signin(c, below);
         return;
     }
@@ -1468,19 +1439,12 @@ void chat_show(int on)
 
 int chat_key(const gui_event_t *e)
 {
-    if (!ai_signed_in() || ch.show_signin) {
+    if (!ai_signed_in()) {
         if (e->key == '\n') {
-            save_key();
+            chat_show_signin();
             return 1;
         }
-        if (e->key == 0x1B) {
-            if (ai_signed_in()) {
-                ch.show_signin = 0;
-                return 1;
-            }
-            return 0;
-        }
-        return field_key(&ch.key, e);
+        return 0;
     }
     if (ch.at_open) {
         if (e->key == KEY_DOWN || e->key == KEY_UP) {
@@ -1547,7 +1511,7 @@ void chat_mouse(const gui_event_t *e, int id, int a, int b)
         case 1: chat_show(0); break;
         case 2: history(); break;
         case 3: chat_new(); break;
-        case 4: ch.show_signin = !ch.show_signin; break;
+        case 4: chat_show_signin(); break;
         default: break;
         }
         break;
@@ -1602,11 +1566,7 @@ void chat_mouse(const gui_event_t *e, int id, int a, int b)
         break;
     case H_CHAT_KEY:
         switch (a) {
-        case 0: break;
-        case 1: save_key(); break;
-        case 2: test_key(); break;
-        case 3: sign_out(); break;
-        case 9: ch.show_signin = 0; break;
+        case 1: chat_show_signin(); break;
         default: break;
         }
         break;
@@ -1625,22 +1585,6 @@ void chat_wheel(int n)
 
 void chat_tick(void)
 {
-    if (test_job != NULL && test_job->job.done) {
-        cjob_t *j  = test_job;
-        test_job   = NULL;
-        ch.testing = 0;
-        if (j->result == 0) {
-            ch.test_ok = 1;
-            ksnprintf(ch.test_result, sizeof(ch.test_result), "Connected: %s answered \"%s\". Save to use the key.",
-                      j->model[0] != '\0' ? j->model : j->cfg.model, j->out != NULL ? j->out : "");
-        } else {
-            ch.test_ok = 0;
-            ksnprintf(ch.test_result, sizeof(ch.test_result), "%s%s", j->status == 401 ? "The key was refused: " : "",
-                      j->error);
-        }
-        job_release(&j->job);
-        code_redraw();
-    }
     if (job == NULL) {
         return;
     }
@@ -1674,7 +1618,7 @@ void chat_tick(void)
             /* nothing came: the message is an error, not a turn */
             char err[260];
             if (j->status == 401) {
-                ksnprintf(err, sizeof(err), "The API key was refused: %s. Sign in again with the account button above.", j->error);
+                ksnprintf(err, sizeof(err), "The API key was refused: %s. Connect again with the account button above.", j->error);
             } else if (j->status == 0) {
                 ksnprintf(err, sizeof(err), "No answer: %s. Check the network, and try again.", j->error);
             } else if (j->status == 429) {

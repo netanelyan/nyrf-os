@@ -22,7 +22,12 @@
  * The network waits on a task of its own (one per answer): it copies the
  * turns it is given, streams the text into a buffer of its own, and hands
  * the reply back; the window takes what has come every tick. Closing the
- * window while an answer streams lets the task finish alone. */
+ * window while an answer streams lets the task finish alone.
+ *
+ * Without a key the window is the connect sheet (connect.c): paste a key,
+ * bring it on the USB stick as claude-key.txt, or make one in the Console.
+ * Once connected, the account at the bottom of the side opens the same
+ * sheet as the account's state, with Replace key and Disconnect. */
 
 #include "markdown.h"
 #include "widgets.h"
@@ -114,7 +119,7 @@ enum { ERR_NONE, ERR_NET, ERR_KEY, ERR_RATE, ERR_BUSY, ERR_REFUSED, ERR_OTHER, E
 
 /* -- a request, on a task of its own ------------------------------------------------------------------- */
 
-enum { JOB_REPLY, JOB_TEST };
+enum { JOB_REPLY };
 
 typedef struct {
     volatile int    done, orphan, cancel;
@@ -144,14 +149,13 @@ typedef struct {
     surface_t *thumb;
 } att_t;
 
-enum { F_COMPOSER, F_SEARCH, F_RENAME, F_KEY, F_INSTR, F_NONE };
+enum { F_COMPOSER, F_SEARCH, F_RENAME, F_INSTR, F_NONE };
 enum { V_CHAT, V_SIGNIN };
 enum { O_NONE, O_INSTR, O_PICKER };
 
 enum {
     H_NONE, H_NEW, H_SEARCH, H_ROW, H_ACCOUNT, H_INSTR, H_SEND, H_ATTACH, H_MODEL, H_EFFORT, H_ATT_X, H_COPY,
-    H_REGEN, H_EDIT, H_RETRY, H_CHANGE_KEY, H_TEST, H_CONSOLE, H_BACK, H_OK, H_CANCEL, H_PICK, H_PLACE, H_UP,
-    H_SIGNOUT, H_MD
+    H_REGEN, H_EDIT, H_RETRY, H_CHANGE_KEY, H_OK, H_CANCEL, H_PICK, H_PLACE, H_UP, H_MD
 };
 
 typedef struct {
@@ -163,7 +167,7 @@ typedef struct {
     int             nent;
     int             sel_entry; /* in the list, or -1 */
     int             sb_scroll;
-    textfield_t     input, search, rename, key, instr;
+    textfield_t     input, search, rename, instr;
     int             focus;
     int             renaming; /* the entry, or -1 */
     int             overlay;
@@ -186,9 +190,9 @@ typedef struct {
     int   natt;
     int   editing; /* the message being edited, or -1 */
     char *edit_prefix; /* its attachments' blocks, kept */
-    /* Signing in. */
-    char status[200];
-    int  status_bad;
+    /* Connecting: the sheet, while view is V_SIGNIN. */
+    connect_t cn;
+    int       cn_up;
     /* The file picker. */
     char         pick_dir[VFS_PATH_MAX];
     vfs_dirent_t pick[128];
@@ -706,25 +710,7 @@ static void job_free(job_t *j)
 static void job_main(void *arg)
 {
     job_t *j = arg;
-    if (j->kind == JOB_TEST) {
-        /* Whether the key opens the door: the list of models costs nothing. */
-        char url[224], headers[400];
-        ksnprintf(url, sizeof(url), "%s/v1/models?limit=1", j->cfg.base);
-        ksnprintf(headers, sizeof(headers), "x-api-key: %s\r\nanthropic-version: 2023-06-01\r\n", j->cfg.key);
-        const http_req_t q = { .method = "GET", .url = url, .headers = headers, .max = 64 * 1024, .timeout_ms = 15000 };
-        http_response_t  r;
-        j->e      = http_send(&q, &r);
-        j->status = r.status;
-        if (j->e != 0) {
-            ksnprintf(j->error, sizeof(j->error), "%s", r.error[0] != '\0' ? r.error : "no answer");
-        } else if (r.status != 200 && r.body != NULL) {
-            json_t v;
-            if (json_get(json_doc((const char *)r.body, r.len), "error.message", &v)) {
-                json_str(v, j->error, sizeof(j->error));
-            }
-        }
-        http_free(&r);
-    } else {
+    {
         const claude_req_t q = {
             .cfg = &j->cfg, .model = j->model, .effort = j->effort, .system = j->system, .turns = j->turns,
             .nturns = j->nturns, .on_text = on_text, .ctx = j, .cancel = &j->cancel,
@@ -838,10 +824,16 @@ static job_t *job_for(cl_t *a)
 
 /* -- laying out ------------------------------------------------------------------------------------------ */
 
+/* The connect sheet on its own, with no chat behind it: no key yet. */
+static int sheet_alone(const cl_t *a)
+{
+    return a->view == V_SIGNIN && a->cn.mode == CONNECT_PASTE && !a->cn.cancel;
+}
+
 static void area(const window_t *w, int *x, int *aw)
 {
     const int cw = w->content->w;
-    const int sb = A(w)->view == V_CHAT && cw >= 760 ? SIDEBAR_W : 0;
+    const int sb = !sheet_alone(A(w)) && cw >= 760 ? SIDEBAR_W : 0;
     *x           = sb;
     *aw          = cw - sb;
 }
@@ -944,6 +936,7 @@ static int view_bottom(window_t *w)
 
 static md_style_t md_user, md_claude;
 static int        area_x_of(const window_t *w);
+static void       open_signin(window_t *w);
 
 static void styles(void)
 {
@@ -1424,13 +1417,19 @@ static void draw_sidebar(window_t *w, canvas_t *c)
     if (a->hover == H_ACCOUNT) {
         gfx_rrect(c, acc.x, acc.y + 2, acc.w, acc.h - 4, 8, gfx_rgba(UI_INK, 16));
     }
-    char hint[48], line[80];
-    claude_key_hint(&a->cfg, hint, sizeof(hint));
+    /* The account, quietly: connected or not, and the key's last four. */
+    char         line[80];
+    const size_t kn = strlen(a->cfg.key);
     gfx_circle(c, FX(acc.x + 20), FX(acc.y + 23), FX(13), gfx_rgba(TERRACOTTA, 60));
-    text_draw_centered(c, face_bold, 12, acc.x + 20, acc.y + 28, GFX_RGB(UI_TEXT), "K");
-    text_draw(c, face_bold, 12, acc.x + 42, acc.y + 20, GFX_RGB(UI_TEXT), "API key");
-    ksnprintf(line, sizeof(line), "%s", hint);
-    text_draw_ex(c, face_regular, 11, acc.x + 42, acc.y + 36, GFX_RGB(UI_TEXT3), line, 0, acc.w - 50);
+    spark(c, acc.x + 20, acc.y + 23, 7, GFX_RGB(TERRACOTTA), 0);
+    text_draw(c, face_bold, 12, acc.x + 42, acc.y + 20, GFX_RGB(UI_TEXT), "Anthropic account");
+    if (a->signed_in && kn >= 4) {
+        gfx_circle(c, FX(acc.x + 46), FX(acc.y + 32), FX(3), GFX_RGB(UI_LEAF));
+        ksnprintf(line, sizeof(line), "Connected \xC2\xB7 key \xE2\x80\xA2\xE2\x80\xA2%s", a->cfg.key + kn - 4);
+        text_draw_ex(c, face_regular, 11, acc.x + 54, acc.y + 36, GFX_RGB(UI_TEXT3), line, 0, acc.w - 62);
+    } else {
+        text_draw_ex(c, face_regular, 11, acc.x + 42, acc.y + 36, GFX_RGB(UI_TEXT3), "Not connected", 0, acc.w - 50);
+    }
 }
 
 static int area_x_of(const window_t *w)
@@ -1440,101 +1439,11 @@ static int area_x_of(const window_t *w)
     return x;
 }
 
-/* -- drawing: signing in ---------------------------------------------------------------------------------- */
+/* -- drawing: connecting ------------------------------------------------------------------------------- */
 
-static rect_t card_rect(const window_t *w)
+static rect_t sheet_area(const window_t *w)
 {
-    const int cw = w->content->w, ch = w->content->h;
-    const int ww = cw - 80 < 560 ? cw - 80 : 560;
-    return rect_make((cw - ww) / 2, ch / 2 - 250 > 20 ? ch / 2 - 250 : 20, ww, 480);
-}
-
-static rect_t key_rect(const window_t *w)
-{
-    const rect_t r = card_rect(w);
-    return rect_make(r.x + 32, r.y + 274, r.w - 64, 40);
-}
-
-static rect_t test_rect(const window_t *w)
-{
-    const rect_t r = card_rect(w);
-    return rect_make(r.x + 32, r.y + 330, 150, 36);
-}
-
-static rect_t console_rect(const window_t *w)
-{
-    const rect_t r = card_rect(w);
-    return rect_make(r.x + 192, r.y + 330, 220, 36);
-}
-
-static rect_t back_rect(const window_t *w)
-{
-    const rect_t r = card_rect(w);
-    return rect_make(r.x + r.w - 32 - 90, r.y + 330, 90, 36);
-}
-
-static rect_t signout_rect(const window_t *w)
-{
-    const rect_t r = card_rect(w);
-    return rect_make(r.x + 32, r.y + r.h - 50, 120, 30);
-}
-
-static void wrap_text(canvas_t *c, int x, int y, int w, int size, uint32_t color, const char *text, int lh)
-{
-    md_style_t st;
-    md_style_default(&st);
-    st.plain = 1;
-    st.size  = size;
-    st.text  = color;
-    md_doc_t *d = md_layout(text, strlen(text), w, &st);
-    md_draw(c, d, x, y, NULL, -1);
-    (void)lh;
-    md_free(d);
-}
-
-static void draw_signin(window_t *w, canvas_t *c)
-{
-    cl_t        *a = A(w);
-    const rect_t r = card_rect(w);
-    ui_card(c, r);
-    spark(c, r.x + 52, r.y + 56, 20, GFX_RGB(TERRACOTTA), 0);
-    text_draw(c, face_bold, 22, r.x + 86, r.y + 64, GFX_RGB(UI_TEXT), a->signed_in ? "Your API key" : "Sign in to Claude");
-    wrap_text(c, r.x + 32, r.y + 96, r.w - 64, 13, UI_TEXT2,
-              "nyrf talks to Claude through Anthropic's API, with an API key from console.anthropic.com. "
-              "Make one there under API Keys, then paste it below - it starts sk-ant-. The API is paid for "
-              "by use, in the Console's billing.",
-              20);
-    wrap_text(c, r.x + 32, r.y + 178, r.w - 64, 13, UI_TEXT3,
-              "A claude.ai Pro or Max subscription cannot be used here: Anthropic lets only its own apps sign "
-              "in with one, so programs like this one use the API.",
-              20);
-    ui_section(c, r.x + 32, r.y + 262, "API KEY");
-    const rect_t kr = key_rect(w);
-    gfx_rrect(c, kr.x, kr.y, kr.w, kr.h, 9, GFX_RGB(UI_FIELD));
-    gfx_rrect_stroke(c, kr.x, kr.y, kr.w, kr.h, 9, a->focus == F_KEY ? GFX_RGB(ui_accent) : gfx_rgba(UI_INK, 30));
-    tf_draw(c, &a->key, rect_make(kr.x + 12, kr.y, kr.w - 24, kr.h), "sk-ant-api03-\xE2\x80\xA6  (Ctrl+V pastes)",
-            a->focus == F_KEY && gui_focused(w));
-    ui_button(c, test_rect(w), a->job != NULL && a->job->kind == JOB_TEST ? "Testing\xE2\x80\xA6" : "Test and save", 1,
-              a->hover == H_TEST);
-    ui_button(c, console_rect(w), "Open console.anthropic.com", 0, a->hover == H_CONSOLE);
-    if (a->signed_in) {
-        ui_button(c, back_rect(w), "Back", 0, a->hover == H_BACK);
-        const rect_t so = signout_rect(w);
-        small_button(c, so, "Sign out", a->hover == H_SIGNOUT);
-    }
-    if (a->status[0] != '\0') {
-        text_draw_ex(c, face_regular, 13, r.x + 32, r.y + 396, GFX_RGB(a->status_bad ? 0xff6b6b : 0x4fd18b), a->status, 0,
-                     r.w - 64);
-    }
-    /* Typing a key of a hundred letters is no fun: the home partition
-     * opens in Windows, and the file can be written there instead. */
-    text_draw_ex(c, face_regular, 12, r.x + 32, r.y + 428, GFX_RGB(UI_TEXT3),
-                 "Or, from Windows: write key=sk-ant-... into .config\\claude\\config on nyrf's home drive.", 0, r.w - 64);
-    char line[200], hint[48];
-    claude_key_hint(&a->cfg, hint, sizeof(hint));
-    ksnprintf(line, sizeof(line), "Kept in ~/.config/claude/config \xC2\xB7 now %s", hint);
-    text_draw_ex(c, face_regular, 11, r.x + (a->signed_in ? 168 : 32), r.y + r.h - 30, GFX_RGB(UI_TEXT3), line, 0,
-                 r.w - 200);
+    return rect_make(0, 0, w->content->w, w->content->h);
 }
 
 /* -- drawing: overlays ----------------------------------------------------------------------------------- */
@@ -1660,8 +1569,8 @@ static void c_draw(window_t *w, canvas_t *c)
         return;
     }
     gfx_fill(c, 0, 0, cw, ch, GFX_RGB(UI_WINDOW));
-    if (a->view == V_SIGNIN) {
-        draw_signin(w, c);
+    if (sheet_alone(a)) {
+        connect_draw(&a->cn, c, connect_place(&a->cn, sheet_area(w)), gui_focused(w));
         return;
     }
     int ax, aw;
@@ -1683,7 +1592,7 @@ static void c_draw(window_t *w, canvas_t *c)
         text_draw(c, face_light, 34, x + 52, r.y - 44, GFX_RGB(UI_TEXT), hello);
         if (!a->signed_in) {
             text_draw_centered(c, face_regular, 13, ax + aw / 2, r.y + r.h + 32, GFX_RGB(UI_TEXT3),
-                               "Sign in with an API key first: the key at the bottom left.");
+                               "Connect your Anthropic account first: the account at the bottom left.");
         }
     } else {
         draw_messages(w, c);
@@ -1714,6 +1623,11 @@ static void c_draw(window_t *w, canvas_t *c)
     draw_composer(w, c);
     if (a->overlay != O_NONE) {
         draw_overlay(w, c);
+    }
+    if (a->view == V_SIGNIN) {
+        /* The account, as a sheet over the chat. */
+        gfx_fill(c, 0, 0, cw, ch, gfx_rgba(0x000000, ui_light ? 50 : 110));
+        connect_draw(&a->cn, c, connect_place(&a->cn, sheet_area(w)), gui_focused(w));
     }
 }
 
@@ -1788,9 +1702,7 @@ static void ask(window_t *w)
     /* The key and the address as they are now: `claude key` may have changed them. */
     a->signed_in = claude_config_load(&a->cfg);
     if (!a->signed_in) {
-        a->view = V_SIGNIN;
-        a->focus = F_KEY;
-        set_title(w);
+        open_signin(w);
         gui_redraw(w);
         return;
     }
@@ -1907,9 +1819,7 @@ static void send(window_t *w)
         return;
     }
     if (!a->signed_in) {
-        a->view  = V_SIGNIN;
-        a->focus = F_KEY;
-        set_title(w);
+        open_signin(w);
         gui_redraw(w);
         return;
     }
@@ -1963,34 +1873,6 @@ static void finish(window_t *w)
     job_t  *j = a->job;
     chat_t *c = &a->chat;
     a->job    = NULL;
-    if (j->kind == JOB_TEST) {
-        if (j->e == 0 && j->status == 200) {
-            ksnprintf(a->cfg.key, sizeof(a->cfg.key), "%s", tf_text(&a->key));
-            claude_config_save(&a->cfg);
-            a->signed_in = 1;
-            a->status_bad = 0;
-            ksnprintf(a->status, sizeof(a->status), "The key works. You are signed in.");
-            tf_set(&a->key, "");
-            a->view  = V_CHAT;
-            a->focus = F_COMPOSER;
-            set_title(w);
-        } else if (j->e != 0) {
-            /* No answer at all: kept, since it may well be right. */
-            ksnprintf(a->cfg.key, sizeof(a->cfg.key), "%s", tf_text(&a->key));
-            claude_config_save(&a->cfg);
-            a->signed_in  = 1;
-            a->status_bad = 1;
-            ksnprintf(a->status, sizeof(a->status), "Saved, but not tested: the API did not answer (%s).", j->error);
-        } else {
-            a->status_bad = 1;
-            ksnprintf(a->status, sizeof(a->status), "%s",
-                      j->status == 401 ? "That key was not accepted. Check it was copied whole."
-                                       : j->error[0] != '\0' ? j->error : "The API refused the key.");
-        }
-        job_free(j);
-        gui_redraw(w);
-        return;
-    }
     msg_t *m = a->streaming >= 0 && a->streaming < c->n ? &c->m[a->streaming] : NULL;
     a->streaming = -1;
     if (m == NULL) {
@@ -2410,21 +2292,6 @@ static int hit(window_t *w, int x, int y, int *index)
     cl_t *a = A(w);
     *index  = -1;
     if (a->view == V_SIGNIN) {
-        if (rect_contains(key_rect(w), x, y)) {
-            return H_NONE;
-        }
-        if (rect_contains(test_rect(w), x, y)) {
-            return H_TEST;
-        }
-        if (rect_contains(console_rect(w), x, y)) {
-            return H_CONSOLE;
-        }
-        if (a->signed_in && rect_contains(back_rect(w), x, y)) {
-            return H_BACK;
-        }
-        if (a->signed_in && rect_contains(signout_rect(w), x, y)) {
-            return H_SIGNOUT;
-        }
         return H_NONE;
     }
     if (a->overlay == O_INSTR) {
@@ -2548,44 +2415,48 @@ static void open_picker(window_t *w)
     a->note[0] = '\0';
 }
 
-static void open_signin(window_t *w)
+/* The connect sheet: the three ways in, or with a key, the account. */
+static void open_connect(window_t *w, int mode)
 {
-    cl_t *a       = A(w);
-    a->view       = V_SIGNIN;
-    a->focus      = F_KEY;
-    a->status[0]  = '\0';
-    a->status_bad = 0;
-    tf_set(&a->key, "");
+    cl_t *a = A(w);
+    if (a->cn_up) {
+        connect_free(&a->cn);
+    }
+    connect_init(&a->cn, mode);
+    a->cn_up     = 1;
+    a->view      = V_SIGNIN;
+    a->focus     = F_NONE;
+    a->signed_in = claude_config_load(&a->cfg);
     set_title(w);
 }
 
-static void test_key(window_t *w)
+static void open_signin(window_t *w)
 {
-    cl_t       *a   = A(w);
-    const char *key = tf_text(&a->key);
-    if (a->job != NULL) {
-        return;
+    cl_t *a = A(w);
+    open_connect(w, claude_config_load(&a->cfg) ? CONNECT_ACCOUNT : CONNECT_PASTE);
+}
+
+static void close_connect(window_t *w)
+{
+    cl_t *a = A(w);
+    if (a->cn_up) {
+        connect_free(&a->cn);
+        a->cn_up = 0;
     }
-    if (key[0] == '\0') {
-        a->status_bad = 1;
-        ksnprintf(a->status, sizeof(a->status), "Paste a key first: Ctrl+V, or the middle button.");
-        return;
-    }
-    if (strncmp(key, "sk-", 3) != 0) {
-        a->status_bad = 1;
-        ksnprintf(a->status, sizeof(a->status), "That does not look like an API key: they start sk-ant-.");
-        return;
-    }
-    job_t *j = kzalloc(sizeof(job_t));
-    if (j == NULL) {
-        return;
-    }
-    j->kind = JOB_TEST;
-    j->cfg  = a->cfg;
-    ksnprintf(j->cfg.key, sizeof(j->cfg.key), "%s", key);
-    if (job_start(a, j)) {
-        a->status_bad = 0;
-        ksnprintf(a->status, sizeof(a->status), "Asking the API whether it knows this key\xE2\x80\xA6");
+    a->signed_in = claude_config_load(&a->cfg);
+    a->view      = V_CHAT;
+    a->focus     = F_COMPOSER;
+    set_title(w);
+}
+
+/* What the sheet said happened. */
+static void connect_outcome(window_t *w, int out)
+{
+    cl_t *a = A(w);
+    if (out == CONNECT_DONE || out == CONNECT_CLOSE) {
+        close_connect(w);
+    } else if (out == CONNECT_OUT) {
+        a->signed_in = claude_config_load(&a->cfg);
     }
 }
 
@@ -2645,20 +2516,6 @@ static void click(window_t *w, int k, int index, const gui_event_t *e)
         } else {
             ask(w);
         }
-        break;
-    case H_TEST: test_key(w); break;
-    case H_CONSOLE: web_open_url("https://console.anthropic.com/settings/keys"); break;
-    case H_BACK:
-        a->view  = V_CHAT;
-        a->focus = F_COMPOSER;
-        set_title(w);
-        break;
-    case H_SIGNOUT:
-        a->cfg.key[0] = '\0';
-        claude_config_save(&a->cfg);
-        a->signed_in = 0;
-        a->status_bad = 0;
-        ksnprintf(a->status, sizeof(a->status), "Signed out: the key is gone from this computer.");
         break;
     case H_OK: {
         kfree(c->system);
@@ -2731,14 +2588,7 @@ static void key(window_t *w, const gui_event_t *e)
     cl_t          *a = A(w);
     const uint16_t k = e->key;
     if (a->view == V_SIGNIN) {
-        const int r = tf_key(&a->key, e);
-        if (r == TF_ENTER) {
-            test_key(w);
-        } else if (r == TF_ESCAPE && a->signed_in) {
-            a->view = V_CHAT;
-            a->focus = F_COMPOSER;
-            set_title(w);
-        }
+        connect_outcome(w, connect_event(&a->cn, connect_place(&a->cn, sheet_area(w)), e));
         return;
     }
     if (a->overlay == O_INSTR) {
@@ -2823,6 +2673,11 @@ static void c_event(window_t *w, const gui_event_t *e)
     if (a == NULL) {
         return;
     }
+    if (a->view == V_SIGNIN && e->type != GUI_KEY && e->type != GUI_WHEEL) {
+        connect_outcome(w, connect_event(&a->cn, connect_place(&a->cn, sheet_area(w)), e));
+        gui_redraw(w);
+        return;
+    }
     switch (e->type) {
     case GUI_MOUSE_DOWN: {
         if (a->renaming >= 0) {
@@ -2830,11 +2685,7 @@ static void c_event(window_t *w, const gui_event_t *e)
         }
         int       index;
         const int k = hit(w, e->x, e->y, &index);
-        if (a->view == V_SIGNIN && rect_contains(key_rect(w), e->x, e->y)) {
-            a->focus = F_KEY;
-            const rect_t kr = key_rect(w);
-            tf_mouse(&a->key, rect_make(kr.x + 12, kr.y, kr.w - 24, kr.h), e);
-        } else if (a->overlay == O_INSTR && rect_contains(instr_field(w), e->x, e->y)) {
+        if (a->overlay == O_INSTR && rect_contains(instr_field(w), e->x, e->y)) {
             tf_mouse(&a->instr, instr_field(w), e);
         } else if (a->overlay == O_NONE && a->view == V_CHAT && rect_contains(input_rect(w), e->x, e->y)) {
             a->focus = F_COMPOSER;
@@ -2873,12 +2724,6 @@ static void c_event(window_t *w, const gui_event_t *e)
             gui_redraw(w);
             break;
         }
-        if (a->key.drag) {
-            const rect_t kr = key_rect(w);
-            tf_mouse(&a->key, rect_make(kr.x + 12, kr.y, kr.w - 24, kr.h), e);
-            gui_redraw(w);
-            break;
-        }
         if (a->instr.drag) {
             tf_mouse(&a->instr, instr_field(w), e);
             gui_redraw(w);
@@ -2897,7 +2742,6 @@ static void c_event(window_t *w, const gui_event_t *e)
             gui_redraw(w);
         }
         const int text = (a->view == V_CHAT && a->overlay == O_NONE && rect_contains(input_rect(w), e->x, e->y)) ||
-                         (a->view == V_SIGNIN && rect_contains(key_rect(w), e->x, e->y)) ||
                          (a->overlay == O_INSTR && rect_contains(instr_field(w), e->x, e->y));
         gui_set_cursor(text ? CURSOR_TEXT : CURSOR_ARROW);
         break;
@@ -2905,7 +2749,6 @@ static void c_event(window_t *w, const gui_event_t *e)
     case GUI_MOUSE_UP:
         tf_mouse(&a->input, input_rect(w), e);
         tf_mouse(&a->instr, instr_field(w), e);
-        a->key.drag = 0;
         gui_redraw(w);
         break;
     case GUI_LEAVE:
@@ -2977,6 +2820,15 @@ static void c_tick(window_t *w)
     if (j != NULL && j->done) {
         finish(w);
     }
+    if (a->view == V_SIGNIN && a->cn_up) {
+        const int out = connect_tick(&a->cn);
+        if (out == CONNECT_REDRAW) {
+            gui_redraw(w);
+        } else if (out != CONNECT_NONE) {
+            connect_outcome(w, out);
+            gui_redraw(w);
+        }
+    }
     if (a->copied_msg >= 0 && now_ms() - a->copied_ms > 1500 && now_ms() - a->copied_ms < 1700) {
         gui_redraw(w);
     }
@@ -2999,9 +2851,7 @@ static void c_open(window_t *w)
     tf_init(&a->input, 1, 64 * 1024);
     tf_init(&a->search, 0, 80);
     tf_init(&a->rename, 0, 90);
-    tf_init(&a->key, 0, 250);
     tf_init(&a->instr, 1, 16 * 1024);
-    a->key.secret  = 1;
     a->renaming    = -1;
     a->editing     = -1;
     a->streaming   = -1;
@@ -3011,8 +2861,12 @@ static void c_open(window_t *w)
     a->sel_entry   = -1;
     list_chats(a);
     new_chat(w);
+    /* No key: the connect sheet, which takes in a key file first. A key
+     * that came from one since nyrf started: the account, checked. */
     if (!a->signed_in) {
-        open_signin(w);
+        open_connect(w, CONNECT_PASTE);
+    } else if (connect_announce()) {
+        open_connect(w, CONNECT_ACCOUNT);
     }
 }
 
@@ -3049,7 +2903,9 @@ static void c_close(window_t *w)
     tf_free(&a->input);
     tf_free(&a->search);
     tf_free(&a->rename);
-    tf_free(&a->key);
+    if (a->cn_up) {
+        connect_free(&a->cn);
+    }
     tf_free(&a->instr);
     kfree(a->ent);
     kfree(a);
