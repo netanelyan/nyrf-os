@@ -1329,7 +1329,12 @@ int js_vsnprintf(char *out, size_t cap, const char *f, va_list ap)
             }
             break;
         }
-        case 'c': PUT(va_arg(ap, int)); break;
+        case 'c': {
+            /* Taken before PUT, which reads its argument only while there is room. */
+            const int ch = va_arg(ap, int);
+            PUT(ch);
+            break;
+        }
         case 'd': case 'u': case 'x': {
             uint64_t v;
             int      neg = 0;
@@ -1351,7 +1356,8 @@ int js_vsnprintf(char *out, size_t cap, const char *f, va_list ap)
                 PUT('-');
             }
             while (k > 0) {
-                PUT(d[--k]);
+                k--; /* not in PUT's argument: with the buffer full it is not read, and this never ended */
+                PUT(d[k]);
             }
             break;
         }

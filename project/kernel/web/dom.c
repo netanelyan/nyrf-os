@@ -30,6 +30,7 @@
  * script that runs too long, or one whose page has gone. */
 
 #include <kernel/fmt.h>
+#include <kernel/cookie.h>
 #include <kernel/gui.h>
 #include <kernel/heap.h>
 #include <kernel/js.h>
@@ -2812,7 +2813,7 @@ static void storage_path(dom_t *d, int session, char *out, size_t cap)
 }
 
 enum { NY_TIMER, NY_CLEAR, NY_HTTP, NY_NAVIGATE, NY_NOW, NY_STORE_LOAD, NY_STORE_SAVE, NY_SCROLL, NY_URL,
-       NY_CURRENT_SCRIPT, NY_VIEW, NY_SUBMIT, NY_DIRTY, NY_EVAL_LINK, NY_ORIGIN };
+       NY_CURRENT_SCRIPT, NY_VIEW, NY_SUBMIT, NY_DIRTY, NY_EVAL_LINK, NY_ORIGIN, NY_COOKIE_GET, NY_COOKIE_SET };
 
 static void timer_add(dom_t *d, int id, uint64_t due)
 {
@@ -3011,6 +3012,27 @@ NATIVE(nyrf_native)
     }
     case NY_DIRTY: d->dirty = 1; return JS_UNDEFINED;
     case NY_ORIGIN: return js_cstring(rt, d->origin);
+    case NY_COOKIE_GET: {
+        /* document.cookie: the jar's cookies for this page, HttpOnly ones not shown. */
+        char *out = kmalloc(8192);
+        if (out == NULL) {
+            return js_cstring(rt, "");
+        }
+        cookie_get_for(d->s->url, out, 8192);
+        const jsval v = js_cstring(rt, out);
+        kfree(out);
+        return v;
+    }
+    case NY_COOKIE_SET: {
+        /* document.cookie = "...": into the jar, as a Set-Cookie from the page would be. */
+        char *in = kmalloc(4096);
+        if (in != NULL) {
+            js_to_cstr(rt, ARG(0), in, 4096);
+            cookie_set_from_script(d->s->url, in);
+            kfree(in);
+        }
+        return JS_UNDEFINED;
+    }
     default: return JS_UNDEFINED;
     }
 }
@@ -3526,7 +3548,8 @@ static int setup(dom_t *d)
                     { "navigate", NY_NAVIGATE, 2 }, { "now", NY_NOW, 0 }, { "storeLoad", NY_STORE_LOAD, 1 },
                     { "storeSave", NY_STORE_SAVE, 2 }, { "scroll", NY_SCROLL, 3 }, { "url", NY_URL, 0 },
                     { "currentScript", NY_CURRENT_SCRIPT, 0 }, { "view", NY_VIEW, 0 }, { "submit", NY_SUBMIT, 1 },
-                    { "dirty", NY_DIRTY, 0 }, { "origin", NY_ORIGIN, 0 } };
+                    { "dirty", NY_DIRTY, 0 }, { "origin", NY_ORIGIN, 0 }, { "cookieGet", NY_COOKIE_GET, 0 },
+                    { "cookieSet", NY_COOKIE_SET, 1 } };
     for (unsigned i = 0; i < sizeof(natives) / sizeof(natives[0]); i++) {
         js_def_func(rt, ny, natives[i].name, nyrf_native, natives[i].nargs, natives[i].magic);
     }

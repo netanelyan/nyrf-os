@@ -593,10 +593,23 @@ void html_parse(doc_t *d, const char *s, size_t len)
         if (el->tag == TAG_SCRIPT || el->tag == TAG_STYLE || el->tag == TAG_TEXTAREA || el->tag == TAG_TITLE ||
             el->tag == TAG_SVG || el->tag == TAG_TEMPLATE) {
             const char *close = find_end(p, e, el->name);
-            /* A stylesheet's text is kept, for the cascade; an <svg>'s is not:
-             * nothing here draws it, and a page that shows the <svg> would
-             * show its markup as words. It is an empty box instead. */
-            if (el->tag == TAG_STYLE || el->tag == TAG_SCRIPT) {
+            /* A stylesheet's text is kept, for the cascade; so is an <svg>'s,
+             * whole, for kernel/gfx/svg.c to draw - layout never shows it
+             * as words. */
+            if (el->tag == TAG_SVG) {
+                const char *open = n - 1; /* from its own '<', so it is an SVG document */
+                const char *stop = close;
+                while (stop < e && *stop != '>') {
+                    stop++;
+                }
+                stop += stop < e;
+                node_t *t = arena_alloc(d->arena, sizeof(node_t));
+                if (t != NULL) {
+                    t->type = NODE_TEXT;
+                    t->text = arena_strndup(d->arena, open, (size_t)(stop - open));
+                    append(el, t);
+                }
+            } else if (el->tag == TAG_STYLE || el->tag == TAG_SCRIPT) {
                 /* A script's text too, as it is: the page's scripts run it (dom.c). */
                 node_t *t = arena_alloc(d->arena, sizeof(node_t));
                 if (t != NULL) {

@@ -61,6 +61,9 @@ typedef struct attr {
 
 typedef struct style style_t;
 
+/* Generated content (::before, ::after with a content of words) is in the
+ * tree as elements named "::before" and "::after", their tag TAG_NONE: a
+ * script walking the tree should pass them over. */
 typedef struct node {
     uint8_t      type;
     uint8_t      tag;
@@ -104,13 +107,33 @@ enum { AI_STRETCH, AI_START, AI_CENTER, AI_END };
 enum { AL_LEFT, AL_CENTER, AL_RIGHT, AL_JUSTIFY };
 enum { LS_DISC, LS_CIRCLE, LS_SQUARE, LS_DECIMAL, LS_NONE, LS_ALPHA, LS_ROMAN };
 enum { WS_NORMAL, WS_PRE, WS_NOWRAP, WS_PRE_WRAP };
+enum { POS_STATIC, POS_RELATIVE, POS_ABSOLUTE, POS_FIXED, POS_STICKY };
 
 #define LEN_AUTO (-32768)
+
+/* A grid's columns and named areas (grid-template-*), on the container. */
+#define GRID_TRACKS 16
+enum { GT_FR, GT_PX, GT_PCT, GT_AUTO };
+typedef struct {
+    uint8_t     ncols;              /* tracks named */
+    uint8_t     auto_fill;          /* repeat(auto-fill, minmax(min, 1fr)): as many as fit */
+    int16_t     fill_min;
+    uint8_t     kind[GRID_TRACKS];  /* GT_* */
+    int16_t     val[GRID_TRACKS];   /* fr x100, px, or percent */
+    uint8_t     arows, acols;       /* grid-template-areas: its matrix */
+    const char *area[12][GRID_TRACKS];
+} grid_def_t;
 
 struct style {
     uint8_t  display, align, list, white_space;
     uint8_t  bold, italic, underline, strike, mono, hidden, valign; /* valign: 1 sup, 2 sub */
-    uint8_t  float_side;  /* 0, 1 left, 2 right: drawn in the flow, and only shrunk */
+    uint8_t  float_side;  /* 0, 1 left, 2 right: text flows around it */
+    uint8_t  clear;       /* 1 left, 2 right, 3 both */
+    uint8_t  position;    /* POS_* */
+    int16_t  inset[4];    /* top, right, bottom, left: px, or LEN_AUTO */
+    uint8_t  cell_valign; /* a table cell's content: 0 middle, 1 top, 2 bottom */
+    uint8_t  transform;   /* text-transform: 1 uppercase, 2 lowercase, 3 capitalize */
+    uint32_t bg2;         /* a vertical gradient's bottom colour (bg its top); 0: none */
     int16_t  font_size;   /* px */
     int16_t  line_height; /* percent of the font size; 0: normal */
     uint32_t color;       /* 0xRRGGBB */
@@ -119,6 +142,9 @@ struct style {
     uint32_t border_color[4];
     int16_t  width, max_width, min_width, height; /* px, LEN_AUTO */
     int16_t  width_pct, max_width_pct;            /* percent, or -1 */
+    int16_t  width_add;                           /* px added to width_pct's share: calc(100% - 2rem) */
+    int16_t  max_height;                          /* px, LEN_AUTO */
+    uint8_t  clip;                                /* overflow is not visible: what is outside is not drawn */
     int16_t  text_indent;
     uint8_t  radius;
     /* Flexbox and grid. A container's: */
@@ -126,6 +152,8 @@ struct style {
     uint8_t  flex_dir, flex_wrap, flex_reverse, justify, align_items;
     int16_t  gap_row, gap_col;
     uint8_t  grid_cols;              /* the columns grid-template-columns names; 0: one */
+    grid_def_t *grid;                /* the tracks and areas, if it says */
+    const char *grid_area, *grid_column, *grid_row; /* an item's place, as written */
     /* An item's: */
     uint8_t  grow, shrink;
     int16_t  basis, basis_pct;       /* px or LEN_AUTO; percent or -1 */
@@ -139,6 +167,13 @@ css_t *css_new(arena_t *a, int viewport_w);
 void   css_add(css_t *c, const char *text, size_t len);
 /* Every node's computed style, from the defaults, the rules and its own. */
 void   css_apply(css_t *c, doc_t *d);
+/* Lengths in px scaled by percent when styles are applied: zoom. The
+ * viewport given to css_new should then be the window's width / zoom, as
+ * @media and vw see it. */
+void   css_set_zoom(css_t *c, int percent);
+/* The window's width (in CSS pixels) changed: 1 if any @media now holds
+ * where it did not or the other way round, and the page needs css_apply. */
+int    css_set_viewport(css_t *c, int viewport_w);
 
 uint32_t css_color(const char *s, int *ok);
 
@@ -165,7 +200,8 @@ typedef struct {
     int         image;        /* index into images, or -1 */
     node_t     *field;        /* a form field */
     uint8_t     radius;
-    node_t     *node;         /* the element it was laid out for: what a click lands on, for scripts */
+    node_t     *node;         /* what it was made from: a text node, or the element (layout_node_at) */
+    uint32_t    color2;       /* IT_RECT: a gradient's bottom colour; 0: flat */
 } item_t;
 
 typedef struct {
@@ -180,6 +216,11 @@ typedef struct {
     int        w, h;          /* asked for by the page; 0 if not */
     surface_t *pixels;        /* once loaded, the decoded picture */
     int        failed;
+    /* An SVG's source - inline, in the arena, or fetched and owned - so it
+     * is drawn again at whatever size it is shown. */
+    const char *svg;
+    size_t      svg_len;
+    int         svg_owned;
 } image_t;
 
 typedef struct {
@@ -194,6 +235,8 @@ typedef struct {
     int      width, height;   /* laid out for, and the result's height */
     uint32_t bg;              /* the page's background */
     node_t  *focus;           /* the field typing goes into */
+    int      zoom;            /* percent; 0 is 100 */
+    css_t   *css;             /* its rules, in its arena: kept to style it again at another zoom */
     /* Scripts: the page's (script.c), or NULL; and layout's own. */
     void    *script;
     arena_t  layout_arena;    /* text as one layout cut it up: freed by the next */
@@ -207,10 +250,51 @@ void layout_page(page_t *p, int width);
 int  layout_first_visible(const page_t *p, int top);
 /* What is at (x, y) in the page: a link (index), or -1; and the field. */
 int  layout_hit(const page_t *p, int x, int y, node_t **field);
+/* The element drawn topmost at (x, y) in the page - a text's parent, a
+ * picture, a box - or NULL: where a click lands. */
+node_t *layout_node_at(const page_t *p, int x, int y);
 
 /* &amp;, &#8217; and the rest resolved, Latin-1 bytes made UTF-8 if latin1:
  * into out, which has room for n * 3 + 1. The length. */
 size_t html_unescape(const char *s, size_t n, char *out, int latin1);
+
+/* -- fetching (fetch.c) ------------------------------------------------------------------------ */
+
+#include <kernel/http.h>
+
+/* A request of the browser's: http_send() with the cookie jar on every hop
+ * of a redirect (followed here), Referer and Origin as browsers send them,
+ * file:// and data: addresses, and a cache of this session's pictures and
+ * style sheets. */
+typedef struct {
+    const char *method;       /* NULL: GET */
+    const char *url;
+    const void *body;
+    size_t      body_len;
+    const char *content_type; /* the body's; NULL: application/x-www-form-urlencoded */
+    const char *site;         /* the page it is for, or the form's: Referer, SameSite; NULL if typed */
+    int         navigation;   /* the page itself (1), or something in it (0) */
+    const char *accept;       /* NULL: what a page or a resource is usually asked with */
+    const char *headers;      /* more, each ending in "\r\n"; NULL for none */
+    size_t      max;          /* 0: 8 MiB */
+    uint64_t    timeout_ms;   /* 0: 20 s */
+    int         cache;        /* a GET that may be answered from, and kept in, the cache */
+    /* Streaming, as http_send() does it: on_head decides once the head is in. */
+    int       (*on_head)(void *ctx, int status, const char *head);
+    int       (*on_data)(void *ctx, const uint8_t *p, size_t n);
+    void       *ctx;
+    char       *hop;          /* URL_MAX bytes, or NULL: each hop's address, before it is asked for */
+} fetch_req_t;
+
+/* 0, or -1 and r->error says why; r->url is where it ended up. */
+int    web_fetch(const fetch_req_t *q, http_response_t *r);
+/* A response kept in the cache as if a GET of url had brought it. */
+void   web_cache_keep(const char *url, const http_response_t *r);
+/* ref as a link on the page at base takes it - http(s), file:, about:,
+ * data: and view-source: too - into out: 1, or 0 if it goes nowhere. */
+int    web_resolve(const char *base, const char *ref, char *out, size_t cap);
+void   web_cache_clear(void);
+size_t web_cache_bytes(void);
 
 /* -- scripts (script.c, dom.c) ------------------------------------------------------------------- *
  *

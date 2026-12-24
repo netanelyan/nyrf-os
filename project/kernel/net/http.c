@@ -489,7 +489,7 @@ static int once(const http_req_t *q, const char *method, const url_t *u, const v
         n += ksnprintf(req + n, reqcap - (size_t)n, "Accept-Language: en\r\n");
     }
     n += ksnprintf(req + n, reqcap - (size_t)n, "Accept-Encoding: %s\r\nConnection: close\r\n",
-                   stream ? "identity" : "gzip");
+                   stream && q->on_head == NULL ? "identity" : "gzip");
     if (has_body) {
         n += ksnprintf(req + n, reqcap - (size_t)n, "Content-Type: %s\r\nContent-Length: %u\r\n",
                        q->content_type != NULL ? q->content_type : "application/x-www-form-urlencoded",
@@ -569,10 +569,13 @@ static int once(const http_req_t *q, const char *method, const url_t *u, const v
                 for (const char *d = (char *)buf + 9; len > 9 && *d >= '0' && *d <= '9'; d++) {
                     status = status * 10 + (*d - '0');
                 }
-                buf[head_end - 1] = (uint8_t)saved;
                 /* Only a success is streamed: an error's body is a few
-                 * hundred bytes that say why, and is kept for the caller. */
-                if (stream && status >= 200 && status < 300) {
+                 * hundred bytes that say why, and is kept for the caller.
+                 * The caller may keep a success too, having seen its head. */
+                const int wanted = stream && status >= 200 && status < 300 &&
+                                   (q->on_head == NULL || q->on_head(q->ctx, status, (const char *)buf) != 0);
+                buf[head_end - 1] = (uint8_t)saved;
+                if (wanted) {
                     streaming = 1;
                     r->status = status;
                     until     = timer_now_ns() / 1000000 + timeout_ms;
@@ -742,6 +745,11 @@ int http_request(int method, const char *url, const char *form, http_response_t 
 int http_header(const http_response_t *r, const char *name, char *out, size_t cap)
 {
     return r->head != NULL && header(r->head, name, out, cap);
+}
+
+int http_head_field(const char *head, const char *name, char *out, size_t cap)
+{
+    return head != NULL && header(head, name, out, cap);
 }
 
 const char *http_header_next(const http_response_t *r, const char *name, const char *from, char *out, size_t cap)

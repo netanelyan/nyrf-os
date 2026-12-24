@@ -389,14 +389,7 @@ int web_script_event(page_t *p, const web_event_t *e)
 /* The element a press at (x, y) lands on: the last drawn there, which is the one on top. */
 static node_t *node_at(const page_t *p, int x, int y)
 {
-    node_t *hit = NULL;
-    for (int i = 0; i < p->nitems; i++) {
-        const item_t *it = &p->items[i];
-        if (it->node != NULL && x >= it->x && x < it->x + it->w && y >= it->y && y < it->y + it->h) {
-            hit = it->node;
-        }
-    }
-    return hit;
+    return layout_node_at(p, x, y); /* a text's element, not the text */
 }
 
 int web_script_click(page_t *p, int x, int y, node_t *field, int link, int mods)
@@ -633,9 +626,11 @@ void script_wait(script_t *s, uint64_t ms)
 
 static void fetch_task(void *arg)
 {
-    sfetch_t  *f = arg;
-    script_t  *s = f->s;
-    http_req_t q;
+    sfetch_t   *f = arg;
+    script_t   *s = f->s;
+    /* As the browser's own requests go (fetch.c): the cookie jar on every
+     * hop of a redirect, Referer and Origin as from the page. */
+    fetch_req_t q;
     memset(&q, 0, sizeof(q));
     q.method       = f->method[0] != '\0' ? f->method : NULL;
     q.url          = f->url;
@@ -643,9 +638,10 @@ static void fetch_task(void *arg)
     q.body         = f->body;
     q.body_len     = f->body_len;
     q.content_type = f->ctype[0] != '\0' ? f->ctype : NULL;
+    q.site         = s->url;
     q.max          = (size_t)16 << 20;
     q.timeout_ms   = 20000;
-    f->failed      = http_send(&q, &f->r) != 0;
+    f->failed      = web_fetch(&q, &f->r) != 0;
     const uint64_t flags = irq_save();
     f->next  = NULL;
     /* At the end of the list, so answers come in the order they came. */

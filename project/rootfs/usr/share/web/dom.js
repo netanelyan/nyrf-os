@@ -1506,42 +1506,11 @@
     });
     getter(G, 'sessionStorage', () => sessionStorage);
 
-    const cookies = new Map();
-    getter(DocP, 'cookie', () => {
-        const now = Date.now(), out = [];
-        for (const [k, c] of cookies) {
-            if (c.expires && c.expires <= now) {
-                cookies.delete(k);
-            } else {
-                out.push(k === '' ? c.value : k + '=' + c.value);
-            }
-        }
-        return out.join('; ');
-    }, (v) => {
-        const parts = String(v).split(';');
-        const first = parts.shift();
-        const eq = first.indexOf('=');
-        const name = (eq >= 0 ? first.slice(0, eq) : '').trim(), value = (eq >= 0 ? first.slice(eq + 1) : first).trim();
-        let expires = 0;
-        for (const p of parts) {
-            const [a, b] = p.split('=');
-            const k = lower(a.trim());
-            if (k === 'max-age') {
-                expires = Date.now() + Number(b) * 1000;
-                if (Number(b) <= 0) {
-                    expires = 1;
-                }
-            } else if (k === 'expires' && !expires) {
-                const t = Date.parse(b);
-                if (!isNaN(t)) {
-                    expires = t || 1;
-                }
-            }
-        }
-        if (expires && expires <= Date.now()) {
-            cookies.delete(name);
-        } else {
-            cookies.set(name, { value, expires });
+    /* The browser's cookie jar (kernel/web/cookie.c): what the server set is
+     * here, what is set here goes with the next request, HttpOnly stays out. */
+    getter(DocP, 'cookie', () => (web ? N.cookieGet() : ''), (v) => {
+        if (web) {
+            N.cookieSet(String(v));
         }
     });
 
@@ -2651,10 +2620,6 @@
             send(t, new Event('change', { bubbles: true }));
             return;
         }
-        if (t.tagName === 'SELECT' && user) {
-            send(t, new InputEvent('input', { bubbles: true }));
-            send(t, new Event('change', { bubbles: true }));
-        }
         if (!ok) {
             return;
         }
@@ -2993,6 +2958,13 @@
             break;
         case 'keydown':
             userKey(target, info);
+            break;
+        case 'change':
+            /* A <select>'s choice made in the browser's list. */
+            if (target) {
+                send(target, new InputEvent('input', { bubbles: true }));
+                send(target, new Event('change', { bubbles: true }));
+            }
             break;
         case 'scroll':
             send(doc, new Event('scroll', { bubbles: true }));

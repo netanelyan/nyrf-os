@@ -1510,59 +1510,123 @@ engine written for it ([`kernel/web/`](kernel/web/)), with no outside code:
 - **HTML** ([`html.c`](kernel/web/html.c)): a tokenizer and the
   tree-building rules real pages depend on. That covers implied end tags,
   void elements, the raw text of script and style, character references by
-  name and number (Windows-1252 included), and Latin-1 pages.
+  name and number (Windows-1252 included), and Latin-1 pages. An inline
+  `<svg>` is kept as its markup, to be drawn as a picture.
 - **CSS** ([`css.c`](kernel/web/css.c)): the page's `<style>` and linked
-  stylesheets (fetched in document order), `style=""`, and the old
-  presentational attributes. Selectors cover tags, classes, ids, attributes,
-  `:first-child`, `:last-child`, `:not()`, and the four combinators. Rules
-  are bucketed by their rightmost part, so an element only tests the few
-  that could match it. The cascade follows specificity, order and
-  `!important`. Custom properties are supported with `var()`, `@media` is
-  evaluated against the window's width, and `light-dark()` takes the light
-  value. A rule that needs `:hover` or `::before` never matches. A
-  "visually hidden" box (positioned off the page, clipped to nothing, or at
-  opacity 0) is not drawn.
+  stylesheets (fetched in document order, up to 40), `style=""`, and the
+  old presentational attributes. Selectors cover tags, classes, ids,
+  attributes, the four combinators, `:not()`, `:first-child` and its kin,
+  `:nth-child()`, `:nth-of-type()`, `:only-child` and `:empty`. The cascade
+  follows specificity, order and `!important`, with `inherit`, `initial`,
+  `unset` and `all`. Custom properties work through `var()`, lengths through
+  `calc()`, `min()`, `max()` and `clamp()`, and `@media` understands ranges
+  (`width >= 1012px`) as well as `min-width`. Its blocks are kept with their
+  queries, so a window made wider or narrower is styled again when it
+  crosses one of the page's widths. `::before` and `::after` with words in
+  their `content` become elements of their own. `linear-gradient()` is
+  drawn top to bottom, and `text-transform` is applied. A rule that needs
+  `:hover` never matches, and a "visually hidden" box is not drawn.
 - **Layout** ([`layout.c`](kernel/web/layout.c)): block boxes with
   collapsing margins, lines of words on a shared baseline, and text-align.
-  It handles inline blocks, lists with every marker kind, tables in two
-  passes (each column between its narrowest and widest), images scaled to
-  their column, and form fields. Text is Inter; `<pre>` and `<code>` use
-  the terminal's bitmap font.
+  Floats sit at the side with the text around them, and `clear` is
+  followed. Absolutely positioned and fixed boxes leave the flow and are
+  placed against their containing block, and relative ones move. There are
+  inline blocks, lists with every marker kind, `<details>` that open and
+  close, and tables with `colspan`, `rowspan` and `vertical-align`, each
+  column between its narrowest and widest. `max-height` with `overflow`
+  clips. Images are scaled to their column, form fields and buttons are
+  laid out as boxes, and a round border is drawn round. Text is Inter;
+  `<pre>` and `<code>` use the terminal's bitmap font.
 - **Flexbox and grid**: rows and columns, wrapping, flex-grow, flex-shrink
   (never under an item's narrowest) and flex-basis, gaps, every
   justify-content, align-items with stretch, auto margins that push an item
-  to the far side, and inline-flex. Each item is measured by laying it out
-  aside and undoing it, then laid out where it goes. Grids are as many
-  equal columns as `grid-template-columns` names (or as fit, for
-  `auto-fill`), filled row by row. Named grid areas are not done, which is
-  why Wikipedia still puts its contents list first.
-- **Pictures**: PNG, and JPEG baseline and progressive
-  ([`kernel/gfx/jpeg.c`](kernel/gfx/jpeg.c)), checked against the Windows
-  wallpapers on the host (a 3840x2400 progressive JPEG in 241 ms).
+  to the far side, and inline-flex. A grid's columns are its tracks as
+  written (px, %, fr, auto, `minmax()`, `repeat()`, `auto-fill`), and items
+  go to their `grid-template-areas` area, their `grid-column` and
+  `grid-row` lines, or the next free cell.
+- **Pictures** ([`kernel/gfx/image.c`](kernel/gfx/image.c) picks by the
+  bytes, not the name): PNG; JPEG, baseline and progressive
+  ([`jpeg.c`](kernel/gfx/jpeg.c)); GIF's first frame ([`gif.c`](kernel/gfx/gif.c));
+  WebP lossless and lossy with alpha ([`webp.c`](kernel/gfx/webp.c), which
+  Wikipedia serves its thumbnails as); SVG with paths, arcs, shapes,
+  strokes, transforms, `<use>`, `<style>` and `currentColor`
+  ([`svg.c`](kernel/gfx/svg.c)), drawn again at the size it is shown; and
+  ICO. `<picture>`, `srcset` and the `data-src` of lazy pages are followed.
+  The WebP decoder was checked against Google's gallery and Wikimedia's
+  thumbnails on the host, and a 3840x2400 progressive JPEG decodes in 241 ms.
 
 A page is fetched, parsed, styled and laid out by a task of its own, and
-handed to the window whole. That same task then fetches the page's
-pictures, and the window lays the page out again as they arrive. The
-address bar searches when what is typed is not an address. Back, forward,
-reload and home all work, as do links, forms (GET and POST, with text
-fields, checkboxes, radios and selects), Ctrl+L, Alt+arrows and F5. A file
-that is not a page downloads into `~/Downloads`. The lock is green when TLS
-(1.3, or 1.2) and the certificate both check out. It is orange when the certificate
-does not, with a line saying why, and absent for plain HTTP.
+handed to the window whole. That same task then fetches the page's pictures,
+three at a time, and the window lays the page out again as they arrive.
+Layout remembers, within one pass, what it has measured, and styling skips
+rules whose ancestors are not there, so a resize of Wikipedia or GitHub
+takes well under a tenth of a second.
 
-Up to eight pages open as tabs, each with its own history and its own load,
+**Fetching** ([`kernel/web/fetch.c`](kernel/web/fetch.c)) is shared by
+every request a page makes. It follows up to ten redirects, sending cookies
+and storing those set at each hop, and turns a POST into a GET where HTTP
+says to. It sends a `Referer` (all of it to the same site, the origin to
+another, none from https to http), keeps a 24 MB cache of pictures and
+stylesheets that respects `no-store`, and reads `file:` and `data:` URLs.
+
+**Cookies** ([`kernel/web/cookie.c`](kernel/web/cookie.c)) follow RFC 6265:
+domain and path matching (with the common public suffixes refused),
+`Max-Age` and `Expires`, `Secure` only over https, `HttpOnly`, `SameSite`
+(Lax unless said, None only when Secure), and the `__Secure-` and
+`__Host-` prefixes. Those that outlast the session are kept in
+`~/.config/web/cookies`. `about:cookies` lists them by site, to forget one
+site or all. A login form posting to a server that answers with a cookie
+and a redirect stays logged in, as it does elsewhere.
+
+**Forms** submit every kind of control: text, password, email, number,
+search, hidden, checkboxes, radios, `<select>` (a list drops down, and the
+keyboard moves through it), `<textarea>` and `<button>`. They go as GET or
+POST, urlencoded, multipart or plain, with the pressed button's name and
+value, its `formaction` and `formmethod`, `form=` for a control outside its
+form, `required` checked, and disabled controls left out. Enter submits,
+Tab moves between fields, and a field has a caret, a selection, words
+(Ctrl+arrows), Ctrl+A, Ctrl+C, Ctrl+X and Ctrl+V.
+
+**Text** is selected by dragging, a word by double-clicking, all by Ctrl+A,
+and copied with Ctrl+C. A right click opens a menu for what is under the
+pointer: a link (open in a new tab, copy its address, download it), a
+picture (open it, copy its address, save it), the selection (copy, search
+for it), or the page (back, forward, reload, Reader View, View Page Source,
+Save Page).
+
+The address bar suggests from history and bookmarks as it is typed into,
+and searches when what is typed is not an address. Back and forward return
+to where the page was scrolled. Reload, stop, home, Ctrl+L, Alt+arrows, F5
+and Escape work, and a bar under the address shows a page loading.
+`about:history` lists where it has been (kept in `~/.config/web/history`,
+searchable, clearable). Ctrl+plus, Ctrl+minus and Ctrl+0 zoom, and the zoom
+is remembered for each site. A file that is not a page downloads into
+`~/Downloads` as it arrives, with its progress in the toolbar and in
+`about:downloads`. `view-source:` shows a page's HTML, coloured, and Reader
+View shows only its article. A failed load says why on a page of its own
+(no such host, refused, timed out). A certificate that does not check out
+stops the page with a warning and a way through for that host. `file:`
+URLs show files, and folders as lists.
+
+The lock is green when TLS (1.3, or 1.2) and the certificate both check out.
+It is orange when the certificate does not, with a line saying why, and
+absent for plain HTTP.
+
+Up to twelve pages open as tabs, each with its own history and its own load,
 which goes on whether the tab is in front or behind. Ctrl+T opens one, Ctrl+W
-closes one, Ctrl+Tab moves between them, and a link clicked with Ctrl or the
-middle button opens in a new tab behind. Ctrl+F finds in the page: every
-match is marked, "3 of 12" shows, Enter, Shift+Enter or F3 moves on, and the
-one picked is scrolled to. The star in the address bar, or Ctrl+D, keeps the
-page in `~/.config/bookmarks`, and the start page shows what is kept.
+closes one, Ctrl+Shift+T opens the last closed again, Ctrl+Tab moves between
+them, and a link clicked with Ctrl or the middle button opens in a new tab
+behind. Ctrl+F finds in the page: every match is marked, "3 of 12" shows,
+Enter, Shift+Enter or F3 moves on, and the one picked is scrolled to. The
+star in the address bar, or Ctrl+D, keeps the page in `~/.config/bookmarks`,
+and the start page shows what is kept.
 
 It depends on no one's service. The start page is its own, and searches go
 to DuckDuckGo's plain-HTML edition, which needs no script and keeps no
-history. There is no cookie store, and nothing is written about where it
-has been. Wikipedia, Hacker News, DuckDuckGo, Lobsters, text-only news
-sites and documentation read well.
+history. Wikipedia (narrow, or with its contents in a column when the
+window is wide), Hacker News, GitHub's repository pages, DuckDuckGo,
+Lobsters, CNN's text edition, text-only news sites and documentation read
+well.
 
 ### Scripts
 
@@ -1584,7 +1648,8 @@ Programs), inside the kernel, on a task of the page's own. The pieces:
   never for a whole one; a script that runs 8 s without returning is
   stopped. Clicks, keys and the scripts' requests (go there, submit this,
   scroll) cross in two rings, and `fetch()` goes out on a plain kernel
-  task, so no request blocks the page. Letting a page go - a new address,
+  task, through the browser's own requests (cookies, redirects), so no
+  request blocks the page. Letting a page go - a new address,
   a closed tab - never waits: the task stops the script even mid-loop,
   frees the realm, waits for its requests, and frees the page.
 - **The DOM** ([`kernel/web/dom.c`](kernel/web/dom.c)): the tree the HTML
@@ -1608,7 +1673,8 @@ Programs), inside the kernel, on a task of the page's own. The pieces:
   validate and submit the form, toggle the box, Enter in a field), timers
   and `requestAnimationFrame`, `fetch`, `XMLHttpRequest`, `URL`,
   `location` and `history`, `localStorage` (kept per origin in
-  `~/.config/web/storage/`) and `sessionStorage`, cookies, `navigator`,
+  `~/.config/web/storage/`) and `sessionStorage`, `document.cookie` (the
+  browser's own jar, HttpOnly cookies kept out), `navigator`,
   `matchMedia`, the observers, `MessageChannel`, `atob`,
   `structuredClone`, `TextEncoder`.
 
@@ -2253,6 +2319,9 @@ a calibration error that a 10 ms window cannot.
 | `userland/lua/` | Lua 5.4: parser, bytecode, machine, libraries |
 | `rootfs/usr/share/py-tests/`, `lua-tests/` | each language's tests, with what the reference printed |
 | `kernel/web/html.c`, `css.c`, `layout.c` | the web engine: tree, styles, boxes |
+| `kernel/web/fetch.c`, `cookie.c` | every request a page makes: redirects, the cache, cookies |
+| `kernel/gfx/image.c`, `gif.c`, `webp.c`, `svg.c` | pictures by their bytes: GIF, WebP, SVG and ICO |
+| `kernel/gui/web_pages.c`, `web_store.c` | Web's own pages; its history, zoom and downloads |
 | `kernel/web/script.c`, `dom.c` | pages' scripts: their task, the lock and the rings; the DOM |
 | `rootfs/usr/share/web/dom.js` | the browser's objects for scripts: events, timers, fetch, location, storage |
 | `kernel/js/*.c`, `include/kernel/js.h` | the JavaScript engine: parser, compiler, VM, collector, built-ins |
@@ -2519,6 +2588,11 @@ The desktop's typeface is Inter by Rasmus Andersson, under the SIL Open Font
 License 1.1 (https://github.com/rsms/inter). The Regular, SemiBold and Light
 TrueType files are in [`rootfs/usr/share/fonts/`](rootfs/usr/share/fonts/),
 with the licence beside them.
+
+The VP8 tables in [`kernel/gfx/webp_tables.h`](kernel/gfx/webp_tables.h) -
+the coefficient probabilities, their updates, the quantiser steps and the
+mode trees - are taken by a script from RFC 6386, which publishes them, with
+its reference decoder, under a BSD-style licence.
 
 Last Ember's fonts are Tiny5 (The Tiny5 Project Authors,
 https://github.com/Gissio/font_tiny5) and Jersey 15 (The Soft Type Project

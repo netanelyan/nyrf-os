@@ -120,9 +120,17 @@ project/
     ├── gfx/ttf.c                 TrueType: outlines, kerning, a glyph cache
     ├── gfx/png.c                 PNG: every colour type and depth, Adam7; encoding
     ├── gfx/jpeg.c                JPEG: baseline and progressive
+    ├── gfx/image.c               pictures by their bytes; ICO
+    ├── gfx/gif.c                 GIF: the first frame, interlaced or not
+    ├── gfx/webp.c, webp_tables.h WebP: lossless (VP8L) and lossy (VP8), alpha;
+    │                             the RFC 6386 tables
+    ├── gfx/svg.c                 SVG: paths, arcs, shapes, strokes, transforms, <use>
     ├── web/html.c                HTML: tokenizer, tree building, entities
-    ├── web/css.c                 CSS: selectors, cascade, var(), @media
-    ├── web/layout.c              boxes, lines, lists, tables, images, fields
+    ├── web/css.c                 CSS: selectors, cascade, var(), calc(), @media
+    ├── web/layout.c              boxes, lines, floats, positioning, flex, grid,
+    │                             tables, images, fields
+    ├── web/fetch.c               a page's requests: redirects, cache, file: and data:
+    ├── web/cookie.c              the cookie jar: RFC 6265, kept in ~/.config/web
     ├── web/script.c, script.h    pages' scripts: their task, the page lock, input and
     │                             request rings, fetch tasks, the console (no SSE)
     ├── web/dom.c                 the DOM for scripts, selectors, the script task's
@@ -135,7 +143,9 @@ project/
     ├── gui/desktop.c             wallpapers, the top bar, the dock, toasts
     ├── gui/launcher.c, icons.c, widgets.c   search; icons; shared widgets
     ├── gui/switcher.c            Alt+Tab: every window as it looks, to pick from
-    ├── gui/app_web.c             Web: the browser
+    ├── gui/app_web.c             Web: the browser - tabs, forms, selection, menus
+    ├── gui/web_pages.c           Web's own pages: start, history, cookies, source, errors
+    ├── gui/web_store.c           Web's history, bookmarks, zoom, certificates, downloads
     ├── gui/app_claude.c          Claude: chats over the API, streamed, kept per chat
     ├── gui/app_store.c           the Store: packages and built-in apps, install, update, remove
     ├── gui/app_spotify.c         Spotify: a Spotify Connect remote over the Web API
