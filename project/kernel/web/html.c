@@ -157,14 +157,10 @@ static size_t put_utf8(char *o, uint32_t cp)
 }
 
 /* Text with its references resolved - and Latin-1 bytes made UTF-8 - into
- * the arena. */
-static char *decode(doc_t *d, const char *s, size_t n)
+ * out, which has room for n * 3 + 1: the length. */
+size_t html_unescape(const char *s, size_t n, char *out, int latin1)
 {
-    char  *out = arena_alloc(d->arena, n * 3 + 1);
-    size_t o   = 0;
-    if (out == NULL) {
-        return NULL;
-    }
+    size_t o = 0;
     for (size_t i = 0; i < n;) {
         const uint8_t c = (uint8_t)s[i];
         if (c == '&') {
@@ -227,7 +223,7 @@ static char *decode(doc_t *d, const char *s, size_t n)
             i++;
             continue;
         }
-        if (c >= 0x80 && d->latin1) {
+        if (c >= 0x80 && latin1) {
             o += put_utf8(out + o, c);
         } else {
             out[o++] = (char)c;
@@ -235,6 +231,16 @@ static char *decode(doc_t *d, const char *s, size_t n)
         i++;
     }
     out[o] = '\0';
+    return o;
+}
+
+/* The same into the arena. */
+static char *decode(doc_t *d, const char *s, size_t n)
+{
+    char *out = arena_alloc(d->arena, n * 3 + 1);
+    if (out != NULL) {
+        html_unescape(s, n, out, d->latin1);
+    }
     return out;
 }
 
@@ -579,7 +585,10 @@ void html_parse(doc_t *d, const char *s, size_t len)
         if (el->tag == TAG_SCRIPT || el->tag == TAG_STYLE || el->tag == TAG_TEXTAREA || el->tag == TAG_TITLE ||
             el->tag == TAG_SVG || el->tag == TAG_TEMPLATE) {
             const char *close = find_end(p, e, el->name);
-            if (el->tag == TAG_STYLE || el->tag == TAG_SVG) {
+            /* A stylesheet's text is kept, for the cascade; an <svg>'s is not:
+             * nothing here draws it, and a page that shows the <svg> would
+             * show its markup as words. It is an empty box instead. */
+            if (el->tag == TAG_STYLE) {
                 node_t *t = arena_alloc(d->arena, sizeof(node_t));
                 if (t != NULL) {
                     t->type = NODE_TEXT;

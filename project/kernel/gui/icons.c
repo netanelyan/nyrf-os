@@ -307,6 +307,22 @@ static void render(canvas_t *c, int id, int x, int y, int size)
         gfx_circle(c, cx, cy, U(2), GFX_RGB(0xff8a3d));
         break;
     }
+    case ICON_FEEDS: {
+        base(c, x, y, size, 0xffa24a, 0xf2542d);
+        /* A dot and two arcs out from it, the corner of a quarter circle each. */
+        gfx_circle(c, U(20) + FX(x), U(44) + FX(y), U(5), GFX_RGB(0xffffff));
+        for (int ring = 0; ring < 2; ring++) {
+            const int32_t r = U(ring == 0 ? 15 : 26);
+            for (int a = 0; a < 256; a += 16) {
+                path_stroke(&p, U(17) + FX(x) + (int32_t)((int64_t)r * gfx_sin(a) / 16384),
+                            U(47) + FX(y) - (int32_t)((int64_t)r * gfx_cos(a) / 16384),
+                            U(17) + FX(x) + (int32_t)((int64_t)r * gfx_sin(a + 16) / 16384),
+                            U(47) + FX(y) - (int32_t)((int64_t)r * gfx_cos(a + 16) / 16384), U(5));
+            }
+        }
+        path_fill(c, &p, GFX_RGB(0xffffff));
+        break;
+    }
     case ICON_PICTURE: {
         /* A picture in a list: the print alone. */
         path_rrect(&p, U(7) + FX(x), U(12) + FX(y), U(50), U(40), U(5));

@@ -734,8 +734,25 @@ time or all), highlighting for C, shell and Markdown, undo and redo,
 sharing the terminal's clipboard; Viewer, for pictures; Monitor (load over
 the last minute, every task's share, the timer's health); Settings (dark or
 light, wallpaper, accent colour, the terminal's theme, size and prompt,
-the screen's size and scale - kept in `~/.config/desktop`); Music; Weather;
-Clock; Calculator; About; and Comet.
+the screen's size and scale - kept in `~/.config/desktop`); Feeds; Music;
+Weather; Clock; Calculator; About; and Comet.
+
+**Feeds** puts the news from the sites you follow into one list, newest
+first. A feed is any address that answers with RSS 2.0, RSS 1.0 (RDF) or
+Atom. You follow one by pasting its address at the bottom left, and stop
+with the x beside it. The list is kept in `~/.config/feeds` and starts
+with Hacker News, Lobsters, NPR, kernel.org and xkcd. A task of its own
+fetches each feed and reads it where it lies. From every item or entry it
+takes:
+- the title;
+- the link (Atom's `href`, `rel="alternate"` first);
+- the date, RFC 822 or ISO 8601, turned into seconds since 1970 so that
+  feeds can be mixed;
+- one line of the summary, with CDATA opened, the HTML taken out and the
+  entities resolved by the web engine's own decoder.
+
+A click opens the story in Web, and ones already read fade. The feeds are
+fetched again every half hour, or with R. A feed that fails says why.
 
 **Clock** shows the time where you are, in large type, with the date and the
 time zone. The zone is a fixed offset from UTC, stepped in half hours with

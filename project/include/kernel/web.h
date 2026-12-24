@@ -195,4 +195,8 @@ int  layout_first_visible(const page_t *p, int top);
 /* What is at (x, y) in the page: a link (index), or -1; and the field. */
 int  layout_hit(const page_t *p, int x, int y, node_t **field);
 
+/* &amp;, &#8217; and the rest resolved, Latin-1 bytes made UTF-8 if latin1:
+ * into out, which has room for n * 3 + 1. The length. */
+size_t html_unescape(const char *s, size_t n, char *out, int latin1);
+
 #endif /* NYRF_WEB_H */

@@ -2025,6 +2025,15 @@ static void style_node(css_t *c, node_t *n, const style_t *parent, const var_t *
     if (x.pos_abs && (x.hidden_off || (x.w1 && x.h1) || s->hidden)) {
         s->display = D_NONE; /* "visually hidden": for screen readers, not for the screen */
     }
+    /* What is not content stays out of sight, whatever a page's CSS says -
+     * Tailwind's base, for one, makes every svg display: block. */
+    switch (n->tag) {
+    case TAG_HEAD: case TAG_TITLE: case TAG_META: case TAG_LINK: case TAG_STYLE: case TAG_SCRIPT:
+    case TAG_TEMPLATE: case TAG_BASE:
+        s->display = D_NONE;
+        break;
+    default: break;
+    }
     for (node_t *ch = n->first; ch != NULL; ch = ch->next) {
         if (ch->type == NODE_ELEMENT) {
             style_node(c, ch, s, vars, hits);
