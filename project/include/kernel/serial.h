@@ -23,6 +23,9 @@
 /* Configures the UART for 115200 8N1. Idempotent, and called once by each
  * half - the kernel cannot assume what state it inherited. */
 void serial_init(void);
+/* 1 if serial_init() found a UART at COM1. Without one - a laptop - every
+ * write is dropped (the boot log keeps its copy) and nothing is read. */
+int  serial_present(void);
 
 /* Blocking, one byte at a time; '\n' is expanded to CR LF. There is no
  * buffering anywhere, which is the point: a line is on the wire before the

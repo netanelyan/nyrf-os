@@ -158,14 +158,18 @@ static void com1_irq(interrupt_frame_t *frame)
      * APIC: if a byte were left behind, the UART would keep its interrupt
      * asserted, no new edge would ever arrive, and input would stop dead. */
     int c;
-    while ((c = serial_rx_byte()) >= 0) {
-        decode((uint8_t)c, tsc);
+    for (int i = 0; i < 64 && (c = serial_rx_byte()) >= 0; i++) {
+        decode((uint8_t)c, tsc); /* a FIFO holds 16; more than 64 is a port gone wrong */
     }
     lapic_eoi();
 }
 
 void serial_input_init(void)
 {
+    if (!serial_present()) {
+        serial_puts("[serial] no COM1 here: the keyboard alone\n");
+        return;
+    }
     idt_register_handler(IDT_VECTOR_COM1, com1_irq);
     ioapic_route_isa(ISA_IRQ_COM1, IDT_VECTOR_COM1, lapic_id());
     serial_rx_enable();
@@ -173,7 +177,7 @@ void serial_input_init(void)
     /* Anything typed before now is already in the FIFO, and arrived before
      * there was an interrupt to announce it. */
     int c;
-    while ((c = serial_rx_byte()) >= 0) {
+    for (int i = 0; i < 64 && (c = serial_rx_byte()) >= 0; i++) {
         decode((uint8_t)c, rdtsc());
     }
 

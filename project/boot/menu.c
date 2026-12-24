@@ -33,6 +33,7 @@ typedef struct {
     EFI_HANDLE volume; /* KIND_OTHER: where its loader is, and the path there */
     CHAR16     path[96];
     char       id[96]; /* what boot.cfg's entry= calls it: "nyrf", or the path */
+    int        safe;   /* KIND_NYRF: safe mode */
 } entry_t;
 
 static EFI_SYSTEM_TABLE  *ST;
@@ -97,6 +98,7 @@ static void add_nyrf(char slot, const boot_system_t *sys, const char *note)
     entry_t *e = &entries[nentries++];
     e->kind    = KIND_NYRF;
     e->slot    = slot;
+    e->safe    = 0;
     e->title[0] = '\0';
     append(e->title, sizeof(e->title), "nyrf OS ");
     append(e->title, sizeof(e->title), sys->version[slot - 'a'][0] ? sys->version[slot - 'a'] : "(no version)");
@@ -204,6 +206,11 @@ static void build(const boot_system_t *sys, char want)
     nentries = 0;
     const char other = want == 'a' ? 'b' : 'a';
     add_nyrf(want, sys, want == sys->cfg.try_slot ? ", the update, tried once" : "");
+    /* The same, in safe mode: for a machine on which something nyrf has
+     * not met before stops the boot - one CPU, and none of the drivers that
+     * have not yet run on real hardware. */
+    add_nyrf(want, sys, ", safe mode");
+    entries[nentries - 1].safe = 1;
     if (sys->version[other - 'a'][0] != '\0') {
         add_nyrf(other, sys, want == sys->cfg.try_slot ? ", without the update" : ", the one before");
     }
@@ -502,7 +509,7 @@ char menu_run(EFI_SYSTEM_TABLE *st, EFI_HANDLE image, boot_system_t *sys, char w
         entry_t *e = &entries[run];
         if (e->kind == KIND_NYRF) {
             console_plain();
-            *chosen = e->slot != want;
+            *chosen = (e->slot != want ? MENU_CHOSEN : 0) | (e->safe ? MENU_SAFE : 0);
             return e->slot;
         }
         if (e->kind == KIND_FIRMWARE) {

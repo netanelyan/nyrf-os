@@ -1113,10 +1113,15 @@ int net_cards(nic_t **out, int max, int *in_use)
 
 void net_init(void)
 {
+    net_init_cards(1);
+}
+
+void net_init_cards(int rtl8168)
+{
     /* The PCI cards are found now; a USB one comes when it is plugged in.
      * The network task and DHCP start with the first card, so a machine
      * without one runs neither. */
-    const int found = e1000_probe() + rtl8168_probe();
+    const int found = e1000_probe() + (rtl8168 ? rtl8168_probe() : 0);
     if (!found) {
         serial_puts("[net]   no network card on PCI (USB ones are looked for as they come)\n");
     }

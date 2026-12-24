@@ -122,6 +122,10 @@ EFI_STATUS system_prepare_slot(boot_system_t *sys, char slot, EFI_FILE_PROTOCOL 
  * picked there is started, and if it returns, the menu comes back; the
  * firmware settings entry resets the machine into them. *chosen is set
  * when the slot was picked by hand. */
+/* *chosen: MENU_CHOSEN if another slot than want was picked by hand,
+ * MENU_SAFE for safe mode. */
+#define MENU_CHOSEN 1
+#define MENU_SAFE   2
 char menu_run(EFI_SYSTEM_TABLE *st, EFI_HANDLE image, boot_system_t *sys, char want, int *chosen);
 
 #endif /* NYRF_BOOT_LOADER_H */

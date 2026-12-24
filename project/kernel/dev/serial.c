@@ -16,6 +16,8 @@
  * without any configuration on either side. */
 #define COM1 0x3F8
 
+#define UART_SCRATCH 7 /* a byte the UART keeps for software, and nothing else has */
+
 /* 16550 register offsets from the base port.
  *
  * The UART has more registers than it has addresses, so two of them are
@@ -63,6 +65,9 @@ static inline uint8_t inb(uint16_t port)
     return value;
 }
 
+/* 1 once serial_init() has found a UART at COM1. */
+static int present;
+
 /* Puts the UART into 115200 8N1 with FIFOs on. Safe to call twice - which it
  * is, once by the bootloader and again by the kernel, because the kernel
  * cannot assume anything about the state it inherited. */
@@ -98,6 +103,21 @@ void serial_init(void)
      * interrupt line onto the bus - harmless while we poll, but it is what
      * every real driver sets, and leaving it out would bite later. */
     outb(COM1 + UART_MODEM_CTRL, 0x0B); /* DTR, RTS, OUT2                */
+
+    /* Is anything there? A laptop has no COM1, and a port nothing answers
+     * reads 0xFF - which, as a line status, says "a byte has arrived" for
+     * ever: a loop that empties the receiver would never end. The scratch
+     * register, which a UART keeps and nothing else does, answers it. */
+    outb(COM1 + UART_SCRATCH, 0x5A);
+    const int a = inb(COM1 + UART_SCRATCH) == 0x5A;
+    outb(COM1 + UART_SCRATCH, 0xA5);
+    const int b = inb(COM1 + UART_SCRATCH) == 0xA5;
+    present     = a && b && inb(COM1 + UART_LINE_STATUS) != 0xFF;
+}
+
+int serial_present(void)
+{
+    return present;
 }
 
 /* Sends one byte, blocking until the UART can take it.
@@ -128,6 +148,9 @@ static void putc_direct(char c)
 {
     if (c == '\n') {
         putc_direct('\r');
+    }
+    if (!present) {
+        return; /* nowhere to send it: the boot log has its copy */
     }
     while ((inb(COM1 + UART_LINE_STATUS) & LSR_TX_EMPTY) == 0) {
         /* wait for the transmit holding register to drain */
@@ -252,6 +275,9 @@ void serial_printf(const char *fmt, ...)
 
 void serial_rx_enable(void)
 {
+    if (!present) {
+        return;
+    }
     /* FIFO on with a trigger level of one byte (bits 7:6 = 00). serial_init()
      * chose 14, which is right for throughput and wrong for a terminal: a
      * single keystroke would sit in the FIFO until the character timeout
@@ -263,7 +289,7 @@ void serial_rx_enable(void)
 
 int serial_rx_byte(void)
 {
-    if (inb(COM1 + UART_LINE_STATUS) & LSR_RX_READY) {
+    if (present && (inb(COM1 + UART_LINE_STATUS) & LSR_RX_READY)) {
         return inb(COM1 + UART_DATA);
     }
     return -1;
@@ -278,6 +304,9 @@ int serial_rx_byte(void)
  * virtual machine, it halves the cost of every line of output. */
 void serial_write_direct(const char *s, size_t n)
 {
+    if (!present) {
+        return;
+    }
     size_t i = 0;
     while (i < n) {
         while ((inb(COM1 + UART_LINE_STATUS) & LSR_TX_EMPTY) == 0) {

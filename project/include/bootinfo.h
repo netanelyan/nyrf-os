@@ -127,6 +127,8 @@ typedef struct {
 #define NYRF_BOOT_TRYING   0x01 /* the one try of a slot an update wrote: confirm it once the desktop is up */
 #define NYRF_BOOT_CHOSEN   0x02 /* picked by hand in the loader's menu, not the default */
 #define NYRF_BOOT_FALLBACK 0x04 /* the slot asked for failed its check; this is the other one */
+#define NYRF_BOOT_SAFE     0x08 /* safe mode, from the menu: one CPU, and no driver yet untried on real
+                                * hardware - sound, the touchpad, the RTL8168 */
 
 /* The two halves are built by two compiler invocations with two different
  * ABIs. These assertions fire in both of them, so any future edit that moves a

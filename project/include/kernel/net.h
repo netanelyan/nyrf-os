@@ -83,6 +83,8 @@ int net_cards(nic_t **out, int max, int *in_use);
 /* The PCI drivers, from net_init(): 1 if they found a card. */
 int e1000_probe(void);
 int rtl8168_probe(void);
+/* net_init(), with the RTL8168 left alone when rtl8168 is 0 (safe mode). */
+void net_init_cards(int rtl8168);
 
 /* -- the stack (net.c) ---------------------------------------------------------------- */
 

@@ -112,6 +112,16 @@ static uint8_t data_code[16];
 
 /* Called from _start with the physical address of boot_info_t in RDI. Never
  * returns. */
+/* A step of the boot begun, said in the log and written to disk at once:
+ * on a machine nyrf has not met, a boot that stops leaves a log that ends at
+ * the step that stopped it. Nothing is written before the home is mounted,
+ * nor ever on the development layout, which keeps no log. */
+static void boot_step(const char *what)
+{
+    klog("[boot]  %s\n", what);
+    bootlog_flush();
+}
+
 void kernel_main(boot_info_t *bi_phys)
 {
     /* The TSC counts from power-on, so this is how long the firmware and the
@@ -288,26 +298,44 @@ void kernel_main(boot_info_t *bi_phys)
     }
     persist_init();
     bootlog_start(); /* the log so far, and from now on, into ~/.log/boot-N.log */
+    const int safe = bi->boot_magic == NYRF_BOOT_MAGIC && (bi->boot_flags & NYRF_BOOT_SAFE);
+    if (safe) {
+        klog("[kern]  safe mode: one CPU; no sound, touchpad or RTL8168 drivers\n");
+    }
     /* The folders a home has - on a disk kept from before they were thought of, too. */
     vfs_mkdir_p(NYSH_HOME "/Music", NULL);
     vfs_mkdir_p(NYSH_HOME "/Downloads", NULL);
     timer_zone_load();
-    net_init();
-    sound_init();
+    boot_step("net");
+    net_init_cards(!safe);
+    boot_step("sound");
+    if (!safe) {
+        sound_init();
+    }
     sched_fpu_boot();
+    boot_step("usb");
     usb_init();
-    i2c_init(); /* the touchpad, looked for by a task after boot */
+    boot_step("i2c");
+    if (!safe) {
+        i2c_init(); /* the touchpad, looked for by a task after boot */
+    }
     proc_init();
 
     /* The other CPUs, as workers for programs (smp.h). */
-    smp_init(bi);
+    boot_step("smp");
+    if (!safe) {
+        smp_init(bi);
+    }
 
     /* Device interrupts go through the IO APIC, which the MADT located. */
+    boot_step("ioapic");
     ioapic_init();
 
     /* The framebuffer becomes the terminal's (feature 6). From here nothing
      * else draws on it - the shell writes text, the terminal draws cells. */
+    boot_step("terminal");
     term_init(bi);
+    boot_step("input");
 
     /* The input devices claim their vectors and open their IO APIC pins:
      * the PS/2 keyboard, the mouse on the same controller, and COM1, which
@@ -328,11 +356,14 @@ void kernel_main(boot_info_t *bi_phys)
 
     /* From here serial output is queued and written by a task of its own, so
      * nothing that prints - the shell above all - waits for the wire. */
+    boot_step("serial writer");
     serial_tx_start();
 
     /* The desktop: the terminal goes into a window on it, and the keyboard
      * and mouse to the desktop, which passes the terminal what is its. */
+    boot_step("desktop");
     gui_init(bi);
+    boot_step("shell");
 
     if (sched_create("shell", shell_main, NULL, SCHED_PRIO_SHELL) < 0) {
         serial_puts("[kern]  FATAL: no memory for the shell\n");

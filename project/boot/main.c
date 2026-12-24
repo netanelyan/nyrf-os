@@ -573,7 +573,7 @@ static char pick_slot(EFI_HANDLE image_handle, boot_system_t *sys, UINT8 *flags,
     const char want   = c->try_slot != 0 ? c->try_slot : c->default_slot;
     int        chosen = 0;
     char       slot   = menu_run(ST, image_handle, sys, want, &chosen);
-    *flags            = chosen ? NYRF_BOOT_CHOSEN : 0;
+    *flags            = ((chosen & MENU_CHOSEN) ? NYRF_BOOT_CHOSEN : 0) | ((chosen & MENU_SAFE) ? NYRF_BOOT_SAFE : 0);
     if (slot == c->try_slot) {
         c->tries--;
         if (system_cfg_write(sys) == 0) {
