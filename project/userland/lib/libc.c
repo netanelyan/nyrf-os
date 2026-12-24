@@ -35,6 +35,11 @@ int      sysinfo(sysinfo_t *out) { return (int)sc(14, (long)out, 0, 0); }
 int      spawn(const char *path, char *const argv[]) { return (int)sc(15, (long)path, (long)argv, 0); }
 int      wait(int pid, int *status) { return (int)sc(16, pid, (long)status, 0); }
 
+int isatty(int fd)
+{
+    return sc(18, fd, 0, 0) == 1;
+}
+
 void termsize(int *cols, int *rows)
 {
     const long r = sc(17, 0, 0, 0);

@@ -1,15 +1,16 @@
-/* words file...: lines, words and bytes - read through system calls. */
+/* words [file...]: lines, words and bytes - read through system calls.
+ * With no file, what comes in: a pipe, or "< file". */
 #include <nyrf.h>
 
 int main(int argc, char **argv)
 {
-    if (argc < 2) {
-        puts("usage: words file...");
+    if (argc < 2 && isatty(0)) {
+        puts("usage: words file...   or   command | words");
         return 2;
     }
     int status = 0;
-    for (int f = 1; f < argc; f++) {
-        const int fd = open(argv[f], O_READ);
+    for (int f = argc < 2 ? 0 : 1; f < argc || f == 0; f++) {
+        const int fd = f == 0 ? 0 : open(argv[f], O_READ);
         if (fd < 0) {
             printf("words: %s: cannot open it\n", argv[f]);
             status = 1;
@@ -28,8 +29,13 @@ int main(int argc, char **argv)
                 in_word = !space;
             }
         }
-        close(fd);
-        printf("%8ld %8ld %8ld %s\n", lines, words, bytes, argv[f]);
+        if (f != 0) {
+            close(fd);
+        }
+        printf("%8ld %8ld %8ld %s\n", lines, words, bytes, f == 0 ? "" : argv[f]);
+        if (f == 0) {
+            break;
+        }
     }
     return status;
 }

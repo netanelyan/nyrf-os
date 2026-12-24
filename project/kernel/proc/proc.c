@@ -33,6 +33,14 @@ typedef struct {
     int         used;
 } fd_t;
 
+/* What a pipe or "< file" gave the first program, as fd 0: shared with the
+ * ones it starts, and read from where any of them left off. */
+typedef struct {
+    char  *data;
+    size_t len, off;
+    int    refs;
+} input_t;
+
 struct proc {
     int          pid, task;
     uint64_t     space;
@@ -49,7 +57,43 @@ struct proc {
     proc_t      *kids[KIDS_MAX]; /* started, not yet waited for */
     int          nkids;
     waitq_t      kids_wq; /* a kid ended */
+    input_t     *in;      /* fd 0, if it is not the keyboard */
 };
+
+/* The shell's piped text as plain text: each line's escapes taken out. */
+static input_t *input_from_shell(void)
+{
+    if (nysh_stdin.data == NULL) {
+        return NULL;
+    }
+    input_t *in = kzalloc(sizeof(input_t));
+    char    *t  = in != NULL ? kmalloc(nysh_stdin.len + 1) : NULL;
+    if (t == NULL) {
+        kfree(in);
+        return NULL;
+    }
+    size_t      pos = 0, o = 0;
+    const char *line;
+    int         n;
+    while ((n = text_next_line(nysh_stdin.data, nysh_stdin.len, &pos, &line)) >= 0) {
+        o += (size_t)text_strip(line, n, t + o, (int)(nysh_stdin.len + 1 - o), NULL);
+        if (o < nysh_stdin.len) {
+            t[o++] = '\n';
+        }
+    }
+    in->data = t;
+    in->len  = o;
+    in->refs = 1;
+    return in;
+}
+
+static void input_drop(input_t *in)
+{
+    if (in != NULL && --in->refs == 0) {
+        kfree(in->data);
+        kfree(in);
+    }
+}
 
 static int          next_pid = 1;
 static volatile int live;
@@ -303,6 +347,8 @@ static void proc_exit(proc_t *p, int status)
         kfree(k);
     }
     p->nkids = 0;
+    input_drop(p->in);
+    p->in = NULL;
     if (p->parent == NULL) {
         input_set_foreground(NULL);
     }
@@ -363,6 +409,10 @@ static proc_t *spawn(proc_t *parent, const char *path, int argc, char **argv, co
     p->pid    = next_pid++;
     p->parent = parent;
     p->kill   = parent != NULL ? parent->kill : &p->killed;
+    p->in     = parent != NULL ? parent->in : input_from_shell();
+    if (parent != NULL && p->in != NULL) {
+        p->in->refs++;
+    }
     live++;
     if (parent == NULL) {
         input_set_foreground(&p->killed);
@@ -374,6 +424,7 @@ static proc_t *spawn(proc_t *parent, const char *path, int argc, char **argv, co
             input_set_foreground(NULL);
         }
         vmm_space_free(p->space);
+        input_drop(p->in);
         kfree(p);
         ksnprintf(err, errcap, "no memory for a task");
         return NULL;
@@ -545,7 +596,19 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
         }
         const size_t want = c < sizeof(buf) ? (size_t)c : sizeof(buf);
         int64_t      got;
-        if (p->fd[a].node == NULL) {
+        if (a == 0 && p->in != NULL) {
+            /* A line at a time, as the terminal gives them. */
+            input_t *in = p->in;
+            size_t   k  = 0;
+            while (in->off + k < in->len && k < want) {
+                buf[k] = in->data[in->off + k];
+                if (buf[k++] == '\n') {
+                    break;
+                }
+            }
+            in->off += k;
+            got = (int64_t)k;
+        } else if (p->fd[a].node == NULL) {
             got = read_line(p, buf, (int)want);
             if (got < 0) {
                 return -4;
@@ -666,6 +729,7 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
     }
     case SYS_YIELD: sched_yield(); return 0;
     case SYS_TERMSIZE: return (int64_t)term_cols() | (int64_t)term_rows() << 16;
+    case SYS_ISATTY: return a < FD_MAX && p->fd[a].used && p->fd[a].node == NULL && !(a == 0 && p->in != NULL);
     case SYS_SPAWN: {
         /* The program: by name from /bin, or a path from where this one is. */
         char path[VFS_PATH_MAX], abs[VFS_PATH_MAX];

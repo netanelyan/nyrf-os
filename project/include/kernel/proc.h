@@ -17,6 +17,9 @@
  * division by zero - ends the process with a message, not the machine; and
  * Ctrl+C on its terminal ends it at its next system call or interrupt.
  *
+ * In a pipe or after "< file", its fd 0 is that text - colours taken out -
+ * a line to a read, as the terminal gives it; 0 at the end.
+ *
  * A program can start others (SYS_SPAWN) and wait for them (SYS_WAIT). They
  * are its group: Ctrl+C ends every one, and a program's end waits for the
  * ones it started and did not wait for.
@@ -48,7 +51,8 @@
 #define SYS_SPAWN    15 /* path, argv (NULL-ended): the child's pid; a name without '/' is in /bin */
 #define SYS_WAIT     16 /* pid or -1 for any, int *status: the pid that ended */
 #define SYS_TERMSIZE 17 /* the terminal's columns, and its rows << 16 */
-#define SYS_COUNT    18
+#define SYS_ISATTY   18 /* fd: 1 if it is the terminal, 0 if a file or a pipe */
+#define SYS_COUNT    19
 
 #define O_READ   0
 #define O_WRITE  1 /* created, emptied */

@@ -58,6 +58,7 @@ int      spawn(const char *path, char *const argv[]);
  * none to wait for. A program's end waits for the ones it did not. */
 int      wait(int pid, int *status);
 void     termsize(int *cols, int *rows); /* the terminal's, in characters */
+int      isatty(int fd);                 /* 1 if fd is the terminal, 0 if a file or a pipe */
 
 /* -- strings and memory -- */
 size_t strlen(const char *s);

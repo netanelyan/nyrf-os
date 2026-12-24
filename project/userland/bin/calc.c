@@ -206,14 +206,23 @@ int main(int argc, char **argv)
         }
         return evaluate(line);
     }
-    printf("calc: an expression a line, Ctrl+D to end. ans is the last answer.\n");
+    /* A person gets a prompt; a pipe or a file, only the answers. */
+    const int person = isatty(0);
+    if (person) {
+        printf("calc: an expression a line, Ctrl+D to end. ans is the last answer.\n");
+    }
     char line[512];
+    int  status = 0;
     for (;;) {
-        printf("\x1b[36m=\x1b[0m ");
-        if (readline(line, sizeof(line)) < 0) {
-            printf("\n");
-            return 0;
+        if (person) {
+            printf("\x1b[36m=\x1b[0m ");
         }
-        evaluate(line);
+        if (readline(line, sizeof(line)) < 0) {
+            if (person) {
+                printf("\n");
+            }
+            return status;
+        }
+        status |= evaluate(line);
     }
 }

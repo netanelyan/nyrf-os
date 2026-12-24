@@ -1371,6 +1371,26 @@ static void write_redirect(const char *path, const char *data, size_t len, int a
     kfree(text);
 }
 
+/* Whether word is a program - /bin/word, or a path to one - and where. */
+static int program_path(const char *word, char *out, size_t cap)
+{
+    char prog[VFS_PATH_MAX];
+    if (strchr(word, '/') != NULL) {
+        if (vfs_absolute(word, nysh_cwd(), prog, sizeof(prog)) != VFS_OK) {
+            return 0;
+        }
+    } else {
+        ksnprintf(prog, sizeof(prog), "/bin/%s", word);
+    }
+    if (!proc_is_program(prog)) {
+        return 0;
+    }
+    if (out != NULL) {
+        ksnprintf(out, cap, "%s", prog);
+    }
+    return 1;
+}
+
 /* a | b | c. Every stage but the last has its output captured, and the next
  * reads it as nysh_stdin; the status is the last stage's, as in sh. There is
  * no stderr, so the stages are checked first: an unknown command, or one
@@ -1460,6 +1480,9 @@ static int run_pipeline(char *cmd)
             continue;
         }
         const command_t *c = nysh_command_find(word);
+        if (c == NULL && program_path(word, NULL, 0)) {
+            continue; /* a program: its output is captured, the text before it is its fd 0 */
+        }
         if (c == NULL) {
             return run_simple(stages[i], 0); /* reports it, with did-you-mean */
         }

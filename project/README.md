@@ -413,7 +413,7 @@ when a command is not a builtin: `hello`, or a path like `./a.out`.
   segment asking to be both is refused.
 - **System calls** go through `int 0x80`: exit, write, read, open, close,
   getpid, time, sleep, uptime, sbrk, readdir, getcwd, yield, getkey,
-  sysinfo, spawn, wait and termsize. Every pointer a program passes is checked, page by page, against
+  sysinfo, spawn, wait, termsize and isatty. Every pointer a program passes is checked, page by page, against
   its own page tables before the kernel reads or writes through it. A call
   runs with interrupts on and may block like kernel code, and calls skip
   the interrupt handlers' timing.
@@ -422,6 +422,15 @@ when a command is not a builtin: `hello`, or a path like `./a.out`.
   what happened and where, the shell gets 128 + the signal number, and
   everything else goes on. Ctrl+C on the program's terminal ends it at its
   next system call or interrupt, so a busy loop stops too.
+- **In pipes, like the builtins.** A program can be any stage of a pipe,
+  take `< file`, give `> file`, or be inside `$( )`. Its output is captured
+  as a builtin's is, and the text before it becomes its fd 0, with the
+  colours taken out and given a line to a read as the terminal gives them.
+  `isatty(0)` tells a program which it has, so `calc` prompts a person but
+  not a pipe. `help | words`, `echo '2^10' | calc`, `calc < sums | words`
+  and `echo $(calc 6*7)` all work. Like the builtins' pipes, the stages run
+  one after another, each one's output collected whole (up to 64 KiB)
+  before the next begins. That is a capture, not a stream.
 - **Programs start programs.** `spawn(path, argv)` starts another beside
   the one that asks, with a name looked for in `/bin`. `wait(pid, &status)`
   waits for one, or for any. A program and the ones it started are a group:
@@ -490,8 +499,9 @@ together).
   keeps one, so what it measures is CPU 0 alone.
 
 What it does not have yet: `fork` (programs start others with `spawn`
-instead), pipes between programs, signals beyond Ctrl+C, and kernel code
-on more than CPU 0.
+instead), pipes that stream between programs running at once (a pipe's
+stages run in turn), signals beyond Ctrl+C, and kernel code on more than
+CPU 0.
 
 A trap worth knowing about in the trampoline: loading a segment
 descriptor makes the CPU set its accessed bit, a write to the GDT, and the
