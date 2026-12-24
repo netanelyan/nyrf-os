@@ -29,7 +29,7 @@ typedef struct {
     double       wash[4];      /* a colour over everything, and how much */
     double       vignette_low; /* the low-health pulse's opacity */
     double       hurt;         /* the red flash's */
-    const float *col_dark;     /* the title's gradient: how dark each column, or NULL */
+    const int   *col_dark;     /* the title's gradient: how dark each column, of 256, or NULL */
 } layers_t;
 
 /* The layers, art pixel for art pixel, scaled up pix times into dst. */

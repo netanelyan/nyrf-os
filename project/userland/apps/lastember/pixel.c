@@ -515,10 +515,10 @@ void pixel_present(const layers_t *L, surf_t *dst, int pix)
                 }
             }
             if (L->col_dark != NULL && L->col_dark[x] > 0) {
-                const float a = L->col_dark[x];
-                r             = (int)(r + (10 - r) * a);
-                gg            = (int)(gg + (16 - gg) * a);
-                b             = (int)(b + (13 - b) * a);
+                const int a = L->col_dark[x];
+                r           = r + (((10 - r) * a) >> 8);
+                gg          = gg + (((16 - gg) * a) >> 8);
+                b           = b + (((13 - b) * a) >> 8);
             }
             line[x] = 0xFF000000u | (uint32_t)r << 16 | (uint32_t)gg << 8 | (uint32_t)b;
         }

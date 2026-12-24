@@ -2214,11 +2214,11 @@ void render_frame(gwin_t *w, double dt)
     L.hurt         = ui_hurt_level();
     /* the title's gradient, dark on the left to clear at 78%: done here,
      * at the art resolution, rather than as a million blended pixels */
-    static float title_cols[4096];
+    static int title_cols[4096];
     if (ui_title_on()) {
         for (int x = 0; x < V.LW && x < 4096; x++) {
             const double f = (x + 0.5) * V.pix / V.W;
-            title_cols[x]  = (float)(f < 0.42 ? lerpd(0.9, 0.6, f / 0.42) : f < 0.78 ? lerpd(0.6, 0, (f - 0.42) / 0.36) : 0);
+            title_cols[x]  = (int)(256 * (f < 0.42 ? lerpd(0.9, 0.6, f / 0.42) : f < 0.78 ? lerpd(0.6, 0, (f - 0.42) / 0.36) : 0));
         }
         L.col_dark = title_cols;
     }
