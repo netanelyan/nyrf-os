@@ -53,6 +53,7 @@
 #include <kernel/sound.h>
 #include <kernel/proc.h>
 #include <kernel/bootlog.h>
+#include <kernel/iommu.h>
 
 /* Deliberate fault, to prove the exception path actually runs.
  *
@@ -224,6 +225,11 @@ void kernel_main(boot_info_t *bi_phys)
      * mapped uncached. A missing MADT is survivable - the Local APIC's
      * address comes from its MSR anyway - so it is reported, not fatal. */
     acpi_init(bi->rsdp);
+
+    /* An IOMMU the firmware left on would put its own page tables between
+     * every device and memory - tables in the boot services memory about
+     * to be reused. Off, before any device is given an address. */
+    iommu_init();
 
     /* Only now can boot services memory be handed to the PMM: the CPU has
      * stopped walking the firmware's page tables, and ACPI has been read in
