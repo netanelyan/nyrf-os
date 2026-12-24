@@ -20,6 +20,7 @@
  * For testing, the command line can start a run at once and move it on:
  *
  *   lastember --start          a new run, no title screen
+ *   lastember --dusk           ...as the day ends
  *   lastember --night          ...with night about to fall
  *   lastember --dawn           ...with the night nearly over
  *   lastember --day N          ...on day N
@@ -297,6 +298,9 @@ static void setup_options(void)
     if (OPT.shore) {
         to_shore();
     }
+    if (OPT.dusk) {
+        S->phase_t = CYCLE.day_len(S->day) - 2;
+    }
     if (OPT.night) {
         S->phase   = PH_DUSK;
         S->phase_t = CYCLE.dusk_len - 1;
@@ -318,6 +322,8 @@ static void parse_args(int argc, char **argv)
             OPT.seed     = (uint32_t)atol(argv[++i]);
         } else if (strcmp(a, "--start") == 0) {
             OPT.start = 1;
+        } else if (strcmp(a, "--dusk") == 0) {
+            OPT.start = OPT.dusk = 1;
         } else if (strcmp(a, "--night") == 0) {
             OPT.start = OPT.night = 1;
         } else if (strcmp(a, "--dawn") == 0) {

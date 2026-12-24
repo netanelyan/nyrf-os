@@ -629,6 +629,7 @@ typedef struct {
     int      seed_set;
     uint32_t seed;
     int      start;    /* go straight into a run */
+    int      dusk;     /* ...as the day ends */
     int      night;    /* ...at dusk of the first night */
     int      dawn;     /* ...just before dawn */
     int      day;      /* start on this day */
