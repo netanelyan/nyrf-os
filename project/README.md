@@ -807,12 +807,35 @@ desktop's chime, `beep`) with one stream of music. A player writes the
 music into a two-second ring, and the mixer takes it a frame at a time. It
 can be paused, and flushed for a seek. `volume` sets how loud.
 
-**Music** plays the WAV files in `~/Music` and `~/Downloads`, and any opened
-from Files or with `open song.wav`. They are listed by title, from the
-file's INFO tags if it has them, or from its name and folder if not. A task
-of its own reads a song a piece at a time where it lies. It takes any PCM -
-8, 16, 24 or 32 bits, integer or float, one channel or several, at any rate
-- and turns it into 48 kHz stereo with linear interpolation. The window
+**Music** plays the WAV and FLAC files in `~/Music` and `~/Downloads`, and
+any opened from Files or with `open song.flac`. They are listed by title,
+from the file's tags (a WAV's INFO list, a FLAC's Vorbis comment) if it has
+them, or from its name and folder if not. A task of its own reads a song a
+piece at a time where it lies and decodes it with
+[`kernel/lib/audio.c`](kernel/lib/audio.c). WAV can be any PCM - 8, 16, 24
+or 32 bits, integer or float, one channel or several, at any rate. The
+decoded audio is turned into 48 kHz stereo with linear interpolation.
+
+**FLAC** follows its specification (RFC 9639):
+- the STREAMINFO and the Vorbis comment;
+- frames found by their sync, with each header's CRC-8 checked;
+- subframes that are constant, verbatim, a fixed predictor of order 0 to 4,
+  or linear prediction of order up to 32;
+- residuals Rice-coded in partitions, escapes included;
+- the three stereo decorrelations;
+- wasted bits;
+- a CRC-16 over every frame.
+
+The file is read through a 512 KiB window. A seek guesses the byte from the
+fraction, finds the next frame whose header checks out, and decodes on from
+there. The decoder's buffers are made only when something is decoded, so
+scanning the library costs nothing. `play -t` decodes a file as fast as it
+goes and checks the MD5 that every FLAC carries of its own audio. Files
+made by the reference encoder (`flac -8`, LPC with mid/side; `flac -0`,
+fixed) and by ffmpeg (24-bit stereo, mono) all match, and First Light's
+22.5 s decodes in 13 ms. In the shell, `play song.flac` plays a file
+through the sound card with a line showing where it is, and Ctrl+C stops
+it. The window
 shows what is heard as a line drawn as it is mixed, and a record that turns
 in the song's colours. It has a bar to seek on, shuffle, repeat and a
 volume slider. Space, the arrows, N, P, S and R work too. Closing the window
@@ -979,6 +1002,7 @@ a calibration error that a 10 ms window cannot.
 | `kernel/shell/arith.c` | `$(( ))`: a precedence-climbing evaluator for 64-bit integers |
 | `kernel/lib/fmt.c`, `string.c` | a freestanding `vsnprintf`; `mem*` and `str*` |
 | `kernel/lib/json.c` | JSON read where it lies: paths into it, numbers without floating point |
+| `kernel/lib/audio.c` | WAV and FLAC decoded where they lie, and a player's feed at another rate |
 | `include/kernel/*.h` | one header per module, each explaining its part |
 | `tools/check.py` | the test harness behind `make check` |
 | `tools/bdf2c.py` | generates `font.c` from BDF fonts |

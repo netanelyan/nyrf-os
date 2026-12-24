@@ -106,6 +106,7 @@ static const struct {
     { cmds_text, &cmds_text_count },     { cmds_gui, &cmds_gui_count },
     { cmds_fun, &cmds_fun_count },       { cmds_net, &cmds_net_count },
     { cmds_archive, &cmds_archive_count },
+    { cmds_audio, &cmds_audio_count },
 };
 
 #define TABLE_COUNT ((int)(sizeof(tables) / sizeof(tables[0])))

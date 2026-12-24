@@ -1,13 +1,13 @@
-/* Music: the WAV files in ~/Music and ~/Downloads, played.
+/* Music: the WAV and FLAC files in ~/Music and ~/Downloads, played.
  *
- * The library is every .wav under those two folders (and any file opened
+ * The library is every .wav and .flac under those two folders (any opened
  * from Files or with `open`), by title; a file's own INFO tags name it if
- * it has them, its file name and folder if not. A song is played by a task
- * of its own: it reads the file a piece at a time where it lies, turns any
- * PCM - 8, 16, 24 or 32 bits, integer or float, one channel or several, at
- * any rate - into 48 kHz stereo, linearly interpolated, and keeps the sound
- * card's stream two seconds ahead. Seeking is a frame number: the stream is
- * flushed and the reading starts again there.
+ * it has them (INFO, or a FLAC's Vorbis comment), its file name and folder
+ * if not. A song is played by a task of its own on kernel/lib/audio.c: the
+ * file read a piece at a time where it lies, decoded, made 48 kHz stereo -
+ * linearly interpolated - and kept two seconds ahead in the sound card's
+ * stream. Seeking is a frame number: the stream is flushed and the reading
+ * starts again there.
  *
  * What is heard is drawn as it is mixed, a line across the top. The record
  * turns while it plays; its label is the song's colours. Space plays and
@@ -16,6 +16,7 @@
 
 #include "widgets.h"
 
+#include <kernel/audio.h>
 #include <kernel/fmt.h>
 #include <kernel/heap.h>
 #include <kernel/input.h>
@@ -31,126 +32,6 @@
 #define HEAD_H   44
 #define ROW_H    36
 #define STEP     4800 /* frames made at a time: 100 ms */
-#define CACHE    4096 /* source frames read at a time */
-
-/* -- WAV ---------------------------------------------------------------------------------------- */
-
-typedef struct {
-    vfs_node_t *node;
-    uint32_t    rate;
-    int         channels, bits, fmt; /* fmt 1 integer PCM, 3 float */
-    uint32_t    align;
-    uint64_t    data_off, frames;
-    char        title[96], artist[64];
-} wav_t;
-
-static uint32_t le32(const uint8_t *p)
-{
-    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
-}
-
-static uint16_t le16(const uint8_t *p)
-{
-    return (uint16_t)(p[0] | p[1] << 8);
-}
-
-/* The INFO list's title and artist, if it has them. */
-static void info_tags(const uint8_t *b, uint32_t n, wav_t *w)
-{
-    for (uint32_t o = 4; o + 8 <= n;) {
-        const uint32_t len = le32(b + o + 4);
-        if (len > n - o - 8) {
-            break;
-        }
-        char     *dst = memcmp(b + o, "INAM", 4) == 0 ? w->title : memcmp(b + o, "IART", 4) == 0 ? w->artist : NULL;
-        const int cap = dst == w->title ? (int)sizeof(w->title) : (int)sizeof(w->artist);
-        if (dst != NULL && len > 0) {
-            int k = 0;
-            while (k < (int)len && k < cap - 1 && b[o + 8 + k] != 0) {
-                dst[k] = (char)b[o + 8 + k];
-                k++;
-            }
-            dst[k] = '\0';
-        }
-        o += 8 + len + (len & 1);
-    }
-}
-
-static int wav_open(const char *path, wav_t *w)
-{
-    memset(w, 0, sizeof(*w));
-    if (vfs_lookup(path, NULL, &w->node) != VFS_OK || w->node->type != VFS_FILE) {
-        return 0;
-    }
-    uint8_t        h[40];
-    const uint64_t size = w->node->size;
-    if (size < 44 || vfs_read(w->node, 0, h, 12) != 12 || memcmp(h, "RIFF", 4) != 0 || memcmp(h + 8, "WAVE", 4) != 0) {
-        return 0;
-    }
-    int      have_fmt = 0;
-    uint64_t data_len = 0;
-    for (uint64_t off = 12; off + 8 <= size;) {
-        if (vfs_read(w->node, off, h, 8) != 8) {
-            break;
-        }
-        const uint32_t len = le32(h + 4);
-        if (memcmp(h, "fmt ", 4) == 0 && len >= 16) {
-            const uint32_t k = len < 40 ? len : 40;
-            if (vfs_read(w->node, off + 8, h, k) != (int64_t)k) {
-                return 0;
-            }
-            w->fmt      = le16(h);
-            w->channels = le16(h + 2);
-            w->rate     = le32(h + 4);
-            w->align    = le16(h + 12);
-            w->bits     = le16(h + 14);
-            if (w->fmt == 0xFFFE && k >= 26) {
-                w->fmt = le16(h + 24); /* WAVE_FORMAT_EXTENSIBLE: the sub-format's first two bytes */
-            }
-            have_fmt = 1;
-        } else if (memcmp(h, "data", 4) == 0) {
-            w->data_off = off + 8;
-            data_len    = len < size - w->data_off ? len : size - w->data_off;
-        } else if (memcmp(h, "LIST", 4) == 0 && len >= 4 && len <= 8192) {
-            uint8_t *b = kmalloc(len);
-            if (b != NULL && vfs_read(w->node, off + 8, b, len) == (int64_t)len && memcmp(b, "INFO", 4) == 0) {
-                info_tags(b, len, w);
-            }
-            kfree(b);
-        }
-        off += 8 + (uint64_t)len + (len & 1);
-    }
-    const int bits_ok = w->fmt == 1 ? (w->bits == 8 || w->bits == 16 || w->bits == 24 || w->bits == 32)
-                                    : w->fmt == 3 && w->bits == 32;
-    if (!have_fmt || !bits_ok || w->channels < 1 || w->channels > 8 || w->rate < 4000 || w->rate > 192000 ||
-        w->align != (uint32_t)(w->channels * w->bits / 8) || w->data_off == 0) {
-        return 0;
-    }
-    w->frames = data_len / w->align;
-    return w->frames > 0;
-}
-
-/* A float sample's bits, as 16-bit: sign, exponent and mantissa by hand, with no FPU. */
-static int16_t float16(uint32_t u)
-{
-    const int exp = (int)(u >> 23 & 255);
-    if (exp < 112) {
-        return 0;
-    }
-    int32_t v = exp >= 127 ? 32767 : (int32_t)(((u & 0x7FFFFF) | 0x800000) >> (135 - exp + 0));
-    v         = v > 32767 ? 32767 : v;
-    return (int16_t)(u >> 31 ? -v : v);
-}
-
-static int16_t sample16(const uint8_t *p, const wav_t *w)
-{
-    switch (w->bits) {
-    case 8: return (int16_t)((p[0] - 128) << 8);
-    case 16: return (int16_t)le16(p);
-    case 24: return (int16_t)le16(p + 1);
-    default: return w->fmt == 3 ? float16(le32(p)) : (int16_t)le16(p + 2);
-    }
-}
 
 /* -- the player, a task of its own ------------------------------------------------------------- */
 
@@ -179,56 +60,59 @@ static void nap(int ms)
 
 static void player_main(void *arg)
 {
-    player_t *p     = arg;
-    int16_t  *out   = kmalloc(STEP * 4);
-    int16_t  *cache = kmalloc(CACHE * 4);
-    uint8_t  *raw   = kmalloc(CACHE * 32);
-    wav_t     wav;
-    int       open = 0;
-    uint32_t  gen = 0, cn = 0;
-    uint64_t  pos16 = 0, written = 0, cbase = 0, step = 65536;
-    char      path[VFS_PATH_MAX];
-    if (out == NULL || cache == NULL || raw == NULL) {
+    player_t    *p   = arg;
+    int16_t     *out = kmalloc(STEP * 4);
+    audio_t     *src = NULL;
+    audio_feed_t feed;
+    int          fed = 0;
+    uint32_t     gen = 0;
+    uint64_t     written = 0;
+    char         path[VFS_PATH_MAX], err[96];
+    if (out == NULL) {
         p->state = P_ERROR;
     }
-    while (!p->quit && out != NULL && cache != NULL && raw != NULL) {
+    while (!p->quit && out != NULL) {
         if (p->gen != gen) {
             sched_preempt_disable();
             gen = p->gen;
             memcpy(path, p->path, sizeof(path));
             sched_preempt_enable();
-            open = wav_open(path, &wav);
-            cn   = 0;
+            if (fed) {
+                audio_feed_free(&feed);
+                fed = 0;
+            }
+            audio_close(src);
+            src = audio_open(path, err, sizeof(err));
+            fed = src != NULL && audio_feed_init(&feed, src, SOUND_RATE);
+            const audio_info_t *in = src != NULL ? audio_info(src) : NULL;
             sched_preempt_disable();
             sound_stream_flush();
             written   = 0;
-            pos16     = 0;
             p->base   = 0;
-            p->rate   = open ? wav.rate : 0;
-            p->frames = open ? wav.frames : 0;
+            p->rate   = fed ? in->rate : 0;
+            p->frames = fed ? in->frames : 0;
             p->seek   = -1;
-            p->state  = open ? P_PLAYING : P_ERROR;
+            p->state  = fed ? P_PLAYING : P_ERROR;
             p->at_gen = gen;
             sched_preempt_enable();
-            step = open ? ((uint64_t)wav.rate << 16) / SOUND_RATE : 65536;
         }
-        if (open && p->seek >= 0) {
+        if (fed && p->seek >= 0) {
             int64_t s = p->seek;
-            s         = s < 0 ? 0 : (uint64_t)s >= wav.frames ? (int64_t)wav.frames - 1 : s;
+            s         = s < 0 ? 0 : p->frames > 0 && (uint64_t)s >= p->frames ? (int64_t)p->frames - 1 : s;
             sched_preempt_disable();
             p->seek = -1;
             sound_stream_flush();
-            written  = 0;
-            pos16    = (uint64_t)s << 16;
+            written = 0;
+            audio_feed_seek(&feed, (uint64_t)s);
             p->base  = (uint64_t)s;
             p->state = P_PLAYING;
             sched_preempt_enable();
         }
-        if (!open || p->state != P_PLAYING) {
+        if (!fed || p->state != P_PLAYING) {
             nap(20);
             continue;
         }
-        if ((pos16 >> 16) >= wav.frames) {
+        if (feed.eof && feed.n == 0) {
             if (sound_stream_played() >= written) {
                 p->state = P_ENDED; /* every frame heard */
             }
@@ -240,43 +124,17 @@ static void player_main(void *arg)
             nap(10);
             continue;
         }
-        const uint32_t n = space < STEP ? space : STEP;
-        uint32_t       k = 0;
-        for (; k < n; k++) {
-            const uint64_t i = pos16 >> 16;
-            if (i >= wav.frames) {
-                break;
-            }
-            if (i < cbase || i >= cbase + cn || (i + 1 < wav.frames && i + 1 >= cbase + cn)) {
-                /* The next piece of the file, from frame i. */
-                const uint64_t want = wav.frames - i < CACHE ? wav.frames - i : CACHE;
-                const int64_t  got  = vfs_read(wav.node, wav.data_off + i * wav.align, raw, want * wav.align);
-                cbase               = i;
-                cn                  = got > 0 ? (uint32_t)((uint64_t)got / wav.align) : 0;
-                if (cn == 0) {
-                    pos16 = wav.frames << 16; /* the file ended early: the song does */
-                    break;
-                }
-                for (uint32_t f = 0; f < cn; f++) {
-                    const uint8_t *s = raw + f * wav.align;
-                    cache[f * 2]     = sample16(s, &wav);
-                    cache[f * 2 + 1] = wav.channels > 1 ? sample16(s + wav.bits / 8, &wav) : cache[f * 2];
-                }
-            }
-            const uint32_t a    = (uint32_t)(i - cbase);
-            const uint32_t b    = i + 1 < cbase + cn ? a + 1 : a;
-            const int32_t  frac = (int32_t)(pos16 & 0xFFFF);
-            for (int c = 0; c < 2; c++) {
-                const int32_t x = cache[a * 2 + c], y = cache[b * 2 + c];
-                out[k * 2 + c]  = (int16_t)(x + (((y - x) * frac) >> 16));
-            }
-            pos16 += step;
-        }
+        const uint32_t k = audio_feed(&feed, out, space < STEP ? space : STEP);
         written += sound_stream_write(out, k);
+        if (k == 0) {
+            feed.eof = 1, feed.n = 0; /* the end, or a file that ends early: the song does */
+        }
     }
+    if (fed) {
+        audio_feed_free(&feed);
+    }
+    audio_close(src);
     kfree(out);
-    kfree(cache);
-    kfree(raw);
     sound_stream_close();
     p->done = 1;
     sched_exit();
@@ -315,12 +173,7 @@ static window_t *music_win; /* the one window, while it is open: the top bar ask
 
 int music_handles(const char *name)
 {
-    const size_t n = strlen(name);
-    if (n < 5) {
-        return 0;
-    }
-    const char *e = name + n - 4;
-    return e[0] == '.' && (e[1] | 32) == 'w' && (e[2] | 32) == 'a' && (e[3] | 32) == 'v';
+    return audio_handles(name);
 }
 
 static int lower_cmp(const char *a, const char *b)
@@ -340,25 +193,28 @@ static void add_track(mu_t *m, const char *path)
             return;
         }
     }
-    wav_t w;
-    if (m->n == TRACKS || !wav_open(path, &w)) {
+    char     err[96];
+    audio_t *src = m->n < TRACKS ? audio_open(path, err, sizeof(err)) : NULL;
+    if (src == NULL) {
         return;
     }
-    track_t *t = &m->t[m->n++];
+    const audio_info_t *w = audio_info(src);
+    track_t            *t = &m->t[m->n++];
     ksnprintf(t->path, sizeof(t->path), "%s", path);
-    t->secs = (uint32_t)(w.frames / w.rate);
-    if (w.title[0] != '\0') {
-        ksnprintf(t->title, sizeof(t->title), "%s", w.title);
+    t->secs = w->rate > 0 ? (uint32_t)(w->frames / w->rate) : 0;
+    if (w->title[0] != '\0') {
+        ksnprintf(t->title, sizeof(t->title), "%s", w->title);
     } else {
-        /* The file's name, without .wav, and with _ as spaces. */
+        /* The file's name, without its extension, and with _ as spaces. */
         const char *base = strrchr(path, '/') != NULL ? strrchr(path, '/') + 1 : path;
-        ksnprintf(t->title, sizeof(t->title), "%.*s", (int)(strlen(base) - 4), base);
+        const char *dot  = strrchr(base, '.');
+        ksnprintf(t->title, sizeof(t->title), "%.*s", (int)(dot != NULL ? dot - base : (long)strlen(base)), base);
         for (char *c = t->title; *c != '\0'; c++) {
             *c = *c == '_' ? ' ' : *c;
         }
     }
-    if (w.artist[0] != '\0') {
-        ksnprintf(t->artist, sizeof(t->artist), "%s", w.artist);
+    if (w->artist[0] != '\0') {
+        ksnprintf(t->artist, sizeof(t->artist), "%s", w->artist);
     } else {
         /* The folder it is in, unless that is Music or Downloads itself. */
         char dir[VFS_PATH_MAX];
@@ -371,6 +227,7 @@ static void add_track(mu_t *m, const char *path)
                       strcmp(folder, "Music") == 0 || strcmp(folder, "Downloads") == 0 ? "" : folder);
         }
     }
+    audio_close(src);
 }
 
 static void scan_dir(mu_t *m, const char *dir, int depth)
@@ -766,7 +623,7 @@ static void w_draw(window_t *w, canvas_t *c)
     if (m->n == 0) {
         text_draw_centered(c, face_bold, 16, cw / 2, TOP_H + (ch - TOP_H) / 2, GFX_RGB(UI_TEXT2), "No music yet");
         text_draw_centered(c, face_regular, 13, cw / 2, TOP_H + (ch - TOP_H) / 2 + 24, GFX_RGB(UI_TEXT3),
-                           "Put .wav files in ~/Music or ~/Downloads, or open one from Files.");
+                           "Put .wav or .flac files in ~/Music or ~/Downloads, or open one from Files.");
         return;
     }
     canvas_t  lc   = canvas_sub(c, 0, TOP_H + HEAD_H, cw, ch - TOP_H - HEAD_H);
@@ -1104,7 +961,7 @@ void music_open_path(const char *path)
         play(w, found);
         keep_visible(w);
     } else {
-        gui_notify("Music", "That file is not a WAV that can be played.");
+        gui_notify("Music", "That file is not a WAV or FLAC that can be played.");
     }
 }
 

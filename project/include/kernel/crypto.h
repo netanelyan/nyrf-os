@@ -40,6 +40,17 @@ void sha384_init(sha512_t *s);
 void sha512_update(sha512_t *s, const void *p, size_t n);
 void sha512_final(sha512_t *s, uint8_t *out);
 
+/* MD5 (RFC 1321): not for security - FLAC files carry one of their audio. */
+typedef struct {
+    uint32_t h[4];
+    uint64_t len;
+    uint8_t  buf[64];
+    size_t   used;
+} md5_t;
+void md5_init(md5_t *m);
+void md5_update(md5_t *m, const void *p, size_t n);
+void md5_final(md5_t *m, uint8_t out[16]);
+
 void hmac_sha256(const uint8_t *key, size_t klen, const void *msg, size_t n, uint8_t out[32]);
 void hkdf_extract(const uint8_t *salt, size_t slen, const uint8_t *ikm, size_t ilen, uint8_t prk[32]);
 void hkdf_expand(const uint8_t prk[32], const uint8_t *info, size_t ilen, uint8_t *out, size_t olen);
