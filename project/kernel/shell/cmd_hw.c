@@ -12,6 +12,7 @@
 #include <kernel/disk.h>
 #include <kernel/fmt.h>
 #include <kernel/heap.h>
+#include <kernel/i2c.h>
 #include <kernel/net.h>
 #include <kernel/nysh.h>
 #include <kernel/pci.h>
@@ -199,8 +200,22 @@ static int cmd_dmesg(int argc, char **argv)
         while (end < n && log[end] != '\n') {
             end++;
         }
-        if (all || log[at] == '[') {
-            term_write_local(log + at, end - at);
+        /* A kernel line starts with its tag, "[net]"; one printed while a
+         * prompt was on the line has the prompt before it. */
+        size_t tag = at;
+        while (!all && tag < end && tag < at + 48) {
+            size_t k = tag + 1;
+            while (k < end && ((log[k] >= 'a' && log[k] <= 'z') || (log[k] >= '0' && log[k] <= '9') || log[k] == '-')) {
+                k++;
+            }
+            if (log[tag] == '[' && k > tag + 1 && k < end && log[k] == ']') {
+                break;
+            }
+            tag++;
+        }
+        if (all || (tag < end && tag < at + 48)) {
+            const size_t from = all ? at : tag;
+            term_write_local(log + from, end - from);
             term_write_local("\n", 1);
         }
         at = end + 1;
@@ -279,6 +294,9 @@ static int cmd_hwinfo(int argc, char **argv)
         term_printf("  port %-3d %-20s %-28s " C_GREY "%04x:%04x %s" C_RESET "\n", u[i].port, u[i].kind,
                     u[i].name[0] ? u[i].name : "-", u[i].vendor, u[i].product, bus_speed_name(u[i].speed));
     }
+
+    term_puts(C_BOLD "i2c" C_RESET "\n");
+    i2c_info_lines("  ");
 
     term_printf(C_BOLD "sound" C_RESET "    %s\n", sound_available() ? sound_describe() : C_GREY "no HD Audio output" C_RESET);
 

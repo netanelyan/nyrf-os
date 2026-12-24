@@ -54,6 +54,7 @@
 #include <kernel/proc.h>
 #include <kernel/bootlog.h>
 #include <kernel/iommu.h>
+#include <kernel/i2c.h>
 
 /* Deliberate fault, to prove the exception path actually runs.
  *
@@ -281,6 +282,7 @@ void kernel_main(boot_info_t *bi_phys)
     sound_init();
     sched_fpu_boot();
     usb_init();
+    i2c_init(); /* the touchpad, looked for by a task after boot */
     proc_init();
 
     /* The other CPUs, as workers for programs (smp.h). */
