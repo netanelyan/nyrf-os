@@ -12,9 +12,11 @@
 #include <kernel/proc.h>
 #include <kernel/sched.h>
 #include <kernel/serial.h>
+#include <kernel/sound.h>
 #include <kernel/string.h>
 #include <kernel/terminal.h>
 #include <kernel/timer.h>
+#include <kernel/userwin.h>
 #include <kernel/vfs.h>
 #include <kernel/vmm.h>
 
@@ -26,6 +28,10 @@
 #define FD_MAX      16
 #define ARGS_MAX    32
 #define KIDS_MAX    16
+
+/* The sound card's stream is one program's at a time (or the Music app's):
+ * which one has it. */
+static int audio_pid;
 
 typedef struct {
     vfs_node_t *node;
@@ -352,6 +358,11 @@ static void proc_exit(proc_t *p, int status)
     if (p->parent == NULL) {
         input_set_foreground(NULL);
     }
+    uwin_exit(p->pid, p->space); /* its windows' pixels out of its tables, before they are freed */
+    if (audio_pid == p->pid) {
+        sound_stream_close();
+        audio_pid = 0;
+    }
     sched_set_space(0);
     vmm_space_free(p->space);
     p->space = 0;
@@ -559,6 +570,48 @@ typedef struct {
     uint32_t tasks, procs;
     char     os[32];
 } sysinfo_t;
+
+static int64_t audio(proc_t *p, int op, uint64_t ptr, uint64_t frames)
+{
+    switch (op) {
+    case UAUDIO_OPEN:
+        if (audio_pid == p->pid) {
+            return 1;
+        }
+        if (audio_pid != 0 || !sound_stream_open()) {
+            return 0;
+        }
+        audio_pid = p->pid;
+        return 1;
+    case UAUDIO_CLOSE:
+        if (audio_pid == p->pid) {
+            sound_stream_close();
+            audio_pid = 0;
+        }
+        return 0;
+    case UAUDIO_SPACE: return audio_pid == p->pid ? (int64_t)sound_stream_space() : 0;
+    case UAUDIO_WRITE: {
+        if (audio_pid != p->pid) {
+            return -1;
+        }
+        int16_t  lr[1024 * 2];
+        uint64_t done = 0;
+        while (done < frames) {
+            const uint64_t n = frames - done < 1024 ? frames - done : 1024;
+            if (!copy_in(p->space, lr, ptr + done * 4, (size_t)n * 4)) {
+                return -14;
+            }
+            const uint32_t took = sound_stream_write(lr, (uint32_t)n);
+            done += took;
+            if (took < n) {
+                break;
+            }
+        }
+        return (int64_t)done;
+    }
+    default: return -22;
+    }
+}
 
 /* A path the program gave, as an absolute one: 0 if it could not be read. */
 static int user_path(proc_t *p, uint64_t user, char *abs)
@@ -799,6 +852,42 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
         p->fd[a].off = (uint64_t)(base + (int64_t)b);
         return (int64_t)p->fd[a].off;
     }
+    case SYS_WIN_OPEN: {
+        uwin_spec_t spec;
+        if (!copy_in(p->space, &spec, a, sizeof(spec))) {
+            return -14;
+        }
+        const int h = uwin_open(p->pid, p->space, &spec);
+        if (h > 0 && !copy_out(p->space, a, &spec, sizeof(spec))) {
+            uwin_ctl(p->pid, h, UCTL_CLOSE, 0, NULL);
+            return -14;
+        }
+        return h;
+    }
+    case SYS_WIN_PRESENT: return uwin_present(p->pid, (int)a, (uint32_t)b, (uint32_t)c);
+    case SYS_WIN_EVENT: {
+        uwin_event_t e;
+        const int    r = uwin_event(p->pid, (int)a, &e, c, p->kill);
+        if (r > 0 && !copy_out(p->space, b, &e, sizeof(e))) {
+            return -14;
+        }
+        return r;
+    }
+    case SYS_WIN_CTL: {
+        char title[64];
+        if (b == UCTL_TITLE && !copy_str(p->space, title, c, sizeof(title))) {
+            return -14;
+        }
+        return uwin_ctl(p->pid, (int)a, (int)b, c, title);
+    }
+    case SYS_WIN_TEXT: {
+        uwin_text_t t;
+        if (!copy_in(p->space, &t, a, sizeof(t)) || !copy_str(p->space, buf, t.text, 1024)) {
+            return -14;
+        }
+        return uwin_text(p->pid, &t, buf);
+    }
+    case SYS_AUDIO: return audio(p, (int)a, b, c);
     case SYS_YIELD: sched_yield(); return 0;
     case SYS_TERMSIZE: return (int64_t)term_cols() | (int64_t)term_rows() << 16;
     case SYS_ISATTY: return a < FD_MAX && p->fd[a].used && p->fd[a].node == NULL && !(a == 0 && p->in != NULL);

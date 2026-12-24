@@ -172,6 +172,7 @@ void      gui_notify(const char *title, const char *body);
 #define GUI_REQ_NOTIFY    3
 #define GUI_REQ_CLOSE_TERMINAL 4 /* the window of the terminal ptr: its shell said exit */
 #define GUI_REQ_SCREENSHOT     5 /* into the path a; Print Screen's */
+#define GUI_REQ_USERWIN        6 /* a program's window to open, close or retitle (userwin.c) */
 int gui_request(int kind, int arg, const char *a, const char *b);
 int gui_request_ptr(int kind, void *ptr);
 

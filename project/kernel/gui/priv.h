@@ -106,11 +106,16 @@ void switcher_paint(canvas_t *c);
 #define ICON_MUSIC    17
 #define ICON_CLOCK    18
 #define ICON_FEEDS    19
-#define ICON_COUNT    20
+#define ICON_APP      24 /* a program's window with no icon of its own */
+#define ICON_COUNT    25
+#define ICON_PICTURES 64 /* and up: pictures, icon_register()'s */
 
 /* An icon size x size, from a cache; NULL if memory is short. */
 const surface_t *icon_get(int id, int size);
 void icon_draw(canvas_t *c, int id, int x, int y, int size);
+/* A picture as an icon - a program's own - by its path: its id, or 0 if
+ * there is no room. The surface is the icon's from then on. */
+int icon_register(const char *path, surface_t *s);
 /* The nyrf mark, a diamond, in the colour given, for the top bar. */
 void icon_logo(canvas_t *c, int x, int y, int size, uint32_t color);
 

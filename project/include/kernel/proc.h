@@ -58,7 +58,14 @@
 #define SYS_RENAME   22 /* from, to: moved or renamed */
 #define SYS_LSEEK    23 /* fd, offset, whence (0 set, 1 from here, 2 from the end): the new offset */
 #define SYS_CHDIR    24 /* path: the program's directory, for the paths it gives after */
-#define SYS_COUNT    25
+/* Windows and sound (userwin.h has the structures and the operations). */
+#define SYS_WIN_OPEN    25 /* uwin_spec_t *: the window's handle, its pixels mapped into the program */
+#define SYS_WIN_PRESENT 26 /* handle, x | y << 16, w | h << 16 (0: all): those pixels shown */
+#define SYS_WIN_EVENT   27 /* handle, uwin_event_t *, timeout ms: 1, or 0 if none came */
+#define SYS_WIN_CTL     28 /* handle, UCTL_*, arg */
+#define SYS_WIN_TEXT    29 /* uwin_text_t *: text drawn into the pixels, or measured; its width */
+#define SYS_AUDIO       30 /* UAUDIO_*, frames *, count */
+#define SYS_COUNT       31
 
 #define O_READ   0
 #define O_WRITE  1 /* created, emptied */

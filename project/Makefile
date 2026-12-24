@@ -241,7 +241,7 @@ USER_CFLAGS  := -std=c11 -Wall -Wextra -O2 -ffreestanding -fno-builtin \
                 -fno-stack-protector -fno-stack-check -fno-pic -fno-pie \
                 -msse2 -mfpmath=sse -fno-math-errno -Iuserland/include
 USER_LINK     = $(subst kernel/link.ld,userland/user.ld,$(KERNEL_LINK))
-USER_LIB_OBJ := $(BUILD)/userland/lib/crt0.asm.o $(BUILD)/user/lib/libc.o $(BUILD)/user/lib/math.o
+USER_LIB_OBJ := $(BUILD)/userland/lib/crt0.asm.o $(patsubst userland/lib/%.c,$(BUILD)/user/lib/%.o,$(wildcard userland/lib/*.c))
 USER_PROGS   := $(basename $(notdir $(wildcard userland/bin/*.c)))
 USER_BINS    := $(USER_PROGS:%=$(BUILD)/userroot/bin/%)
 # The programs cc can compile on nyrf itself, their source in /usr/src.

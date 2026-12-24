@@ -17,6 +17,7 @@
 #include <kernel/png.h>
 #include <kernel/rtc.h>
 #include <kernel/sound.h>
+#include <kernel/userwin.h>
 
 surface_t *gui_screen;
 int        scr_w, scr_h;
@@ -569,6 +570,9 @@ static void run_requests(void)
             break;
         case GUI_REQ_SCREENSHOT:
             gui_screenshot(r->text[0]);
+            break;
+        case GUI_REQ_USERWIN:
+            uwin_request(r->ptr);
             break;
         default:
             break;

@@ -12,6 +12,7 @@
 #include <kernel/ttf.h>
 #include <kernel/font.h>
 #include <kernel/heap.h>
+#include <kernel/sched.h>
 #include <kernel/serial.h>
 #include <kernel/string.h>
 #include <kernel/vfs.h>
@@ -624,7 +625,21 @@ static int32_t adv26(const face_t *f, int size, uint32_t gid)
     return (int32_t)(((int64_t)advance_fu(f, gid) * size * 64 + f->upm / 2) / f->upm);
 }
 
+static const glyph_t *glyph_build(face_t *f, int size, uint32_t gid, int phase);
+
+/* The cache, and the outline buffer a glyph is built in, are shared by
+ * every task that draws or measures text - the desktop, a page being laid
+ * out, a program's window - so a task is not switched away from halfway
+ * through either. A glyph takes tens of microseconds to build, once. */
 static const glyph_t *glyph_get(face_t *f, int size, uint32_t gid, int phase)
+{
+    sched_preempt_disable();
+    const glyph_t *g = glyph_build(f, size, gid, phase);
+    sched_preempt_enable();
+    return g;
+}
+
+static const glyph_t *glyph_build(face_t *f, int size, uint32_t gid, int phase)
 {
     const uint32_t key  = 0x80000000u | ((uint32_t)f->index << 28) | ((uint32_t)phase << 26) |
                          ((uint32_t)(size & 0xFF) << 18) | (gid & 0x3FFFF);
