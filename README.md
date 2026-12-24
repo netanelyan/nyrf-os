@@ -4,6 +4,8 @@ An x86_64 operating system built from scratch — bootloader, kernel and every
 layer underneath — booted through UEFI and written in C and assembly. Year
 project, Magshimim.
 
+![The desktop](project/desktop.png)
+
 The goal is to implement, from the ground up, the layers every modern operating
 system rests on: from power-on (UEFI), through the kernel, memory management
 and scheduling, down to input and output drivers — and to see how far overhead
@@ -70,8 +72,6 @@ its own - Files, a text editor, Monitor, Settings, Calculator - with text in
 Inter drawn by a TrueType engine of our own; and a home directory kept on a
 second disk, so it is still there after a reboot. The timing criteria held
 through all of it: ten runs out of ten.
-
-![The desktop](project/desktop.png)
 
 This is the point at which the project's metric, timing consistency, can be
 measured at all. `bench` puts three tasks that never yield on the CPU, runs a
