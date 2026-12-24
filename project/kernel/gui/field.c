@@ -86,14 +86,6 @@ void tf_set(textfield_t *f, const char *s)
     tf_insert(f, s, (int)strlen(s));
 }
 
-void tf_select_all(textfield_t *f)
-{
-    f->anchor = 0;
-    f->cur    = f->n;
-    f->want_x = -1;
-    f->reveal = 1;
-}
-
 /* -- characters and words -------------------------------------------------------------- */
 
 static int prev_char(const textfield_t *f, int i)

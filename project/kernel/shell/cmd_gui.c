@@ -1,9 +1,9 @@
-/* The desktop, from the shell: desktop, open, wallpaper, notify, and fps
- * and icons for looking at the desktop itself.
+/* The desktop, from the shell: desktop, open, wallpaper, notify.
  *
  * The desktop runs on its own task; these ask it (gui_request) rather than
- * reach into it. `open .` shows the working directory in Files;
- * `open notes/todo.txt` opens the file in Text; `open monitor` an app. */
+ * reach into it. `open .` shows the working directory in Files, as macOS's
+ * open does; `open notes/todo.txt` opens the file in Text; `open monitor`
+ * an app. */
 
 #include <kernel/nysh.h>
 #include <kernel/fmt.h>
@@ -199,43 +199,6 @@ static int cmd_comet(int argc, char **argv)
     return 0;
 }
 
-/* The desktop's frames since the last `fps`: how many, and how long each
- * took to compose and show. `fps reset` only starts counting again. */
-static int cmd_fps(int argc, char **argv)
-{
-    if (!need_desktop("fps")) {
-        return 1;
-    }
-    gui_frame_stats_t s;
-    gui_frame_stats(&s, 1);
-    if (argc > 1 && strcmp(argv[1], "reset") == 0) {
-        return 0;
-    }
-    if (s.frames == 0) {
-        term_printf(C_GREY "no frames in %lu ms: nothing changed on the screen" C_RESET "\n", s.span_ms);
-        return 0;
-    }
-    term_printf(C_BOLD "%lu" C_RESET C_GREY " frames in " C_RESET "%lu ms" C_GREY ", %lu px each; a frame: mean "
-                C_RESET "%u.%02u ms" C_GREY " (compose %u.%02u, present %u.%02u), median " C_RESET "%u.%02u"
-                C_GREY ", p99 " C_RESET "%u.%02u" C_GREY ", worst " C_RESET "%u.%02u ms" C_RESET "\n",
-                s.frames, s.span_ms, s.pixels / s.frames, s.mean_us / 1000, s.mean_us % 1000 / 10,
-                s.compose_us / 1000, s.compose_us % 1000 / 10, s.present_us / 1000, s.present_us % 1000 / 10,
-                s.p50_us / 1000, s.p50_us % 1000 / 10, s.p99_us / 1000, s.p99_us % 1000 / 10, s.max_us / 1000,
-                s.max_us % 1000 / 10);
-    return 0;
-}
-
-/* Every icon at every size it is drawn at, over the desktop, to look the
- * set over; a click or Escape puts it away. */
-static int cmd_icons(int argc, char **argv)
-{
-    if (!need_desktop("icons")) {
-        return 1;
-    }
-    gui_request(GUI_REQ_ICONS, !(argc > 1 && strcmp(argv[1], "off") == 0), NULL, NULL);
-    return 0;
-}
-
 static int cmd_beep(int argc, char **argv)
 {
     int hz = 880, ms = 200;
@@ -277,8 +240,6 @@ const command_t cmds_gui[] = {
     { "beep",      "[hz] [ms]",       "a tone, on the sound card",              "desktop", cmd_beep, NULL, 0 },
     { "comet",     "[stats]",         "the game; or how on time its frames are", "desktop", cmd_comet, NULL, 0 },
     { "volume",    "[percent]",       "how loud sounds are",                    "desktop", cmd_volume, NULL, 0 },
-    { "icons",     "[off]",           "every icon at every size, over the desktop", "desktop", cmd_icons, NULL, 0 },
-    { "fps",       "[reset]",         "the desktop's frames: how many, how long each took", "desktop", cmd_fps, NULL, 0 },
     { "screenshot", "[file.png]",    "the screen, as a PNG in ~/Pictures",     "desktop", cmd_screenshot, NULL, 0 },
     { "exit",      "",               "close this terminal window",             "desktop", cmd_exit, NULL, 0 },
     { "desktop",   "[on|off]",       "the desktop, or the terminal alone",     "desktop", cmd_desktop, NULL, 0 },

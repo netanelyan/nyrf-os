@@ -1,10 +1,7 @@
-/* Context menus, in Facet: a list on ink-2, chamfered, under the pointer,
- * above everything but the pointer itself. One at a time; a click on an
- * item picks it, anywhere else closes the menu, as do Escape and choosing.
- * The arrows and Enter work too. A label's shortcut follows a tab in it
- * ("Copy\tCtrl+C") and is drawn right-aligned; the checked item has a
- * diamond before it. Solid, not glass: a menu costs its own pixels and
- * one cached shadow. */
+/* Context menus: a list on frosted glass, under the pointer, above
+ * everything but the pointer itself. One at a time; a click on an item picks
+ * it, anywhere else closes the menu, as do Escape and choosing. The arrows
+ * and Enter work too. */
 
 #include "widgets.h"
 
@@ -27,19 +24,6 @@ static struct {
 } m;
 
 static shadow_t sh;
-
-/* The label up to its tab, and the shortcut after it (or ""). */
-static int label_len(const char *s)
-{
-    const char *tab = strchr(s, '\t');
-    return tab != NULL ? (int)(tab - s) : (int)strlen(s);
-}
-
-static const char *shortcut(const char *s)
-{
-    const char *tab = strchr(s, '\t');
-    return tab != NULL ? tab + 1 : "";
-}
 
 int menu_is_open(void)
 {
@@ -72,9 +56,7 @@ void menu_open(int x, int y, const menu_item_t *items, int n, menu_pick_t pick, 
         m.item[i] = items[i];
         ksnprintf(m.label[i], sizeof(m.label[i]), "%s", items[i].label != NULL ? items[i].label : "");
         m.item[i].label = m.label[i];
-        const char *sc  = shortcut(m.label[i]);
-        const int   tw  = text_width_n(face_regular, 13, m.label[i], label_len(m.label[i]), 0) + 56 +
-                       (sc[0] != '\0' ? text_width(face_regular, 12, sc) + 24 : 0);
+        const int tw    = text_width(face_regular, 13, m.label[i]) + 44;
         w               = tw > w ? tw : w;
         h += (items[i].flags & MENU_SEPARATOR) ? SEP_H : ITEM_H;
     }
@@ -82,7 +64,7 @@ void menu_open(int x, int y, const menu_item_t *items, int n, menu_pick_t pick, 
     x      = x + w > scr_w - 4 ? x - w : x;
     y      = y + h > scr_h - 4 ? y - h : y;
     x      = x < 4 ? 4 : x;
-    y      = y < 4 ? 4 : y;
+    y      = y < TOPBAR_H + 2 ? TOPBAR_H + 2 : y;
     m.r    = rect_make(x, y, w, h);
     m.n    = n;
     m.hover = -1;
@@ -90,7 +72,7 @@ void menu_open(int x, int y, const menu_item_t *items, int n, menu_pick_t pick, 
     m.ctx  = ctx;
     m.open = 1;
     if (sh.a == NULL) {
-        gfx_shadow_make(&sh, 4, 24);
+        gfx_shadow_make(&sh, 10, 18);
     }
     gui_damage_top(rect_inset(m.r, -30));
 }
@@ -100,35 +82,26 @@ void menu_paint(canvas_t *c)
     if (!m.open || rect_empty(rect_intersect(rect_inset(m.r, -30), c->clip))) {
         return;
     }
-    gfx_shadow(c, m.r, &sh, 6, 89);
-    gfx_chamfer(c, m.r.x, m.r.y, m.r.w, m.r.h, FACET_CARD, CORNERS_ALL, GFX_RGB(UI_TITLE));
-    gfx_chamfer_stroke(c, m.r.x, m.r.y, m.r.w, m.r.h, FACET_CARD, CORNERS_ALL, GFX_RGB(UI_LINE));
+    gfx_shadow(c, m.r, &sh, 8, 150);
+    desktop_glass(c, m.r, 10, gfx_rgba(UI_GLASS, 215));
+    gfx_rrect_stroke(c, m.r.x, m.r.y, m.r.w, m.r.h, 10, gfx_rgba(UI_INK, 40));
     text_metrics_t tm;
     text_metrics(face_regular, 13, &tm);
     for (int i = 0; i < m.n; i++) {
         const int y = item_y(i);
         if (m.item[i].flags & MENU_SEPARATOR) {
-            gfx_fill(c, m.r.x + 12, y + SEP_H / 2, m.r.w - 24, 1, GFX_RGB(UI_LINE));
+            gfx_fill(c, m.r.x + 10, y + SEP_H / 2, m.r.w - 20, 1, gfx_rgba(UI_INK, 30));
             continue;
         }
         const int off = (m.item[i].flags & MENU_DISABLED) != 0;
         if (i == m.hover && !off) {
-            gfx_chamfer(c, m.r.x + PAD, y, m.r.w - 2 * PAD, ITEM_H, FACET_CHIP, CORNERS_ALL, GFX_RGB(UI_HOVER));
-            gfx_fill(c, m.r.x + PAD, y + 4, 2, ITEM_H - 8, GFX_RGB(ui_accent));
+            gfx_rrect(c, m.r.x + PAD, y, m.r.w - 2 * PAD, ITEM_H, 6, GFX_RGB(ui_accent));
         }
-        const int      danger = (m.item[i].flags & MENU_DANGER) != 0;
-        const uint32_t ink    = off ? GFX_RGB(UI_TEXT3) : danger ? GFX_RGB(UI_EMBER) : GFX_RGB(UI_TEXT);
-        const int      base   = y + (ITEM_H + tm.cap) / 2;
-        if (m.item[i].flags & MENU_CHECKED) {
-            gfx_diamond(c, m.r.x + 18, y + ITEM_H / 2, 3, GFX_RGB(ui_accent));
-        }
-        char label[48];
-        ksnprintf(label, sizeof(label), "%.*s", label_len(m.label[i]), m.label[i]);
-        text_draw(c, face_regular, 13, m.r.x + 30, base, ink, label);
-        const char *sc = shortcut(m.label[i]);
-        if (sc[0] != '\0') {
-            text_draw_right(c, face_regular, 12, m.r.x + m.r.w - 16, base, GFX_RGB(UI_TEXT3), sc);
-        }
+        const uint32_t ink = off                                ? GFX_RGB(UI_TEXT3)
+                             : i == m.hover                     ? GFX_RGB(0x0b0c10)
+                             : (m.item[i].flags & MENU_DANGER) ? GFX_RGB(0xff7a7a)
+                                                                : GFX_RGB(UI_TEXT);
+        text_draw(c, face_regular, 13, m.r.x + 18, y + (ITEM_H + tm.cap) / 2, ink, m.label[i]);
     }
 }
 

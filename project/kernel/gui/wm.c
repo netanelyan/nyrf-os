@@ -1,12 +1,5 @@
 /* Window management: the windows' order and focus, their frames, the pointer
- * and keys that move them about, and their animations. See gui.h.
- *
- * The frame is Facet's window (DESIGN.md 5): a rectangle with its top-left
- * and bottom-right corners cut at 45 degrees, a 34 px title bar in ink-2
- * with the app's icon and its title at the left, and three diamonds at the
- * right - minimise, maximise, close. The focused window's top edge is a
- * 2 px facet line and its two cuts are facet. One soft shadow, made once
- * and stretched to any size. */
+ * and keys that move them about, and their animations. See gui.h. */
 
 #include "priv.h"
 
@@ -18,16 +11,13 @@
 
 window_t *win_bottom, *win_focus;
 
-static shadow_t sh_window;
+static shadow_t sh_active, sh_inactive;
 
-/* Facet's shadow: 0/6 px, 24 px soft, 35% black; less under the windows
- * behind. */
-#define BLUR_ACTIVE   24
-#define DY_ACTIVE     6
+#define BLUR_ACTIVE   36
+#define BLUR_INACTIVE 22
+#define DY_ACTIVE     18
+#define DY_INACTIVE   8
 #define REACH         (BLUR_ACTIVE + DY_ACTIVE)
-#define CUT           FACET_WINDOW
-#define BTN_R         6  /* the title diamonds: 12 px across */
-#define BTN_STEP      22 /* 10 px apart */
 #define EDGE_GRAB     6 /* how far outside the frame a resize can start */
 
 #define ANIM_OPEN     1
@@ -48,7 +38,8 @@ static shadow_t sh_window;
 
 void wm_init(void)
 {
-    gfx_shadow_make(&sh_window, 6, BLUR_ACTIVE);
+    gfx_shadow_make(&sh_active, WIN_RADIUS, BLUR_ACTIVE);
+    gfx_shadow_make(&sh_inactive, WIN_RADIUS, BLUR_INACTIVE);
 }
 
 /* -- the list ------------------------------------------------------------------------------ */
@@ -144,7 +135,7 @@ void wm_focus(window_t *w)
         damage_window(w);
         send(w, GUI_FOCUS);
     }
-    desktop_rail_damage(); /* which app's diamond is filled */
+    gui_damage_top(rect_make(0, 0, scr_w, TOPBAR_H)); /* the app's name there */
 }
 
 /* -- content --------------------------------------------------------------------------------- */
@@ -197,6 +188,7 @@ void gui_set_title(window_t *w, const char *title)
         memcpy(w->title, title, n);
         w->title[n] = '\0';
         damage_title(w);
+        gui_damage_top(rect_make(0, 0, scr_w, TOPBAR_H));
     }
 }
 
@@ -220,65 +212,34 @@ static uint32_t title_color(const window_t *w)
     return w->title_bg != 0 ? w->title_bg : UI_TITLE;
 }
 
-/* The three controls at the right of the title bar, right to left: close,
- * maximise, minimise; their centres. */
-static int button_cx(const window_t *w, int x, int i)
+/* The close, minimize and zoom buttons: macOS's three lights. Grey on a
+ * window in the background, coloured on the focused one, with their
+ * symbols while the pointer is over them. */
+static void paint_buttons(canvas_t *c, const window_t *w, int x, int y, int lit)
 {
-    return x + w->frame.w - 20 - BTN_STEP * i;
-}
-
-/* Diamonds: outlines at rest (text-2 on the focused window, text-3
- * behind); while the pointer is over the row they show what they do -
- * minimise a bar, maximise a diamond inside, close filled ember. */
-static void paint_buttons(canvas_t *c, const window_t *w, int x, int y, int focused, uint32_t bg)
-{
-    const int cy  = y + TITLE_H / 2;
-    const int lit = w->hover != 0;
-    /* On a bar of the app's own colour, an outline that shows on it. */
-    const uint32_t luma = ((bg >> 16 & 255) * 299 + (bg >> 8 & 255) * 587 + (bg & 255) * 114) / 1000;
-    const uint32_t rest = w->title_bg != 0 ? (luma > 150 ? 0x6a7080 : 0x9aa0ad) : focused ? UI_TEXT2 : UI_TEXT3;
+    const uint32_t colors[3] = { UI_RED, UI_YELLOW, UI_GREEN };
+    const int             cy        = y + TITLE_H / 2;
     for (int i = 0; i < 3; i++) {
-        const int cx  = button_cx(w, x, i);
-        const int on  = w->hover == i + 1; /* this one under the pointer */
-        const uint32_t ink = on ? UI_TEXT : rest;
-        if (i == 0 && lit) {
-            gfx_diamond(c, cx, cy, BTN_R, GFX_RGB(UI_EMBER));
-            if (on) {
-                gfx_fill(c, cx - 2, cy, 5, 1, gfx_rgba(0x000000, 150));
-                gfx_fill(c, cx, cy - 2, 1, 5, gfx_rgba(0x000000, 150));
-            }
+        const int32_t bx = FX(x + 20 + 20 * i), by = FX(cy);
+        const int     on = lit || w->hover;
+        gfx_circle(c, bx, by, FX(6) + 32, on ? GFX_RGB(colors[i]) : gfx_rgba(UI_INK, 36));
+        if (!w->hover) {
             continue;
         }
-        if (on) {
-            gfx_diamond(c, cx, cy, BTN_R, gfx_rgba(UI_INK, 26));
-        }
-        gfx_diamond_stroke(c, cx, cy, BTN_R, GFX_RGB(i == 0 ? (lit ? UI_EMBER : rest) : ink));
-        if (!lit) {
-            continue;
-        }
-        if (i == 2) {
-            gfx_fill(c, cx - 2, cy, 5, 1, GFX_RGB(ink));
+        static int32_t segs[64][4];
+        path_t         p;
+        path_init(&p, segs, 64);
+        const int32_t k = FX(3) - 64, sw = 300;
+        if (i == 0) {
+            path_stroke(&p, bx - k, by - k, bx + k, by + k, sw);
+            path_stroke(&p, bx - k, by + k, bx + k, by - k, sw);
         } else if (i == 1) {
-            gfx_diamond(c, cx, cy, 2, GFX_RGB(ink));
+            path_stroke(&p, bx - k - 32, by, bx + k + 32, by, sw);
+        } else {
+            path_stroke(&p, bx - k - 32, by, bx + k + 32, by, sw);
+            path_stroke(&p, bx, by - k - 32, bx, by + k + 32, sw);
         }
-    }
-}
-
-/* The outline: edge all round; on the focused window the top a 2 px
- * facet line and the two cuts facet. */
-static void paint_outline(canvas_t *c, const window_t *w, int x, int y, int focused)
-{
-    const int fw = w->frame.w, fh = w->frame.h;
-    gfx_chamfer_stroke(c, x, y, fw, fh, CUT, CORNER_TL | CORNER_BR, focused ? GFX_RGB(UI_LINE) : gfx_rgba(UI_LINE, 200));
-    if (!focused) {
-        return;
-    }
-    const uint32_t a = GFX_RGB(ui_accent);
-    gfx_fill(c, x + CUT, y, fw - CUT, 2, a);
-    for (int i = 0; i < CUT; i++) {
-        gfx_fill(c, x + CUT - 1 - i, y + i, 1, 1, a);
-        gfx_fill(c, x + CUT - i, y + i + 1, 1, 1, gfx_rgba(ui_accent, 128));
-        gfx_fill(c, x + fw - CUT + i, y + fh - 1 - i, 1, 1, a);
+        path_fill(c, &p, gfx_rgba(0x000000, 150));
     }
 }
 
@@ -287,39 +248,30 @@ static void paint_frame(canvas_t *c, const window_t *w, int x, int y, int focuse
 {
     const int fw = w->frame.w, fh = w->frame.h;
     canvas_t  tb = canvas_sub(c, x, y, fw, TITLE_H);
-    const uint32_t bg = title_color(w);
     if (!rect_empty(tb.clip)) {
-        gfx_chamfer(&tb, 0, 0, fw, TITLE_H + CUT, CUT, CORNER_TL, GFX_RGB(bg));
+        const uint32_t bg = title_color(w);
+        gfx_rrect(&tb, 0, 0, fw, fh, WIN_RADIUS, GFX_RGB(bg));
         if (!(w->app->flags & APP_SEAMLESS)) {
-            gfx_fill(c, x, y + TITLE_H - 1, fw, 1, GFX_RGB(UI_LINE));
+            gfx_fill(c, x, y + TITLE_H - 1, fw, 1, gfx_rgba(0x000000, 110));
         }
-        paint_buttons(c, w, x, y, focused, bg);
-        icon_draw(c, w->app->icon, x + 14, y + (TITLE_H - 16) / 2, 16);
+        paint_buttons(c, w, x, y, focused);
         text_metrics_t m;
         text_metrics(face_bold, 13, &m);
         const int   base = y + (TITLE_H + m.cap) / 2;
         const char *t    = w->title[0] != '\0' ? w->title : w->app->name;
-        const int   maxw = fw - 38 - 3 * BTN_STEP - 24;
-        uint32_t    ink  = focused ? UI_TEXT : UI_TEXT3;
+        const int   tw   = text_width(face_bold, 13, t);
+        const int   maxw = fw - 200;
+        const int   tx   = x + (fw - (tw < maxw ? tw : maxw)) / 2;
+        /* On a bar of the app's own colour, ink that shows on it. */
+        uint32_t ink = focused ? UI_TEXT : UI_TEXT3;
         if (w->title_bg != 0) {
             const uint32_t luma = ((bg >> 16 & 255) * 299 + (bg >> 8 & 255) * 587 + (bg & 255) * 114) / 1000;
             ink = luma > 150 ? (focused ? 0x1D2027 : 0x8A909C) : (focused ? 0xF2F4F8 : 0x9AA0AD);
         }
-        text_draw_ex(c, face_bold, 13, x + 38, base, GFX_RGB(ink), t, 0, maxw > 40 ? maxw : 40);
+        text_draw_ex(c, face_bold, 13, tx, base, GFX_RGB(ink), t, 0, maxw);
     }
-    /* The content: square at the top, cut at the bottom right - only the
-     * rows of the cut go through the slower blit. */
-    const int ch = fh - TITLE_H < w->content->h ? fh - TITLE_H : w->content->h;
-    if (ch > CUT) {
-        gfx_copy(c, x, y + TITLE_H, w->content, rect_make(0, 0, fw, ch - CUT));
-        surface_t tail = *w->content;
-        tail.px += (size_t)(ch - CUT) * (size_t)tail.stride;
-        tail.h = CUT;
-        gfx_blit_chamfered(c, x, y + TITLE_H + ch - CUT, &tail, fw, CUT, CUT, CORNER_BR, 255);
-    } else if (ch > 0) {
-        gfx_blit_chamfered(c, x, y + TITLE_H, w->content, fw, ch, ch / 2, CORNER_BR, 255);
-    }
-    paint_outline(c, w, x, y, focused);
+    gfx_blit_rounded(c, x, y + TITLE_H, w->content, fw, fh - TITLE_H, WIN_RADIUS, CORNER_BL | CORNER_BR, 255);
+    gfx_rrect_stroke(c, x, y, fw, fh, WIN_RADIUS, gfx_rgba(UI_INK, focused ? 30 : 20));
 }
 
 static int ease_out(int t)
@@ -328,12 +280,22 @@ static int ease_out(int t)
     return 1024 - (int)(u * u * u / (1024 * 1024));
 }
 
+static int ease_in_out(int t)
+{
+    if (t < 512) {
+        return (int)(4LL * t * t * t / (1024 * 1024));
+    }
+    const int64_t u = 2048 - 2 * t;
+    return 1024 - (int)(u * u * u / (2 * 1024 * 1024));
+}
+
 static int anim_progress(const window_t *w, uint64_t now)
 {
     const uint64_t dt = now - w->anim_t0;
     int            t  = (int)(dt * 1024 / (uint64_t)(w->anim_ms > 0 ? w->anim_ms : 1));
     t                 = t > 1024 ? 1024 : t;
-    return ease_out(t); /* Facet's motion: out, never a bounce */
+    return w->anim == ANIM_FRAME || w->anim == ANIM_MINIMIZE || w->anim == ANIM_RESTORE ? ease_in_out(t)
+                                                                                         : ease_out(t);
 }
 
 static rect_t lerp_rect(rect_t a, rect_t b, int t)
@@ -355,14 +317,15 @@ static void paint_window(canvas_t *c, window_t *w)
         if (rect_empty(r)) {
             return;
         }
-        gfx_shadow(c, r, &sh_window, DY_ACTIVE, (uint32_t)(89 * a / 255));
+        gfx_shadow(c, r, &sh_active, DY_ACTIVE, (uint32_t)(140 * a / 255));
         gfx_blit_scaled(c, r, w->snap, rect_make(0, 0, w->snap->w, w->snap->h), (uint32_t)a);
         return;
     }
     if (rect_empty(rect_intersect(wm_bounds(w), c->clip))) {
         return;
     }
-    gfx_shadow(c, w->frame, &sh_window, DY_ACTIVE, focused ? 89 : 56);
+    gfx_shadow(c, w->frame, focused ? &sh_active : &sh_inactive, focused ? DY_ACTIVE : DY_INACTIVE,
+               focused ? 150 : 95);
     paint_frame(c, w, w->frame.x, w->frame.y, focused);
 }
 
@@ -376,8 +339,8 @@ void wm_paint(canvas_t *c)
     for (window_t *w = win_bottom; w != NULL; w = w->next) {
         if (w == drag_win && !rect_empty(snap_preview)) {
             const rect_t p = rect_inset(snap_preview, 6);
-            gfx_chamfer(c, p.x, p.y, p.w, p.h, CUT, CORNER_TL | CORNER_BR, gfx_rgba(ui_accent, 40));
-            gfx_chamfer_stroke(c, p.x, p.y, p.w, p.h, CUT, CORNER_TL | CORNER_BR, gfx_rgba(ui_accent, 170));
+            gfx_rrect(c, p.x, p.y, p.w, p.h, WIN_RADIUS, gfx_rgba(ui_accent, 46));
+            gfx_rrect_stroke(c, p.x, p.y, p.w, p.h, WIN_RADIUS, gfx_rgba(ui_accent, 140));
         }
         paint_window(c, w);
     }
@@ -397,8 +360,8 @@ rect_t wm_opaque_top(window_t **top)
     if (w == NULL || w->anim != 0 || w != win_focus || !rect_empty(snap_preview)) {
         return rect_make(0, 0, 0, 0);
     }
-    /* Inside the cut corners, inside the border. */
-    return rect_make(w->frame.x + 1, w->frame.y + CUT, w->frame.w - 2, w->frame.h - 2 * CUT);
+    /* Inside the rounded corners, inside the border. */
+    return rect_make(w->frame.x + 1, w->frame.y + WIN_RADIUS, w->frame.w - 2, w->frame.h - 2 * WIN_RADIUS);
 }
 
 /* -- opening, closing, animating ----------------------------------------------------------------------- */
@@ -448,7 +411,7 @@ static void animate(window_t *w, int kind, rect_t from, rect_t to, int a0, int a
 static rect_t scaled_about_centre(rect_t f, int per1024)
 {
     const int w = (int)((int64_t)f.w * per1024 / 1024), h = (int)((int64_t)f.h * per1024 / 1024);
-    return rect_make(f.x + (f.w - w) / 2, f.y + (f.h - h) / 2, w, h);
+    return rect_make(f.x + (f.w - w) / 2, f.y + (f.h - h) / 2 + (f.h - h) / 6, w, h);
 }
 
 static void destroy(window_t *w)
@@ -519,13 +482,8 @@ window_t *gui_open_new(const app_t *app)
     gui_set_title(w, app->name);
 
     /* Centred in the free area, each new one a little down and right of
-     * the last, as a stack of paper - clear of the desktop's first column
-     * of folders when there is room. */
-    rect_t area = desktop_work_area();
-    if (area.w - 112 >= app->w + 16) {
-        area.x += 112;
-        area.w -= 112;
-    }
+     * the last, as a stack of paper. */
+    const rect_t area = desktop_work_area();
     int          n    = 0;
     for (window_t *o = win_bottom; o != NULL; o = o->next) {
         n += (o->state & WIN_VISIBLE) != 0;
@@ -553,7 +511,7 @@ window_t *gui_open_new(const app_t *app)
     push_top(w);
     wm_focus(w);
     if (gui_started()) {
-        animate(w, ANIM_OPEN, scaled_about_centre(w->frame, 983), w->frame, 0, 255, 170);
+        animate(w, ANIM_OPEN, scaled_about_centre(w->frame, 930), w->frame, 0, 255, 230);
         desktop_launch_bounce(app);
     } else {
         damage_window(w); /* the window there at boot is simply there */
@@ -569,7 +527,7 @@ void gui_close(window_t *w)
     if (w == win_focus) {
         wm_focus(top_visible(w));
     }
-    animate(w, ANIM_CLOSE, w->frame, scaled_about_centre(w->frame, 983), 255, 0, 130);
+    animate(w, ANIM_CLOSE, w->frame, scaled_about_centre(w->frame, 960), 255, 0, 170);
 }
 
 void wm_minimize(window_t *w)
@@ -581,7 +539,7 @@ void wm_minimize(window_t *w)
         wm_focus(top_visible(w));
     }
     const rect_t icon = desktop_dock_icon(w->app);
-    animate(w, ANIM_MINIMIZE, w->frame, icon, 255, 40, 180);
+    animate(w, ANIM_MINIMIZE, w->frame, icon, 255, 40, 300);
 }
 
 void wm_restore(window_t *w)
@@ -589,14 +547,14 @@ void wm_restore(window_t *w)
     const int hidden = !(w->state & WIN_VISIBLE);
     w->state         = (w->state | WIN_VISIBLE) & ~WIN_MINIMIZED;
     if (hidden) {
-        animate(w, ANIM_RESTORE, desktop_dock_icon(w->app), w->frame, 40, 255, 180);
+        animate(w, ANIM_RESTORE, desktop_dock_icon(w->app), w->frame, 40, 255, 300);
     }
     wm_focus(w);
 }
 
 static void move_to_frame(window_t *w, rect_t to)
 {
-    animate(w, ANIM_FRAME, w->frame, to, 255, 255, 170);
+    animate(w, ANIM_FRAME, w->frame, to, 255, 255, 200);
 }
 
 void wm_toggle_maximize(window_t *w)
@@ -691,14 +649,12 @@ int wm_dragging(void)
     return drag.kind != DRAG_NONE;
 }
 
-/* 1 close, 2 maximise, 3 minimise - or 0: each answers in a square a
- * little larger than its diamond. */
 static int button_at(const window_t *w, int x, int y)
 {
     const int cy = w->frame.y + TITLE_H / 2;
     for (int i = 0; i < 3; i++) {
-        const int dx = x - button_cx(w, w->frame.x, i), dy = y - cy;
-        if (dx >= -BTN_STEP / 2 && dx < BTN_STEP / 2 && dy >= -11 && dy <= 11) {
+        const int dx = x - (w->frame.x + 20 + 20 * i), dy = y - cy;
+        if (dx * dx + dy * dy <= 81) {
             return i + 1;
         }
     }
@@ -789,7 +745,7 @@ static void resize_drag(int x, int y)
     }
     if (drag.edges & EDGE_T) {
         int ny = r.y + dy > r.y + r.h - mh ? r.y + r.h - mh : r.y + dy;
-        ny     = ny < 0 ? 0 : ny;
+        ny     = ny < TOPBAR_H ? TOPBAR_H : ny;
         r.h += r.y - ny;
         r.y = ny;
     }
@@ -797,7 +753,7 @@ static void resize_drag(int x, int y)
         r.h = r.h + dy < mh ? mh : r.h + dy;
     }
     r.w = r.w > scr_w ? scr_w : r.w;
-    r.h = r.h > scr_h ? scr_h : r.h;
+    r.h = r.h > scr_h - TOPBAR_H ? scr_h - TOPBAR_H : r.h;
     if (r.x != w->frame.x || r.y != w->frame.y || r.w != w->frame.w || r.h != w->frame.h) {
         set_frame(drag.w, r);
     }
@@ -823,21 +779,20 @@ static void move_drag(int x, int y)
     drag.moved = 1;
     int nx     = drag.start.x + x - drag.mx;
     int ny     = drag.start.y + y - drag.my;
-    const rect_t area = desktop_work_area();
-    ny         = ny < 0 ? 0 : ny > scr_h - TITLE_H ? scr_h - TITLE_H : ny;
-    nx         = nx < area.x + 48 - w->frame.w ? area.x + 48 - w->frame.w : nx > scr_w - 40 ? scr_w - 40 : nx;
+    ny         = ny < TOPBAR_H ? TOPBAR_H : ny > scr_h - TITLE_H ? scr_h - TITLE_H : ny;
+    nx         = nx < 40 - w->frame.w ? 40 - w->frame.w : nx > scr_w - 40 ? scr_w - 40 : nx;
     if (nx != w->frame.x || ny != w->frame.y) {
         set_frame(w, rect_make(nx, ny, w->frame.w, w->frame.h));
     }
     /* At an edge: a preview of where letting go will put it. */
     rect_t want = rect_make(0, 0, 0, 0);
     if (!(w->app->flags & APP_FIXED)) {
-        if (x <= area.x + 4) {
+        if (x <= 6) {
             want = half(0);
-        } else if (x >= scr_w - 5) {
+        } else if (x >= scr_w - 7) {
             want = half(1);
-        } else if (y <= 3) {
-            want = area;
+        } else if (y <= TOPBAR_H + 3) {
+            want = desktop_work_area();
         }
     }
     if (want.x != snap_preview.x || want.y != snap_preview.y || want.w != snap_preview.w ||
@@ -897,7 +852,7 @@ int wm_mouse(int x, int y, uint8_t buttons, uint8_t down, uint8_t up, int wheel,
             if (button_at(w, x, y) == drag.button) {
                 if (drag.button == 1) {
                     gui_close(w);
-                } else if (drag.button == 3) {
+                } else if (drag.button == 2) {
                     wm_minimize(w);
                 } else {
                     wm_toggle_maximize(w);
@@ -912,16 +867,12 @@ int wm_mouse(int x, int y, uint8_t buttons, uint8_t down, uint8_t up, int wheel,
     int       part = 0, edges = 0;
     window_t *w    = window_at(x, y, &part, &edges);
 
-    /* The title buttons show what they do together when the pointer is
-     * over any; the one under it brightens. */
-    window_t *lit = w != NULL && (part == PART_BUTTON || (part == PART_TITLE && x >= w->frame.x + w->frame.w - 76)) ? w : NULL;
+    /* The title buttons light up together when the pointer is over any. */
+    window_t *lit = w != NULL && (part == PART_BUTTON || (part == PART_TITLE && x < w->frame.x + 72)) ? w : NULL;
     if (lit != buttons_lit) {
         set_hover_buttons(buttons_lit, 0);
+        set_hover_buttons(lit, 1);
         buttons_lit = lit;
-    }
-    if (lit != NULL) {
-        const int b = button_at(lit, x, y);
-        set_hover_buttons(lit, b != 0 ? b : 8);
     }
     gui_set_cursor(part == PART_EDGE ? edge_cursor(edges)
                    : part == PART_CONTENT && w->app == &app_terminal ? CURSOR_TEXT
@@ -1025,7 +976,7 @@ void wm_key(const input_event_t *ev)
                 return;
             }
             if (ev->key == 'd' || ev->key == 'D') {
-                /* Show the desktop: everything down into the rail. */
+                /* Show the desktop: everything down into the dock. */
                 for (window_t *o = win_bottom; o != NULL; o = o->next) {
                     if ((o->state & WIN_VISIBLE) && !(o->state & WIN_MINIMIZED)) {
                         wm_minimize(o);
@@ -1050,11 +1001,7 @@ void wm_key(const input_event_t *ev)
             return; /* Alt combinations are the desktop's, and do nothing else */
         }
     }
-    if (ev->key == KEY_SUPER) {
-        return;
-    }
-    if (w == NULL) {
-        deskitems_key(ev); /* nothing focused: the desktop itself is */
+    if (w == NULL || ev->key == KEY_SUPER) {
         return;
     }
     if (w->app->key_raw != NULL) {
