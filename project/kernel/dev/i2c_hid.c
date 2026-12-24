@@ -15,22 +15,25 @@
  * 1.00.
  *
  * Starting it, as Linux's i2c-hid does: power on, reset, the reset's empty
- * report read, the report descriptor fetched and parsed. A precision
+ * report read, the report descriptor fetched, parsed and logged in full
+ * once, with where each field of the touch pad's report lies - so a boot
+ * log carries what it takes to understand a pad away from it. A precision
  * touchpad reports as a mouse until its Input Mode feature is set to 3;
  * that is set when its descriptor has one, and the switches for its
- * surface and button on, so it reports contacts, which give tapping and
- * two-finger scrolling (touchpad.c). Without one, its mouse reports are
+ * surface and button on, so it reports contacts, which give tapping,
+ * clicking and scrolling (touchpad.c). Without one, its mouse reports are
  * used as they are.
  *
  * Polling. The device's interrupt line is a GPIO pin of the chipset, and
  * without the GPIO controller's driver it cannot be read, so the input
  * register is read 125 times a second instead (50 when nobody has touched
- * it for two seconds). A device with nothing to say answers a length of 0
- * (or 0xFFFF, ELAN's); one that answers its last
- * report again is caught by touchpad.c, since two real reports differ in
- * their scan time. How the device answers is counted and logged for the
- * first minute - polls, empty answers, repeats, reports - so a boot log
- * says which kind this one is. All of it runs in a task of its own that
+ * it for two seconds), and after a report at once again, as a hybrid pad
+ * has a report a finger waiting. A device with nothing to say answers a
+ * length of 0 (or 0xFFFF, ELAN's); one that answers its last report again
+ * is caught by touchpad.c, since two real reports differ in their scan
+ * time. How the device answers is counted and logged for the first minute
+ * - polls, empty answers, repeats, reports and the frames they made - and
+ * the first few clicks, so a boot log says which kind this one is. All of it runs in a task of its own that
  * starts after boot, so a bus that hangs costs nothing else. */
 
 #include <kernel/acpi.h>
@@ -92,10 +95,10 @@ static void nap_ms(uint64_t ms)
 
 /* -- the kernel's side of touchpad.c ------------------------------------------------------- */
 
-void touchpad_out(int x, int y, uint8_t buttons, int wheel)
+void touchpad_out(int x, int y, uint8_t buttons, int wheel, int hwheel)
 {
     const uint64_t flags = irq_save(); /* the input queue's producers do not interleave */
-    input_push_mouse(x, y, buttons, wheel, rdtsc());
+    input_push_mouse_wheels(x, y, buttons, wheel, hwheel, rdtsc());
     irq_restore(flags);
 }
 
@@ -515,6 +518,36 @@ static int find(void)
     return 0;
 }
 
+/* The whole report descriptor, once, 32 bytes a line: what a boot log
+ * needs for the pad to be understood away from it. */
+static void dump_descriptor(const uint8_t *rd, int len)
+{
+    for (int at = 0; at < len; at += 32) {
+        char line[3 * 32 + 1];
+        int  n = 0;
+        for (int i = at; i < at + 32 && i < len; i++) {
+            n += ksnprintf(line + n, sizeof(line) - (size_t)n, "%02x%s", rd[i], i + 1 < at + 32 && i + 1 < len ? " " : "");
+        }
+        klog("[i2c-hid] descriptor %03x: %s\n", at, line);
+    }
+}
+
+/* Where each field of the touch pad's report is: usage page:usage, bit
+ * and size, and f for one in a finger's collection. */
+static void report_layout(const touchpad_t *t)
+{
+    char line[400];
+    int  n = 0;
+    for (int i = 0; i < th.hid->nfields && n < (int)sizeof(line) - 40; i++) {
+        const hid_field_t *f = &th.hid->field[i];
+        if (f->type == HID_INPUT && f->report_id == t->tp_id) {
+            n += ksnprintf(line + n, sizeof(line) - (size_t)n, " %x:%02x@%u/%u%s", f->page, f->usage, (unsigned)f->bit,
+                           (unsigned)f->size, f->finger ? "f" : "");
+        }
+    }
+    klog("[i2c-hid] report %u (%u bytes):%s\n", t->tp_id, (unsigned)hid_report_size(th.hid, HID_INPUT, t->tp_id), line);
+}
+
 static int start(void)
 {
     if (th.max_input < 3 || th.max_input > sizeof(th.in)) {
@@ -549,13 +582,10 @@ static int start(void)
         klog("[i2c-hid] the report descriptor could not be read: error %d\n", rc);
         return 0;
     }
-    char hex[3 * 24 + 1] = "";
-    for (int i = 0; i < 24 && i < th.rdesc_len; i++) {
-        ksnprintf(hex + 3 * i, 4, "%02x ", rd[i]);
-    }
     const int parsed = hid_parse(rd, th.rdesc_len, th.hid);
-    klog("[i2c-hid] report descriptor: %s; %d fields%s, %d fingers; it begins %s\n", parsed ? "parsed" : "NOT parsed to its end",
-         th.hid->nfields, th.hid->dropped ? " (some dropped)" : "", th.hid->fingers, hex);
+    klog("[i2c-hid] report descriptor: %s; %d fields%s, %d fingers a report\n", parsed ? "parsed" : "NOT parsed to its end",
+         th.hid->nfields, th.hid->dropped ? " (some dropped)" : "", th.hid->fingers);
+    dump_descriptor(rd, th.rdesc_len);
     kfree(rd);
     touchpad_t *t = &th.tp;
     if (!touchpad_setup(t, th.hid)) {
@@ -563,8 +593,10 @@ static int start(void)
         return 0;
     }
     if (t->ptp) {
-        klog("[i2c-hid] touch pad: report %u, %d fingers, X %d..%d, Y %d..%d%s%s%s\n", t->tp_id, t->slots, t->xmin, t->xmax,
-             t->ymin, t->ymax, t->scan ? ", scan time" : "", t->count ? ", contact count" : "", t->button ? ", a button" : "");
+        klog("[i2c-hid] touch pad: report %u, %d finger%s a report, X %d..%d, Y %d..%d, %d x %d mm%s%s%s\n", t->tp_id,
+             t->slots, t->slots == 1 ? "" : "s", t->xmin, t->xmax, t->ymin, t->ymax, t->width_mm, t->height_mm,
+             t->scan ? ", scan time" : "", t->count ? ", contact count" : "", t->button ? ", a button" : ", NO BUTTON");
+        report_layout(t);
     }
     if (t->mx != NULL) {
         klog("[i2c-hid] mouse: report %u, X %s\n", t->mouse_id, (t->mx->flags & HID_RELATIVE) ? "relative" : "absolute");
@@ -606,34 +638,60 @@ static void task(void *arg)
         sched_exit();
     }
     uint64_t       next_report = timer_now_ns() + 5000000000ULL;
-    int            reports     = 0, failing = 0;
+    int            reports     = 0, failing = 0, logged = 0;
     uint64_t       last_touch  = 0; /* when the last report came: idle, it is looked at less often */
+    uint8_t        was_pad = 0, was_tap = 0;
     for (;;) {
-        th.polls++;
-        const int rc = i2c_xfer(th.bus, th.addr, NULL, 0, th.in, th.max_input);
-        if (rc != 0) {
-            th.errors++;
-            if (++failing == 50) {
-                klog("[i2c-hid] 50 reads in a row failed (error %d): polling once a second\n", rc);
+        /* Reports may wait in a burst - a hybrid pad sends one a finger -
+         * so after one the next is read at once, up to a few. */
+        for (int burst = 0; burst < 8; burst++) {
+            th.polls++;
+            const int rc = i2c_xfer(th.bus, th.addr, NULL, 0, th.in, th.max_input);
+            if (rc != 0) {
+                th.errors++;
+                if (++failing == 50) {
+                    klog("[i2c-hid] 50 reads in a row failed (error %d): polling once a second\n", rc);
+                }
+                break;
             }
-        } else {
-            failing      = 0;
+            failing            = 0;
             const uint16_t len = get16(th.in);
             if (len < 3 || len == 0xFFFF || len > th.max_input) {
                 th.empty++;
-            } else {
-                touchpad_report(&th.tp, th.in + 2, len - 2, timer_now_ns());
-                last_touch = timer_now_ns();
+                break;
             }
+            const uint64_t repeated = th.tp.repeated;
+            touchpad_report(&th.tp, th.in + 2, len - 2, timer_now_ns());
+            last_touch = timer_now_ns();
+            if (th.tp.repeated != repeated) {
+                break; /* the last one again: nothing new waits */
+            }
+        }
+        touchpad_tick(&th.tp, timer_now_ns());
+        /* The first clicks, for the log: the pad pressed, and taps. */
+        if (logged < 8 && (th.tp.pad_buttons != was_pad || th.tp.tap_button != was_tap)) {
+            if (th.tp.pad_buttons != 0 && was_pad == 0) {
+                klog("[i2c-hid] the pad pressed: the %s button\n",
+                     th.tp.pad_buttons == 1 ? "left" : th.tp.pad_buttons == 2 ? "right" : "middle");
+                logged++;
+            }
+            if (th.tp.tap_button != 0 && was_tap == 0) {
+                klog("[i2c-hid] tapped: the left button\n");
+                logged++;
+            }
+            was_pad = th.tp.pad_buttons, was_tap = th.tp.tap_button;
         }
         if (reports < 6 && timer_now_ns() >= next_report) {
             /* How it answers being polled: for the log, now and then. */
-            klog("[i2c-hid] %u polls: %u empty, %u reports, %u read again, %u errors\n", (unsigned)th.polls,
-                 (unsigned)th.empty, (unsigned)th.tp.reports, (unsigned)th.tp.repeated, (unsigned)th.errors);
+            klog("[i2c-hid] %u polls: %u empty, %u reports in %u frames (%u finishing a hybrid one), %u read again, "
+                 "%u errors\n",
+                 (unsigned)th.polls, (unsigned)th.empty, (unsigned)th.tp.reports, (unsigned)th.tp.frames,
+                 (unsigned)th.tp.hybrid_reports, (unsigned)th.tp.repeated, (unsigned)th.errors);
             next_report = timer_now_ns() + 10000000000ULL;
             reports++;
         }
-        nap_ms(failing >= 50 ? 1000 : timer_now_ns() - last_touch < 2000000000ULL ? POLL_MS : POLL_IDLE_MS);
+        const int busy = timer_now_ns() - last_touch < 2000000000ULL || th.tp.coasting || th.tp.tap_button != 0;
+        nap_ms(failing >= 50 ? 1000 : busy ? POLL_MS : POLL_IDLE_MS);
     }
 }
 
@@ -666,6 +724,12 @@ void i2c_info_lines(const char *indent)
                     th.ptp_mode ? "precision (contacts)" : "as a mouse", (unsigned long)th.tp.reports,
                     (unsigned long)th.polls, (unsigned long)th.empty, (unsigned long)th.tp.repeated,
                     (unsigned long)th.errors);
+        if (th.tp.ptp) {
+            term_printf("%s\x1b[90m%d x %d mm, %d finger%s a report%s; tap to click %s, natural scrolling %s, speed %d\x1b[0m\n",
+                        indent, th.tp.width_mm, th.tp.height_mm, th.tp.slots, th.tp.slots == 1 ? "" : "s",
+                        th.tp.button != NULL ? ", a button" : ", no button found", touchpad_prefs.tap ? "on" : "off",
+                        touchpad_prefs.natural ? "on" : "off", touchpad_prefs.speed);
+        }
     } else if (nbuses > 0) {
         term_printf("%s\x1b[90mno touchpad found\x1b[0m\n", indent);
     }

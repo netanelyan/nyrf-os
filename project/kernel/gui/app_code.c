@@ -1867,6 +1867,14 @@ static void c_event(window_t *w, const gui_event_t *e)
         code_redraw();
         break;
     }
+    case GUI_HWHEEL: /* a touchpad's sideways scroll: as Shift and the wheel */
+        for (int g = 0; g < C->ngroups; g++) {
+            if (rect_contains(G(g)->r, e->x, e->y) && G(g)->n > 0) {
+                view_wheel(G(g)->tab[G(g)->cur], e->wheel, 1);
+            }
+        }
+        code_redraw();
+        break;
     case GUI_LEAVE:
         C->hover_id = 0;
         intel_hover_clear();

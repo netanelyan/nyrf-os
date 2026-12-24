@@ -1,8 +1,9 @@
 /* Settings: how the desktop and the terminal look.
  *
  * Appearance - dark or light, the wallpaper and the accent colour;
- * Terminal - its theme, text size and prompt; Display - the screen's size;
- * System - the dock and the animations; Claude - the model and effort new
+ * Terminal - its theme, text size and prompt; Display - the screen's size,
+ * and its brightness where nyrf can set it; System - the dock, the
+ * animations and the trackpad; Claude - the model and effort new
  * chats start with, and the API key. Everything applies at once but the
  * screen's size, which the boot loader sets as nyrf starts. The terminal's settings are carried out by the shell's
  * own task, at its next flush (term_request_theme), since the terminal is
@@ -10,12 +11,14 @@
 
 #include "widgets.h"
 
+#include <kernel/backlight.h>
 #include <kernel/claude.h>
 #include <kernel/cpu.h>
 #include <kernel/disk.h>
 #include <kernel/font.h>
 #include <kernel/fmt.h>
 #include <kernel/heap.h>
+#include <kernel/hid.h>
 #include <kernel/nysh.h>
 #include <kernel/string.h>
 #include <kernel/terminal.h>
@@ -137,6 +140,12 @@ static rect_t toggle_rect(int i)
     return rect_make(SIDEBAR_W + 32, 96 + i * 64, 480, 52);
 }
 
+/* Display's brightness slider, under the rest, when the backlight can be set. */
+static rect_t bright_rect(int rows)
+{
+    return rect_make(SIDEBAR_W + 32, 122 + rows * 44 + 226, 360, 28);
+}
+
 /* -- drawing --------------------------------------------------------------------------------------- */
 
 static void heading(canvas_t *c, const char *title, const char *sub)
@@ -242,7 +251,16 @@ static void draw_system(canvas_t *c)
         text_draw(c, face_regular, 12, r.x + 16, r.y + 40, GFX_RGB(UI_TEXT3), sub[i]);
         ui_toggle(c, r.x + r.w - 54, r.y + 15, i == 0 ? ui_magnify : ui_animate);
     }
-    ui_section(c, SIDEBAR_W + 32, toggle_rect(2).y + 14, "SHORTCUTS");
+    /* The trackpad: two switches on one card. */
+    const rect_t tr = toggle_rect(2);
+    ui_card(c, tr);
+    text_draw(c, face_bold, 13, tr.x + 16, tr.y + 22, GFX_RGB(UI_TEXT), "Tap to click");
+    text_draw(c, face_regular, 12, tr.x + 16, tr.y + 40, GFX_RGB(UI_TEXT3), "Two fingers: a right click.");
+    ui_toggle(c, tr.x + tr.w / 2 - 54, tr.y + 15, touchpad_prefs.tap);
+    text_draw(c, face_bold, 13, tr.x + tr.w / 2 + 16, tr.y + 22, GFX_RGB(UI_TEXT), "Natural scrolling");
+    text_draw(c, face_regular, 12, tr.x + tr.w / 2 + 16, tr.y + 40, GFX_RGB(UI_TEXT3), "The page follows the fingers.");
+    ui_toggle(c, tr.x + tr.w - 54, tr.y + 15, touchpad_prefs.natural);
+    ui_section(c, SIDEBAR_W + 32, toggle_rect(3).y + 14, "SHORTCUTS");
     static const char *const keys[][2] = {
         { "Super, or Ctrl+Space", "search for apps and files" },
         { "Super+Enter", "the terminal" },
@@ -251,9 +269,10 @@ static void draw_system(canvas_t *c)
         { "Super+D", "show the desktop" },
         { "Super+Q, Alt+F4", "close the window" },
         { "Alt+Tab", "the next window" },
+        { "Super+F1, Super+F2", "the screen dimmer, brighter" },
     };
     for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
-        const int y = toggle_rect(2).y + 40 + (int)i * 22;
+        const int y = toggle_rect(3).y + 40 + (int)i * 22;
         text_draw(c, face_bold, 12, SIDEBAR_W + 32, y, GFX_RGB(UI_TEXT), keys[i][0]);
         text_draw(c, face_regular, 12, SIDEBAR_W + 200, y, GFX_RGB(UI_TEXT2), keys[i][1]);
     }
@@ -315,6 +334,19 @@ static void draw_display(canvas_t *c)
     if (!persist_available()) {
         text_draw(c, face_regular, 12, SIDEBAR_W + 32, restart_rect(rows).y + 64, GFX_RGB(UI_TEXT3),
                   "There is no home disk to keep the choice on, so nyrf starts at the firmware's size.");
+    }
+    if (backlight_available()) {
+        const rect_t s  = bright_rect(rows);
+        const int    v  = backlight_level(), sy = s.y + s.h / 2;
+        ui_section(c, SIDEBAR_W + 32, s.y - 12, "BRIGHTNESS");
+        gfx_rrect(c, s.x, sy - 3, s.w, 6, 3, gfx_rgba(UI_INK, 40));
+        gfx_rrect(c, s.x, sy - 3, s.w * v / 100, 6, 3, GFX_RGB(ui_accent));
+        gfx_circle(c, FX(s.x + s.w * v / 100), FX(sy), FX(8), GFX_RGB(0xFFFFFF));
+        gfx_circle(c, FX(s.x + s.w * v / 100), FX(sy), FX(8) + 64, gfx_rgba(0x000000, 30));
+        gfx_circle(c, FX(s.x + s.w * v / 100), FX(sy), FX(8) - 64, GFX_RGB(0xFFFFFF));
+        char pct[8];
+        ksnprintf(pct, sizeof(pct), "%d%%", v);
+        text_draw(c, face_regular, 12, s.x + s.w + 16, sy + 5, GFX_RGB(UI_TEXT2), pct);
     }
 }
 
@@ -438,6 +470,13 @@ void settings_load(void)
                 term_set_theme(v); /* at boot: this task owns the terminal yet */
             } else if (strcmp(k, "font") == 0 && strcmp(v, term_font_name()) != 0) {
                 term_set_font(v);
+            } else if (strcmp(k, "tap") == 0) {
+                touchpad_prefs.tap = v[0] == '1';
+            } else if (strcmp(k, "natural") == 0) {
+                touchpad_prefs.natural = v[0] == '1';
+            } else if (strcmp(k, "tpspeed") == 0) {
+                const int n = v[0] == '1' && v[1] == '0' ? 10 : v[0] - '0';
+                touchpad_prefs.speed = n >= 1 && n <= 10 ? n : 5;
             } else if (strcmp(k, "prompt") == 0) {
                 for (int i = 0; i < prompt_theme_count; i++) {
                     nysh_prompt_theme = strcmp(v, prompt_themes[i].name) == 0 ? i : nysh_prompt_theme;
@@ -476,6 +515,9 @@ void settings_save(void)
         const size_t at = strlen(text);
         ksnprintf(text + at, sizeof(text) - at, "scale=2\n"); /* read by gui.c as the desktop starts */
     }
+    const size_t at = strlen(text); /* the trackpad's: kernel/dev/touchpad.c */
+    ksnprintf(text + at, sizeof(text) - at, "tap=%d\nnatural=%d\ntpspeed=%d\n", touchpad_prefs.tap, touchpad_prefs.natural,
+              touchpad_prefs.speed);
     vfs_mkdir_p(NYSH_HOME "/.config", NULL);
     vfs_write_file(SETTINGS_FILE, NULL, text, strlen(text), 0);
 }
@@ -612,6 +654,13 @@ static void s_event_inner(window_t *w, const gui_event_t *e)
                 return;
             }
         }
+        const rect_t br = rect_inset(bright_rect(rows), -8);
+        if (backlight_available() && rect_contains(br, e->x, e->y)) {
+            const rect_t s = bright_rect(rows);
+            osd_set_brightness((e->x - s.x) * 100 / s.w);
+            gui_redraw(w);
+            return;
+        }
         const int pending = !is_now(nw, nh) || (nw >= 2048 ? display_scale : 1) != gui_scale();
         if (pending && rect_contains(restart_rect(rows), e->x, e->y)) {
             gui_notify("Restarting", "Saving your home directory first.");
@@ -628,6 +677,16 @@ static void s_event_inner(window_t *w, const gui_event_t *e)
                 gui_redraw(w);
                 return;
             }
+        }
+        const rect_t tr = toggle_rect(2);
+        if (rect_contains(tr, e->x, e->y)) {
+            if (e->x < tr.x + tr.w / 2) {
+                touchpad_prefs.tap = !touchpad_prefs.tap;
+            } else {
+                touchpad_prefs.natural = !touchpad_prefs.natural;
+            }
+            gui_redraw(w);
+            return;
         }
     }
 }

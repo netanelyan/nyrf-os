@@ -12,8 +12,17 @@
  * with. ps2kbd_init() sets that bit explicitly rather than trusting it. In set
  * 1 a key's release code is its press code with bit 7 set, and keys added
  * after the original keyboard are prefixed with 0xE0.
+ *
+ * The media keys are 0xE0 codes too - a laptop's, which HP puts on F6 to
+ * F8 (mute, quieter, louder), and a multimedia keyboard's: E0 20 mute, E0
+ * 2E and E0 30 the volume, E0 22 play or pause, E0 24 stop, E0 10 and E0
+ * 19 the previous and next track. An 0xE0 code nothing here knows is
+ * logged, once each, so a boot log says what a machine's other keys send
+ * (a laptop's brightness keys usually send none: they go to the firmware,
+ * through ACPI).
  */
 
+#include <kernel/bootlog.h>
 #include <kernel/input.h>
 #include <kernel/lapic.h>
 #include <kernel/ioapic.h>
@@ -121,7 +130,24 @@ static uint16_t extended_key(uint8_t code)
     case 0x1C: return '\n';     /* keypad Enter */
     case 0x35: return '/';      /* keypad slash */
     case 0x37: return KEY_PRINT; /* E0 2A E0 37: the E0 2A is a made-up Shift, and ignored */
+    case 0x20: return KEY_MUTE;
+    case 0x2E: return KEY_VOLUME_DOWN;
+    case 0x30: return KEY_VOLUME_UP;
+    case 0x22: return KEY_PLAY;
+    case 0x24: return KEY_STOP;
+    case 0x10: return KEY_PREVIOUS;
+    case 0x19: return KEY_NEXT;
     default:   return 0;
+    }
+}
+
+/* An 0xE0 code nothing takes: said once, for the boot log. */
+static void unhandled(uint8_t code)
+{
+    static uint64_t said[2];
+    if (!((said[code >> 6 & 1] >> (code & 63)) & 1)) {
+        said[code >> 6 & 1] |= 1ULL << (code & 63);
+        klog("[kbd]   unhandled e0 %02x\n", code);
     }
 }
 
@@ -165,6 +191,8 @@ static void decode(uint8_t byte, uint64_t tsc)
         const uint16_t key = extended_key(code);
         if (key != 0) {
             input_push(key, pressed, INPUT_SOURCE_KEYBOARD, tsc);
+        } else if (pressed) {
+            unhandled(code);
         }
         return;
     }

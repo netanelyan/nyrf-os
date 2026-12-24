@@ -77,9 +77,9 @@ project/
     ├── mm/vmm.c                  our own 4-level page tables, direct map, W^X
     ├── mm/heap.c                 kmalloc/kfree: size classes + mapped pages
     ├── input/input.c             the queue the keyboards and the mouse feed
-    ├── dev/ps2kbd.c, ps2mouse.c  the 8042's two ports
-    ├── dev/xhci.c                USB: xHCI, HID keyboards, mice and tablets (polled);
-    │                             class drivers' bulk and interrupt endpoints
+    ├── dev/ps2kbd.c, ps2mouse.c  the 8042's two ports; the media keys' 0xE0 codes
+    ├── dev/xhci.c                USB: xHCI, HID keyboards (and their media keys),
+    │                             mice and tablets (polled); class drivers' endpoints
     ├── dev/usbnet.c              USB network devices: CDC-ECM, CDC-NCM, RNDIS
     ├── dev/usbstore.c            USB storage: sticks as disks, so nyrf can run from one
     ├── dev/pci.c                 PCI: every function, found through the bridges; claims, names
@@ -87,7 +87,9 @@ project/
     ├── dev/iommu.c               VT-d turned off if the firmware left it on
     ├── dev/i2c_dw.c              Intel LPSS DesignWare I2C masters (polled)
     ├── dev/i2c_hid.c             HID over I2C: the touchpad, found through ACPI's bytes
-    ├── dev/hid.c, touchpad.c     HID report descriptors; a precision touchpad's gestures
+    ├── dev/hid.c, touchpad.c     HID report descriptors; a precision touchpad's frames,
+    │                             as a Mac's gestures: taps, drags, clicks, scrolling
+    ├── dev/backlight.c           the screen's backlight: Intel's display PWM
     ├── dev/serial.c              16550 UART driver (compiled into BOTH halves)
     ├── dev/serial_tx.c, serial_input.c   COM1 output ring; COM1 as a keyboard
     ├── term/                     the terminal emulator, glyphs, themes, fonts
@@ -142,6 +144,7 @@ project/
     ├── gui/gui.c                 the compositor: damage, layers, the desktop task
     ├── gui/wm.c                  windows: focus, frames, drag, resize, snap, animation
     ├── gui/desktop.c             wallpapers, the top bar, the dock, toasts
+    ├── gui/osd.c                 the volume and brightness overlay; the media keys
     ├── gui/launcher.c, icons.c, widgets.c   search; icons; shared widgets
     ├── gui/switcher.c            Alt+Tab: every window as it looks, to pick from
     ├── gui/app_web.c             Web: the browser - tabs, forms, selection, menus

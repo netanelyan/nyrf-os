@@ -1498,15 +1498,65 @@ at run time); this laptop's own tables, read from Windows' registry, give
 where Windows has it. Those are tried first, then the usual addresses,
 never one ACPI gives to another kind of device (this machine has power
 monitors at 0x15 on another bus). The device is reset, its report
-descriptor parsed, and a precision touchpad switched to reporting
-contacts: one finger moves the pointer, two scroll, a tap clicks, a
-two-finger tap right-clicks, the pad pressed clicks. Its interrupt line
-is a GPIO pin of a controller not driven here, so it is read 125 times a
-second instead, and how it answers that is logged.
-[`tools/test/hid_test.c`](tools/test/hid_test.c) checks the parser and the
-gestures with Microsoft's sample precision touchpad descriptor, and
-[`tools/test/acpi_i2c_test.c`](tools/test/acpi_i2c_test.c) runs the ACPI
-search over table files.
+descriptor parsed - and logged in full, once, with where each field of
+the touch pad's report lies - and a precision touchpad switched to
+reporting contacts. Its interrupt line is a GPIO pin of a controller not
+driven here, so it is read 125 times a second instead, and read again at
+once after each report; how it answers that is logged, and the first few
+clicks.
+
+This ELAN (04f3:30a0) is a *hybrid* pad: each report names one finger,
+the first of a scan carrying the count of them all and the rest a count
+of 0. Taken one at a time, each report said the other fingers had gone,
+so nothing with two fingers worked. Reports are now put together into
+frames first, and from frames come, as on a Mac
+([`touchpad.c`](kernel/dev/touchpad.c), worked in millimetres from the
+descriptor's physical units):
+
+- **the pointer**, about 4 pixels a millimetre when the finger is slow,
+  rising to 17 at 150 mm/s and 30 at 400 - a Mac's curve, roughly - so
+  aiming is fine and a flick crosses the screen;
+- **tap to click**: a tap (under 220 ms, moving under 1.8 mm) is a left
+  click, two fingers a right click, three a middle one; a tap and then a
+  touch that moves drags, and two taps are a double click;
+- **the pad pressed** (a clickpad: one button under all of it): a left
+  click, or a right one with two fingers on it or a finger in its
+  bottom-right corner; the pointer holds still while the pressing finger
+  rolls, and a thumb resting at the bottom while another finger works is
+  not counted;
+- **two-finger scrolling**, up and down or across - the first millimetre
+  picks the axis - a notch each 3 mm slowly and each 1.1 mm quickly,
+  naturally (the page follows the fingers), and carried on after a flick,
+  slowing to a stop, until a finger touches again; sideways reaches a
+  window as `GUI_HWHEEL` (Code scrolls with it);
+- **palms**: a contact the pad is not confident of is no finger, and
+  makes a touch no tap.
+
+`~/.config/desktop` keeps `tap=1`, `natural=1` and `tpspeed=5` (1 to 10);
+Settings, System, has the first two. Until its input mode is accepted the
+pad reports as a mouse, and those reports are still used.
+[`tools/test/touchpad_test.c`](tools/test/touchpad_test.c) feeds every
+gesture, as report sequences, to two pads - one laid out as this ELAN is,
+one Microsoft's sample with two fingers a report - and checks what comes
+out (59 checks); [`tools/test/hid_test.c`](tools/test/hid_test.c) checks
+the parser, and [`tools/test/acpi_i2c_test.c`](tools/test/acpi_i2c_test.c)
+runs the ACPI search over table files.
+
+**The keys.** HP puts mute and the volume on F6 to F8, sending the PS/2
+scancodes E0 20, E0 2E and E0 30; the decoder now knows those and the
+other media keys (E0 22 play or pause, E0 24 stop, E0 10 and E0 19 the
+previous and next track), and logs, once each, any other 0xE0 code -
+`[kbd]   unhandled e0 xx` - so the boot log says what this keyboard's
+other keys send. A USB keyboard's media keys, on a HID interface of their
+own in the consumer page, are read through its report descriptor. The
+volume keys step a sixteenth (Shift+Alt, a sixty-fourth) and mute keeps
+the level; muted, the codec's converters are muted too. Play, stop, next
+and previous go to Music, or to Spotify. The brightness keys of this
+laptop go to its firmware, through ACPI events nyrf cannot hear (it runs
+no AML); [`backlight.c`](kernel/dev/backlight.c) reads the display
+engine's backlight PWM and logs it, and where the firmware left it on,
+Super+F1 and Super+F2 and a slider in Settings, Display, set its duty -
+never below a twentieth.
 
 **Sound.** The Smart Sound controller calls itself a multimedia device
 (class 0x0401), not HD Audio, so [`sound.c`](kernel/dev/sound.c) now takes
@@ -1753,7 +1803,11 @@ right are the processor's load and a power button (Restart, Shut Down), and
 beside the load, the status: the song Music is playing, the network (three
 bars, lit with an address, struck through with no card) and the sound (a
 speaker, with as many waves as it is loud). The wheel over the status turns
-the sound up or down. A click opens a panel that shows:
+the sound up or down; so do the volume keys, and as on a Mac a rounded
+square of frosted glass shows it low in the middle of the screen - a
+speaker and sixteen segments - for a second and a half
+([`osd.c`](kernel/gui/osd.c)); the brightness shows there too, as a sun.
+A click opens a panel that shows:
 - the network's address, gateway, DNS, the traffic both ways and the card;
 - a volume slider;
 - the song, with back, play or pause and on, and a click on its title to
@@ -2029,7 +2083,9 @@ ring. A task wakes every 5 ms and mixes 40 ms ahead of where the card is
 reading. It mixes up to eight short sounds made at boot (Comet's, the
 desktop's chime, `beep`) with one stream of music. A player writes the
 music into a two-second ring, and the mixer takes it a frame at a time. It
-can be paused, and flushed for a seek. `volume` sets how loud.
+can be paused, and flushed for a seek. `volume` sets how loud: the
+level is heard as its square, so half way is a quarter of the loudness
+(-12 dB), as an ear hears it, and a mute keeps the level for after.
 
 **Music** plays the WAV and FLAC files in `~/Music` and `~/Downloads`, and
 any opened from Files or with `open song.flac`. They are listed by title,
@@ -2377,9 +2433,11 @@ a calibration error that a 10 ms window cannot.
 | `kernel/dev/bootlog.c` | the boot log: COM1 kept, written to `~/.log/boot-N.log` |
 | `kernel/dev/iommu.c` | Intel VT-d, turned off if the firmware left it on |
 | `kernel/dev/i2c_dw.c`, `i2c_hid.c` | Intel LPSS DesignWare I2C; HID over I2C, the touchpad, found through ACPI |
-| `kernel/dev/hid.c`, `touchpad.c` | HID report descriptors; a precision touchpad's contacts as pointer events |
+| `kernel/dev/hid.c`, `touchpad.c` | HID report descriptors; a precision touchpad's frames as a Mac's gestures |
+| `kernel/dev/backlight.c` | the screen's backlight: Intel's display PWM, read, and its duty set |
+| `kernel/gui/osd.c` | the volume and brightness overlay; the media keys |
 | `kernel/shell/cmd_hw.c` | lspci, hwinfo, netinfo, usbnet, dmesg |
-| `tools/test/*.c` | host tests: the RTL8168 against a simulated chip, the HID parser and gestures, the ACPI I2C search |
+| `tools/test/*.c` | host tests: the RTL8168 against a simulated chip, the HID parser, the touchpad's gestures, the ACPI I2C search |
 | `kernel/gfx/gfx.c`, `raster.c`, `ttf.c` | surfaces and drawing; paths; TrueType and text |
 | `kernel/gfx/png.c`, `kernel/lib/zlib.c` | PNG both ways; inflate (raw, zlib, gzip) and deflate |
 | `kernel/gfx/jpeg.c` | JPEG, baseline and progressive |

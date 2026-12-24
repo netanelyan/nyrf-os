@@ -10,7 +10,11 @@ Each STEP is one action, in order:
     type:TEXT       send TEXT on COM1 without waiting (\\r for Enter)
     key:NAME        one key on the PS/2 keyboard, to the focused window
                     (QEMU's sendkey names: ret, esc, tab, ctrl-t, alt-tab,
-                    shift-a, f5, up, down, spc, backspace ...)
+                    shift-a, f5, up, down, spc, backspace ...; the media
+                    keys audiomute, volumedown, volumeup, audioplay,
+                    audiostop, audioprev, audionext send the 0xE0 codes a
+                    laptop's do - the volume overlay and "[keys] ..." lines
+                    show them, and no sound is made without --audio)
     keys:TEXT       TEXT typed on the PS/2 keyboard, a character at a time
     keydown:NAME    a key pressed and held, for games (QEMU's key codes:
     keyup:NAME      a, shift, spc, ret, esc, up, left ...), and let go

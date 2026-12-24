@@ -19,6 +19,8 @@ typedef struct {
     uint8_t  size, id;
     uint16_t count;
     int      min_negative;
+    int8_t   unit_exp;
+    uint16_t unit;
 } globals_t;
 
 static uint32_t udata(const uint8_t *p, int n)
@@ -84,6 +86,10 @@ int hid_parse(const uint8_t *d, size_t len, hid_desc_t *h)
             case 0x2: g.max = g.min_negative ? sdata(p, n) : (int32_t)u; break;
             case 0x3: g.phys_min = sdata(p, n); break;
             case 0x4: g.phys_max = sdata(p, n); break;
+            case 0x5: /* a nibble, signed, as the spec has it; some write a whole byte */
+                g.unit_exp = (int8_t)(n == 1 && u < 16 ? (u >= 8 ? (int)u - 16 : (int)u) : sdata(p, n));
+                break;
+            case 0x6: g.unit = (uint16_t)u; break;
             case 0x7: g.size = (uint8_t)(u > 32 ? 32 : u); break;
             case 0x8:
                 g.id        = (uint8_t)u;
@@ -189,6 +195,8 @@ int hid_parse(const uint8_t *d, size_t len, hid_desc_t *h)
                     f->max       = g.max;
                     f->phys_min  = g.phys_min;
                     f->phys_max  = g.phys_max;
+                    f->unit      = g.unit;
+                    f->unit_exp  = g.unit_exp;
                     f->app_page  = app_page;
                     f->app_usage = app_usage;
                     f->finger    = (uint8_t)in_finger;
