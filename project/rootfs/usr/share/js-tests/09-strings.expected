@@ -17,6 +17,8 @@ indexOf('', 99): 12
 lastIndexOf('o'): 8
 lastIndexOf('o', 5): 4
 lastIndexOf('l'): 10
+lastIndexOf, longer than the string: -1
+lastIndexOf(''): 2
 includes('World'): true
 includes('world'): false
 includes('Hello', 1): false

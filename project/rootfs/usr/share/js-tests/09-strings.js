@@ -21,6 +21,8 @@ show("indexOf('', 99)", s.indexOf("", 99));
 show("lastIndexOf('o')", s.lastIndexOf("o"));
 show("lastIndexOf('o', 5)", s.lastIndexOf("o", 5));
 show("lastIndexOf('l')", s.lastIndexOf("l"));
+show("lastIndexOf, longer than the string", "ab".lastIndexOf("abc"));
+show("lastIndexOf('')", "ab".lastIndexOf(""));
 show("includes('World')", s.includes("World"));
 show("includes('world')", s.includes("world"));
 show("includes('Hello', 1)", s.includes("Hello", 1));

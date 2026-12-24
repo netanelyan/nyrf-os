@@ -293,7 +293,10 @@ NATIVE(string_index_of)
         pos = d != d ? (double)len : js_trunc(d);
         const uint32_t start = clamp(pos, len);
         const uint32_t sb    = js_str_byte_at(rt, s, start);
-        for (int64_t i = (int64_t)(sb + n->len <= s->len ? sb : (s->len >= n->len ? s->len - n->len : -1)); i >= 0; i--) {
+        /* As int64_t on each side: a bare -1 here would become the other
+         * arm's uint32_t, 4294967295, and the loop would start 4 GiB on. */
+        const int64_t last = (int64_t)s->len - (int64_t)n->len;
+        for (int64_t i = (int64_t)sb < last ? (int64_t)sb : last; i >= 0; i--) {
             if (memcmp(p + i, q, n->len) == 0) {
                 return js_number(js_str_index16(rt, s, (uint32_t)i));
             }
