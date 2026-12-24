@@ -24,6 +24,7 @@ between it and its recovery partition, as entries 7 and 8:
 Then, one QEMU session after another, as a person would:
 
     1. the menu, opened with a key (a screenshot); Windows started from it,
+       then nyrf in safe mode from it,
        which returns; nyrf started; the home is the partition, and a file
        is written to it
     2. the file is there after a reboot; update fetches dist-b over HTTP from
@@ -231,12 +232,12 @@ def main():
     s.step("key:spc")
     time.sleep(1.5)
     s.step("shot:menu")
-    s.step("key:2")
+    s.step("key:3")  # 1 nyrf, 2 nyrf in safe mode, 3 Windows Boot Manager
     s.step("next:[fake]")
     s.step("next:returned")
     time.sleep(1.0)
     s.step("shot:menu-after-windows")
-    s.step("key:1")
+    s.step("key:2")  # nyrf, in safe mode: the rest of this section runs on it
     s.step("prompt")
     disks = cmd(s, "disks")
     status = cmd(s, "update status")
@@ -246,6 +247,8 @@ def main():
     check("the menu lists Windows, systemd-boot and Fedora",
           all(x in log for x in ("Windows Boot Manager", "systemd-boot", "Linux (fedora)")))
     check("Windows' loader was started from the menu, and came back", "[fake]" in log and "returned" in log)
+    check("safe mode is in the menu, and booted from it, says so",
+          "safe mode" in log and "safe mode: one CPU" in log)
     check("the home is the nyrf-home partition", "nyrf-home (disk 0, partition 8)" in df)
     check("/system is nyrf-system, writable", "/system" in disks and "read-only" not in disks)
     check("slot a runs %s" % version["a"], "slot a" in status and version["a"] in status)
