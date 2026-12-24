@@ -6,7 +6,12 @@
  * chats start with, and the API key. Everything applies at once but the
  * screen's size, which the boot loader sets as nyrf starts. The terminal's settings are carried out by the shell's
  * own task, at its next flush (term_request_theme), since the terminal is
- * the shell's. */
+ * the shell's.
+ *
+ * In Facet (DESIGN.md): the sections down the left as rows with diamond
+ * markers, each page's choices as chamfered cards, the accent swatches as
+ * diamonds - Facet's own teal first, its default - with a field for any
+ * other colour, as #rrggbb. */
 
 #include "widgets.h"
 
@@ -28,7 +33,8 @@ int ui_magnify = 1, ui_animate = 1;
 static int display_w, display_h; /* the size asked for from the next start; 0: none */
 static int display_scale = 1;    /* and the scale: 2 draws everything twice the size */
 
-static const uint32_t accents[] = { 0x7c9cff, 0xb58cff, 0xff7ab6, 0xff6b6b, 0xffa94d, 0x4fd18b, 0x3cc8d8 };
+/* Facet's facet first (the default), then a few that sit with its inks. */
+static const uint32_t accents[] = { 0x3ad1c4, 0x9b86ff, 0x6fa8ff, 0xff7ab6, 0xff7a59, 0xf4c152, 0x5fd38d };
 #define ACCENTS ((int)(sizeof(accents) / sizeof(accents[0])))
 
 static const struct {
@@ -49,8 +55,10 @@ static const char *const claude_efforts[][2] = { { "", "Default" }, { "low", "Lo
                                                  { "high", "High" }, { "xhigh", "Extra high" }, { "max", "Max" } };
 
 typedef struct {
-    int page;
-    int hover_page;
+    int         page;
+    int         hover_page;
+    textfield_t custom; /* another accent, as #rrggbb */
+    int         custom_focus;
 } set_t;
 
 static set_t *S(window_t *w)
@@ -81,6 +89,12 @@ static rect_t accent_rect(int i)
 {
     const int y = 96 + MODE_H + ((gui_wallpaper_count() + 2) / 3) * 136 + 34;
     return rect_make(SIDEBAR_W + 32 + i * 40, y, 28, 28);
+}
+
+static rect_t custom_rect(void)
+{
+    const rect_t a = accent_rect(ACCENTS);
+    return rect_make(a.x + 12, a.y, 120, 28);
 }
 
 static rect_t theme_rect(int i)
@@ -145,6 +159,9 @@ static void heading(canvas_t *c, const char *title, const char *sub)
     text_draw(c, face_regular, 13, SIDEBAR_W + 32, 68, GFX_RGB(UI_TEXT3), sub);
 }
 
+static textfield_t *s_custom; /* the window's, while it draws */
+static int          s_custom_focus;
+
 static void draw_appearance(canvas_t *c)
 {
     heading(c, "Appearance", "Dark or light, the wallpaper, and the colour that marks what is chosen.");
@@ -153,17 +170,17 @@ static void draw_appearance(canvas_t *c)
         const rect_t r  = mode_rect(i);
         const int    on = i == ui_light;
         const uint32_t bg = i ? 0xf5f6f9 : 0x17181d, bar = i ? 0xe7e8ee : 0x202127, ink = i ? 0x1b1d24 : 0xeceef4;
-        gfx_rrect(c, r.x, r.y, r.w, r.h, 10, GFX_RGB(bg));
-        gfx_rrect(c, r.x + 10, r.y + 10, 52, 38, 6, GFX_RGB(bar));
+        gfx_chamfer(c, r.x, r.y, r.w, r.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(bg));
+        gfx_chamfer(c, r.x + 10, r.y + 10, 52, 38, FACET_BUTTON, CORNERS_ALL, GFX_RGB(bar));
         gfx_fill(c, r.x + 16, r.y + 20, 32, 3, GFX_RGB(ink));
         gfx_fill(c, r.x + 16, r.y + 28, 24, 3, gfx_rgba(ink, 120));
         gfx_fill(c, r.x + 16, r.y + 36, 28, 3, gfx_rgba(ink, 120));
         text_draw(c, on ? face_bold : face_regular, 13, r.x + 74, r.y + 34, GFX_RGB(ink), i ? "Light" : "Dark");
         if (on) {
-            gfx_rrect_stroke(c, r.x - 3, r.y - 3, r.w + 6, r.h + 6, 13, GFX_RGB(ui_accent));
-            gfx_rrect_stroke(c, r.x - 2, r.y - 2, r.w + 4, r.h + 4, 12, GFX_RGB(ui_accent));
+            gfx_chamfer_stroke(c, r.x - 3, r.y - 3, r.w + 6, r.h + 6, FACET_CARD, CORNERS_ALL, GFX_RGB(ui_accent));
+            gfx_chamfer_stroke(c, r.x - 2, r.y - 2, r.w + 4, r.h + 4, FACET_CARD, CORNERS_ALL, GFX_RGB(ui_accent));
         } else {
-            gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 10, gfx_rgba(UI_INK, 30));
+            gfx_chamfer_stroke(c, r.x, r.y, r.w, r.h, FACET_BUTTON, CORNERS_ALL, gfx_rgba(UI_INK, 30));
         }
     }
     ui_section(c, SIDEBAR_W + 32, thumb_rect(0).y - 12, "WALLPAPER");
@@ -172,13 +189,13 @@ static void draw_appearance(canvas_t *c)
         const surface_t *t = gui_wallpaper_thumb(i);
         const int        on = i == gui_wallpaper_current();
         if (t != NULL) {
-            gfx_blit_rounded(c, r.x, r.y, t, r.w, r.h, 10, CORNERS_ALL, 255);
+            gfx_blit_chamfered(c, r.x, r.y, t, r.w, r.h, FACET_BUTTON, CORNERS_ALL, 255);
         }
         if (on) {
-            gfx_rrect_stroke(c, r.x - 3, r.y - 3, r.w + 6, r.h + 6, 13, GFX_RGB(ui_accent));
-            gfx_rrect_stroke(c, r.x - 2, r.y - 2, r.w + 4, r.h + 4, 12, GFX_RGB(ui_accent));
+            gfx_chamfer_stroke(c, r.x - 3, r.y - 3, r.w + 6, r.h + 6, FACET_CARD, CORNERS_ALL, GFX_RGB(ui_accent));
+            gfx_chamfer_stroke(c, r.x - 2, r.y - 2, r.w + 4, r.h + 4, FACET_CARD, CORNERS_ALL, GFX_RGB(ui_accent));
         } else {
-            gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 10, gfx_rgba(UI_INK, 30));
+            gfx_chamfer_stroke(c, r.x, r.y, r.w, r.h, FACET_BUTTON, CORNERS_ALL, gfx_rgba(UI_INK, 30));
         }
         char name[24];
         ksnprintf(name, sizeof(name), "%s", gui_wallpaper_name(i));
@@ -187,14 +204,29 @@ static void draw_appearance(canvas_t *c)
                            GFX_RGB(on ? UI_TEXT : UI_TEXT2), name);
     }
     ui_section(c, SIDEBAR_W + 32, accent_rect(0).y - 12, "ACCENT COLOUR");
+    int known = 0;
     for (int i = 0; i < ACCENTS; i++) {
         const rect_t r = accent_rect(i);
+        /* A diamond each; the chosen one ringed by a second, in text-1. */
         if (accents[i] == ui_accent) {
-            gfx_circle(c, FX(r.x + 14), FX(r.y + 14), FX(16), 0xFFFFFFFFu);
-            gfx_circle(c, FX(r.x + 14), FX(r.y + 14), FX(14), GFX_RGB(UI_WINDOW));
+            gfx_diamond_stroke(c, r.x + 14, r.y + 14, 16, GFX_RGB(UI_TEXT));
+            known = 1;
         }
-        gfx_circle(c, FX(r.x + 14), FX(r.y + 14), FX(11), GFX_RGB(accents[i]));
+        gfx_diamond(c, r.x + 14, r.y + 14, 12, GFX_RGB(accents[i]));
     }
+    /* Any other colour: typed as #rrggbb, Enter applies it. */
+    const rect_t f  = custom_rect();
+    const int    on = s_custom_focus;
+    gfx_chamfer(c, f.x, f.y, f.w, f.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_FIELD));
+    gfx_chamfer_stroke(c, f.x, f.y, f.w, f.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(on || !known ? ui_accent : UI_LINE));
+    if (on) {
+        gfx_fill(c, f.x + 1, f.y + FACET_BUTTON, 2, f.h - 2 * FACET_BUTTON, GFX_RGB(ui_accent));
+    }
+    gfx_diamond(c, f.x + 16, f.y + 14, 6, GFX_RGB(ui_accent));
+    if (s_custom != NULL) {
+        tf_draw(c, s_custom, rect_make(f.x + 30, f.y, f.w - 36, f.h), "#rrggbb", on);
+    }
+    text_draw(c, face_regular, 12, f.x + f.w + 12, f.y + 19, GFX_RGB(UI_TEXT3), on ? "Enter applies it" : "Your own");
 }
 
 static void draw_terminal(canvas_t *c)
@@ -205,14 +237,14 @@ static void draw_terminal(canvas_t *c)
         const theme_t *t  = theme_list[i];
         const rect_t   r  = theme_rect(i);
         const int      on = t == cur;
-        gfx_rrect(c, r.x, r.y, r.w, r.h, 10, GFX_RGB(t->bg));
-        gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 10, on ? GFX_RGB(ui_accent) : gfx_rgba(UI_INK, 26));
+        gfx_chamfer(c, r.x, r.y, r.w, r.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(t->bg));
+        gfx_chamfer_stroke(c, r.x, r.y, r.w, r.h, FACET_BUTTON, CORNERS_ALL, on ? GFX_RGB(ui_accent) : gfx_rgba(UI_INK, 26));
         if (on) {
-            gfx_rrect_stroke(c, r.x + 1, r.y + 1, r.w - 2, r.h - 2, 9, GFX_RGB(ui_accent));
+            gfx_chamfer_stroke(c, r.x + 1, r.y + 1, r.w - 2, r.h - 2, FACET_BUTTON, CORNERS_ALL, GFX_RGB(ui_accent));
         }
         text_draw_ex(c, face_bold, 12, r.x + 12, r.y + 21, GFX_RGB(t->fg), t->name, 0, r.w - 24);
         for (int k = 0; k < 6; k++) {
-            gfx_rrect(c, r.x + 12 + k * 16, r.y + 30, 12, 10, 3, GFX_RGB(t->ansi[1 + k]));
+            gfx_chamfer(c, r.x + 12 + k * 16, r.y + 30, 12, 10, FACET_CHIP, CORNERS_ALL, GFX_RGB(t->ansi[1 + k]));
         }
     }
     ui_section(c, SIDEBAR_W + 32, font_rect(0).y - 12, "TEXT SIZE");
@@ -298,7 +330,7 @@ static void draw_display(canvas_t *c)
         const int big = nw >= 2048;
         ui_button(c, scale_rect(rows, i), i ? "200%" : "100%", (i ? 2 : 1) == (big ? display_scale : 1), 0);
         if (i == 1 && !big) {
-            gfx_rrect(c, scale_rect(rows, 1).x, scale_rect(rows, 1).y, 120, 36, 8, gfx_rgba(UI_WINDOW, 150));
+            gfx_chamfer(c, scale_rect(rows, 1).x, scale_rect(rows, 1).y, 120, 36, FACET_BUTTON, CORNERS_ALL, gfx_rgba(UI_WINDOW, 150));
         }
     }
     const int pending = !is_now(nw, nh) || (nw >= 2048 ? display_scale : 1) != gui_scale();
@@ -349,11 +381,30 @@ static void s_draw(window_t *w, canvas_t *c)
         return;
     }
     gfx_fill(c, 0, 0, w->content->w, w->content->h, GFX_RGB(UI_WINDOW));
-    ui_sidebar(c, rect_make(0, 0, SIDEBAR_W, w->content->h));
+    gfx_fill(c, 0, 0, SIDEBAR_W, w->content->h, GFX_RGB(UI_BAR));
+    gfx_fill(c, SIDEBAR_W - 1, 0, 1, w->content->h, GFX_RGB(UI_LINE));
     ui_section(c, 20, 30, "SETTINGS");
+    text_metrics_t m;
+    text_metrics(face_regular, 13, &m);
     for (int i = 0; i < PAGES; i++) {
-        ui_sidebar_item(c, page_rect(i), pages[i].icon, pages[i].label, i == s->page, i == s->hover_page);
+        /* A Facet row: a diamond marks each section, filled for the open one. */
+        const rect_t r = rect_make(0, page_rect(i).y, SIDEBAR_W - 1, page_rect(i).h);
+        const int    on = i == s->page;
+        if (on) {
+            gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(UI_HOVER));
+            gfx_fill(c, r.x, r.y, 3, r.h, GFX_RGB(ui_accent));
+            gfx_diamond(c, 24, r.y + r.h / 2, 4, GFX_RGB(ui_accent));
+        } else {
+            if (i == s->hover_page) {
+                gfx_fill(c, r.x, r.y, r.w, r.h, GFX_RGB(UI_CARD));
+            }
+            gfx_diamond_stroke(c, 24, r.y + r.h / 2, 3, GFX_RGB(UI_TEXT3));
+        }
+        text_draw(c, on ? face_bold : face_regular, 13, 40, r.y + (r.h + m.cap) / 2, GFX_RGB(on ? UI_TEXT : UI_TEXT2),
+                  pages[i].label);
     }
+    s_custom       = &s->custom;
+    s_custom_focus = s->custom_focus && gui_focused(w);
     if (s->page == 0) {
         draw_appearance(c);
     } else if (s->page == 1) {
@@ -484,11 +535,61 @@ void settings_save(void)
 
 static void s_event_inner(window_t *w, const gui_event_t *e);
 
+static int hexdigit(int ch)
+{
+    return ch >= '0' && ch <= '9' ? ch - '0' : (ch | 0x20) >= 'a' && (ch | 0x20) <= 'f' ? (ch | 0x20) - 'a' + 10 : -1;
+}
+
+static void set_accent(uint32_t rgb)
+{
+    ui_accent = rgb;
+    gui_damage(rect_make(0, 0, 1 << 14, 1 << 14)); /* everything marks with it */
+    for (window_t *o = win_bottom; o != NULL; o = o->next) {
+        gui_redraw(o);
+    }
+}
+
 static void s_event(window_t *w, const gui_event_t *e)
 {
+    set_t *s = S(w);
+    if (s != NULL && e->type == GUI_KEY && s->custom_focus) {
+        const int r = tf_key(&s->custom, e);
+        if (r == TF_ENTER) {
+            /* #rrggbb, or rrggbb: six hex digits make a colour. */
+            const char *t = tf_text(&s->custom);
+            t += t[0] == '#';
+            uint32_t v = 0;
+            int      n = 0;
+            for (; t[n] != '\0' && hexdigit(t[n]) >= 0; n++) {
+                v = v << 4 | (uint32_t)hexdigit(t[n]);
+            }
+            if (n == 6 && t[n] == '\0') {
+                set_accent(v);
+                settings_save();
+                s->custom_focus = 0;
+            }
+        } else if (r == TF_ESCAPE) {
+            s->custom_focus = 0;
+        }
+        gui_redraw(w);
+        return;
+    }
+    if (s != NULL && e->type == GUI_MOUSE_DOWN) {
+        s->custom_focus = s->page == 0 && rect_contains(custom_rect(), e->x, e->y);
+        if (s->custom_focus) {
+            char hex6[8];
+            ksnprintf(hex6, sizeof(hex6), "#%06x", (unsigned)ui_accent);
+            if (tf_text(&s->custom)[0] == '\0') {
+                tf_set(&s->custom, hex6);
+            }
+            gui_redraw(w);
+            return;
+        }
+    }
     s_event_inner(w, e);
     if (e->type == GUI_MOUSE_DOWN) {
         settings_save();
+        gui_redraw(w);
     }
 }
 
@@ -539,11 +640,7 @@ static void s_event_inner(window_t *w, const gui_event_t *e)
         }
         for (int i = 0; i < ACCENTS; i++) {
             if (rect_contains(accent_rect(i), e->x, e->y)) {
-                ui_accent = accents[i];
-                gui_damage(rect_make(0, 0, 1 << 14, 1 << 14)); /* everything marks with it */
-                for (window_t *o = win_bottom; o != NULL; o = o->next) {
-                    gui_redraw(o);
-                }
+                set_accent(accents[i]);
                 return;
             }
         }
@@ -643,11 +740,15 @@ static void s_open(window_t *w)
     w->priv = kzalloc(sizeof(set_t));
     if (w->priv != NULL) {
         S(w)->hover_page = -1;
+        tf_init(&S(w)->custom, 0, 7);
     }
 }
 
 static void s_close(window_t *w)
 {
+    if (w->priv != NULL) {
+        tf_free(&S(w)->custom);
+    }
     kfree(w->priv);
     w->priv = NULL;
 }

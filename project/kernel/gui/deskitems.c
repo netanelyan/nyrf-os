@@ -8,7 +8,7 @@
  * or Enter opens (a folder in Files, a file as `open` would), a drag moves
  * an item to another cell and the cell is remembered in
  * ~/.config/desktop-items; a drag from an empty place selects with a band.
- * Delete moves to the Trash (Files' own, ~/.trash), F2 renames in place,
+ * Delete moves to the Trash (Files' own, ~/.Trash), F2 renames in place,
  * the arrows move the selection. The right button gives the menu of an
  * item, or of the desktop: new folder or file, a terminal there, Files
  * there, the wallpaper.
@@ -31,7 +31,7 @@
 #define ICON       48
 #define MAX_ITEMS  64
 #define DESK       NYSH_HOME "/Desktop"
-#define TRASH      NYSH_HOME "/.trash"
+#define TRASH      NYSH_HOME "/.Trash"
 #define PLACES     NYSH_HOME "/.config/desktop-items"
 
 typedef struct {

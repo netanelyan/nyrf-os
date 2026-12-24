@@ -321,10 +321,10 @@ static void draw_alarms(window_t *w, canvas_t *c, ck_t *k)
             const rect_t up = spin_rect(w, m, 1), dn = spin_rect(w, m, 0);
             const int    hu = k->hover == (m ? H_MIN_UP : H_HOUR_UP), hd = k->hover == (m ? H_MIN_DOWN : H_HOUR_DOWN);
             if (hu) {
-                gfx_rrect(c, up.x, up.y, up.w, up.h, 8, GFX_RGB(UI_HOVER));
+                gfx_chamfer(c, up.x, up.y, up.w, up.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_HOVER));
             }
             if (hd) {
-                gfx_rrect(c, dn.x, dn.y, dn.w, dn.h, 8, GFX_RGB(UI_HOVER));
+                gfx_chamfer(c, dn.x, dn.y, dn.w, dn.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_HOVER));
             }
             chevron(c, up.x + up.w / 2, up.y + up.h / 2, 1, GFX_RGB(UI_TEXT2));
             chevron(c, dn.x + dn.w / 2, dn.y + dn.h / 2, 0, GFX_RGB(UI_TEXT2));
@@ -339,8 +339,8 @@ static void draw_alarms(window_t *w, canvas_t *c, ck_t *k)
             text_draw_centered(c, face_bold, 13, r.x + r.w / 2, r.y + r.h / 2 + 5, on ? GFX_RGB(0xFFFFFF) : GFX_RGB(UI_TEXT2), d1[d]);
         }
         const rect_t l = label_rect(w);
-        gfx_rrect(c, l.x, l.y, l.w, l.h, 8, GFX_RGB(UI_FIELD));
-        gfx_rrect_stroke(c, l.x, l.y, l.w, l.h, 8, k->typing ? GFX_RGB(ui_accent) : gfx_rgba(UI_INK, 40));
+        gfx_chamfer(c, l.x, l.y, l.w, l.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_FIELD));
+        gfx_chamfer_stroke(c, l.x, l.y, l.w, l.h, FACET_BUTTON, CORNERS_ALL, k->typing ? GFX_RGB(ui_accent) : gfx_rgba(UI_INK, 40));
         const int tw = k->e.label[0] != '\0' ? text_draw(c, face_regular, 14, l.x + 12, l.y + 23, GFX_RGB(UI_TEXT), k->e.label)
                                              : (text_draw(c, face_regular, 14, l.x + 12, l.y + 23, GFX_RGB(UI_TEXT3), "Label"), 0);
         if (k->typing) {
@@ -363,7 +363,7 @@ static void draw_alarms(window_t *w, canvas_t *c, ck_t *k)
         const rect_t   r = row_rect(w, i);
         ui_card(c, r);
         if (k->hover == H_ROW + i || k->hover == H_DELETE + i || k->hover == H_TOGGLE + i) {
-            gfx_rrect(c, r.x, r.y, r.w, r.h, 12, gfx_rgba(UI_INK, 14));
+            gfx_chamfer(c, r.x, r.y, r.w, r.h, FACET_CARD, CORNERS_ALL, gfx_rgba(UI_INK, 14));
         }
         char t[8], d[48];
         ksnprintf(t, sizeof(t), "%02d:%02d", a->hour, a->minute);
@@ -376,7 +376,7 @@ static void draw_alarms(window_t *w, canvas_t *c, ck_t *k)
         if (k->hover == H_ROW + i || k->hover == H_DELETE + i || k->hover == H_TOGGLE + i) {
             const rect_t x = delete_rect(w, i);
             if (k->hover == H_DELETE + i) {
-                gfx_rrect(c, x.x, x.y, x.w, x.h, 8, GFX_RGB(UI_HOVER));
+                gfx_chamfer(c, x.x, x.y, x.w, x.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_HOVER));
             }
             text_draw_centered(c, face_regular, 18, x.x + x.w / 2, x.y + x.h / 2 + 6, GFX_RGB(UI_TEXT3), "\xC3\x97");
         }
@@ -412,7 +412,7 @@ static void draw_timer(window_t *w, canvas_t *c, ck_t *k)
         for (int i = 0; i < 6; i++) {
             const rect_t p  = preset_rect(w, i);
             const int    on = k->set_ms == (uint64_t)presets[i] * 60000;
-            gfx_rrect(c, p.x, p.y, p.w, p.h, 15, on ? GFX_RGB(ui_accent) : GFX_RGB(UI_HOVER));
+            gfx_chamfer(c, p.x, p.y, p.w, p.h, FACET_CARD, CORNERS_ALL, on ? GFX_RGB(ui_accent) : GFX_RGB(UI_HOVER));
             char m[8];
             ksnprintf(m, sizeof(m), "%d min", presets[i]);
             text_draw_centered(c, face_bold, 12, p.x + p.w / 2, p.y + 20, on ? GFX_RGB(0xFFFFFF) : GFX_RGB(UI_TEXT), m);
@@ -468,12 +468,12 @@ static void w_draw(window_t *w, canvas_t *c)
     text_draw_right(c, face_regular, 11, cw - 24, 100, GFX_RGB(UI_TEXT3), "TIME ZONE");
     for (int up = 0; up < 2; up++) {
         const rect_t b = zone_btn(w, up);
-        gfx_rrect(c, b.x, b.y, b.w, b.h, 7, GFX_RGB(k->hover == (up ? H_ZONE_UP : H_ZONE_DOWN) ? UI_HOVER : UI_CARD));
+        gfx_chamfer(c, b.x, b.y, b.w, b.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(k->hover == (up ? H_ZONE_UP : H_ZONE_DOWN) ? UI_HOVER : UI_CARD));
         text_draw_centered(c, face_bold, 16, b.x + b.w / 2, b.y + b.h / 2 + 6, GFX_RGB(UI_TEXT), up ? "+" : "\xE2\x88\x92");
     }
     if (alarms_ringing()) {
         const rect_t rr = ring_rect(w);
-        gfx_rrect(c, rr.x, rr.y, rr.w, rr.h, 13, GFX_RGB(ui_accent));
+        gfx_chamfer(c, rr.x, rr.y, rr.w, rr.h, FACET_CARD, CORNERS_ALL, GFX_RGB(ui_accent));
         char line[96];
         ksnprintf(line, sizeof(line), "Ringing: %s  \xC2\xB7  Stop", alarms_ringing_what());
         text_draw_ex(c, face_bold, 12, rr.x + 14, rr.y + 18, GFX_RGB(0xFFFFFF), line, 0, rr.w - 28);
@@ -483,11 +483,11 @@ static void w_draw(window_t *w, canvas_t *c)
     /* The three, as a segmented control. */
     static const char *const names[] = { "Alarms", "Timer", "Stopwatch" };
     const rect_t             all     = rect_make(tab_rect(w, 0).x, TABS_Y, 3 * tab_rect(w, 0).w, 34);
-    gfx_rrect(c, all.x, all.y, all.w, all.h, 9, GFX_RGB(UI_HOVER));
+    gfx_chamfer(c, all.x, all.y, all.w, all.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_HOVER));
     for (int i = 0; i < 3; i++) {
         const rect_t r = tab_rect(w, i);
         if (i == k->tab) {
-            gfx_rrect(c, r.x + 3, r.y + 3, r.w - 6, r.h - 6, 7, GFX_RGB(UI_RAISED));
+            gfx_chamfer(c, r.x + 3, r.y + 3, r.w - 6, r.h - 6, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_RAISED));
         }
         text_draw_centered(c, i == k->tab ? face_bold : face_regular, 13, r.x + r.w / 2, r.y + 22,
                            GFX_RGB(i == k->tab ? UI_TEXT : UI_TEXT2), names[i]);
