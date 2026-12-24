@@ -1267,6 +1267,15 @@ void desktop_prepare(void)
         rail_bg_make();
         desktop_rail_damage();
     }
+    /* The items' names and selection are drawn in the light's and the
+     * accent's colours: the layer again when either changes. */
+    static int      base_light = -1;
+    static uint32_t base_accent;
+    if (base_light != ui_light || base_accent != ui_accent) {
+        base_light  = ui_light;
+        base_accent = ui_accent;
+        base_all();
+    }
     base_rebuild();
 }
 

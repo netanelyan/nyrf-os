@@ -658,6 +658,15 @@ static int item_at(int x, int y)
     return -1;
 }
 
+void deskitems_leave(void)
+{
+    if (hover >= 0) {
+        const int old = hover;
+        hover         = -1;
+        changed(old);
+    }
+}
+
 int deskitems_dragging(void)
 {
     return drag_on || band_on || press_item >= 0;

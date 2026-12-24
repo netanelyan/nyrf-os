@@ -687,10 +687,13 @@ static void mouse(const input_event_t *ev)
         return;
     }
     if (desktop_mouse(x, y, now, down, up, wheel)) {
+        deskitems_leave();
         return;
     }
     if (!wm_mouse(x, y, now, down, up, wheel, click_count)) {
         deskitems_mouse(x, y, now, down, up, click_count); /* nothing there but the desktop */
+    } else {
+        deskitems_leave();
     }
 }
 

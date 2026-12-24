@@ -85,6 +85,7 @@ void deskitems_paint(canvas_t *c);     /* into the layer under the windows */
 void deskitems_paint_above(canvas_t *c); /* what a drag carries, over them */
 int  deskitems_mouse(int x, int y, uint8_t buttons, uint8_t down, uint8_t up, int clicks);
 int  deskitems_dragging(void);
+void deskitems_leave(void);            /* the pointer is over something else */
 int  deskitems_key(const input_event_t *ev);
 void deskitems_menu(int x, int y);
 void deskitems_poll(void);             /* now and then: ~/Desktop looked at again */
