@@ -113,11 +113,15 @@ static void take(char c)
     }
 }
 
+/* Eight bytes per interrupts-off section: each goes through the escape
+ * state machine, a few dozen instructions, and a section of 64 was the
+ * longest in the kernel (2.2 us under make check's one instruction per
+ * nanosecond, against 0.2 us before the log; 0.3 us with eight). */
 static void tap(const char *s, size_t n)
 {
     for (size_t i = 0; i < n;) {
         const uint64_t flags = irq_save();
-        for (size_t k = 0; k < 64 && i < n; k++, i++) {
+        for (size_t k = 0; k < 8 && i < n; k++, i++) {
             take(s[i]);
         }
         irq_restore(flags);

@@ -24,8 +24,9 @@
  *
  * Polling. The device's interrupt line is a GPIO pin of the chipset, and
  * without the GPIO controller's driver it cannot be read, so the input
- * register is read 125 times a second instead. A device with nothing to
- * say answers a length of 0 (or 0xFFFF, ELAN's); one that answers its last
+ * register is read 125 times a second instead (50 when nobody has touched
+ * it for two seconds). A device with nothing to say answers a length of 0
+ * (or 0xFFFF, ELAN's); one that answers its last
  * report again is caught by touchpad.c, since two real reports differ in
  * their scan time. How the device answers is counted and logged for the
  * first minute - polls, empty answers, repeats, reports - so a boot log
@@ -46,7 +47,8 @@
 #include <kernel/timer.h>
 
 #define HINTS_MAX 16
-#define POLL_MS   8
+#define POLL_MS      8  /* 125 times a second while it is touched */
+#define POLL_IDLE_MS 20 /* 50 when it has not been for two seconds */
 
 typedef struct {
     char     hid[40];   /* the names its _HID is given: "ELAN0794" */
@@ -605,6 +607,7 @@ static void task(void *arg)
     }
     uint64_t       next_report = timer_now_ns() + 5000000000ULL;
     int            reports     = 0, failing = 0;
+    uint64_t       last_touch  = 0; /* when the last report came: idle, it is looked at less often */
     for (;;) {
         th.polls++;
         const int rc = i2c_xfer(th.bus, th.addr, NULL, 0, th.in, th.max_input);
@@ -620,6 +623,7 @@ static void task(void *arg)
                 th.empty++;
             } else {
                 touchpad_report(&th.tp, th.in + 2, len - 2, timer_now_ns());
+                last_touch = timer_now_ns();
             }
         }
         if (reports < 6 && timer_now_ns() >= next_report) {
@@ -629,7 +633,7 @@ static void task(void *arg)
             next_report = timer_now_ns() + 10000000000ULL;
             reports++;
         }
-        nap_ms(failing >= 50 ? 1000 : POLL_MS);
+        nap_ms(failing >= 50 ? 1000 : timer_now_ns() - last_touch < 2000000000ULL ? POLL_MS : POLL_IDLE_MS);
     }
 }
 

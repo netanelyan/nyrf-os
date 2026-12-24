@@ -288,9 +288,13 @@ int i2c_xfer(i2c_bus_t *b, uint8_t addr, const uint8_t *w, size_t wlen, uint8_t 
             disable(b);
             return I2C_ETIMEOUT;
         }
-        /* A byte takes 90 us at 100 kHz: spin a little, then sleep. */
+        /* A byte takes 90 us at 100 kHz and 23 at 400. With more than a
+         * couple still to go, the bus is left to it for a tick: the
+         * touchpad's task polls 125 times a second, and spinning through
+         * each read would take a tenth of the CPU the kernel runs on. */
         idle = progress ? 0 : idle + 1;
-        if (idle > 200) {
+        const size_t left = (wlen - wi) + (rlen - ri);
+        if (!progress && (left > 2 || idle > 200)) {
             nap_ms(1);
         } else if (!progress) {
             __asm__ __volatile__("pause");
