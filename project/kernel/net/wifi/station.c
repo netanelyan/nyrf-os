@@ -12,7 +12,7 @@
  *
  *   scanning     each channel in turn, 2.4 GHz 1-13 and 5 GHz's channels
  *                without radar rules (36-48, 149-165). On 1-11 a probe
- *                request goes out and the answers are given 50 ms; the
+ *                request goes out and the answers are given 60 ms; the
  *                rest are listened to for a beacon interval and a bit, as
  *                a radio that does not know which country it is in must.
  *   joining      Open System authentication, then association with our
@@ -709,7 +709,7 @@ static int scan(const char *ssid)
                     station_tx(o, frame_probe_req(o, sta.mac, ssid, band, ch[i]));
                 }
             }
-            whole = wait_for(NULL, active ? 50 : 110) >= 0;
+            whole = wait_for(NULL, active ? 60 : 110) >= 0;
         }
     }
     if (joined) {
