@@ -12,6 +12,8 @@ Each STEP is one action, in order:
                     (QEMU's sendkey names: ret, esc, tab, ctrl-t, alt-tab,
                     shift-a, f5, up, down, spc, backspace ...)
     keys:TEXT       TEXT typed on the PS/2 keyboard, a character at a time
+    keydown:NAME    a key pressed and held (QMP qcodes: w, up, shift, spc, 1 ...;
+    keyup:NAME      a+b for several at once), and let go
     abs:X,Y         the pointer to X,Y on the screen, in pixels
     btn:B,down|up   a mouse button: left, right or middle
     click:X,Y       move there, press and release the left button
@@ -229,6 +231,13 @@ class Session:
             for ch in arg:
                 self.hmp.cmd("sendkey " + keyname(ch))
                 time.sleep(0.02)
+        elif kind in ("keydown", "keyup"):
+            # held, not tapped: QMP's input events carry the press and the
+            # release separately, so a throttle can be held down for a while
+            for name in arg.split("+"):
+                self.qmp.call("input-send-event", events=[
+                    {"type": "key", "data": {"down": kind == "keydown",
+                                             "key": {"type": "qcode", "data": name}}}])
         elif kind == "abs":
             x, y = (int(v) for v in arg.split(","))
             self.move(x, y)
