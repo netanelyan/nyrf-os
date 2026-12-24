@@ -144,7 +144,9 @@ class Session:
             cmd += ["-drive", "file=%s,format=raw,if=none,id=home" % os.path.abspath(a.home),
                     "-device", "ide-hd,drive=home,bus=ide.1"]
         if a.net:
-            cmd += ["-nic", "user,model=e1000,hostfwd=tcp::%d-:8080" % a.net_port]
+            port = a.net_port or free_port()
+            print("net: the guest's port 8080 is the host's %d" % port)
+            cmd += ["-nic", "user,model=%s,hostfwd=tcp::%d-:8080" % (a.nic, port)]
         else:
             cmd += ["-net", "none"]
         if a.audio:
@@ -284,7 +286,8 @@ def main():
     ap.add_argument("--mem", default="1G")
     ap.add_argument("--smp", type=int, default=4)
     ap.add_argument("--net", action="store_true", help="user-mode network on an e1000")
-    ap.add_argument("--net-port", type=int, default=8080)
+    ap.add_argument("--net-port", type=int, default=0, help="host port for the guest's 8080 (default: a free one)")
+    ap.add_argument("--nic", default="e1000", help="QEMU's network card model for --net")
     ap.add_argument("--audio", action="store_true")
     ap.add_argument("--extra", default="", help="more QEMU arguments, space separated")
     ap.add_argument("--out", default=os.path.join(PROJECT, "build", "drive"))
