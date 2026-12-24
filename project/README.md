@@ -1284,11 +1284,14 @@ frame up, with no code taken from anywhere.
     Ethernet port of most laptops (see [real hardware](#real-hardware-a-laptop)).
   - USB network devices ([`usbnet.c`](kernel/dev/usbnet.c)): a phone
     tethering over RNDIS or CDC-NCM, a dongle over CDC-ECM.
+  - Wi-Fi ([`kernel/net/wifi/`](kernel/net/wifi/)): a radio, once joined
+    to a network, is one more card, named `wifi` (see [Wi-Fi](#wi-fi)).
 
   A driver hands its card to the stack with `net_attach()`, and a USB one
   takes it back with `net_detach()` when it is pulled out. The stack uses
-  the first card, in the order they came, that has a link, and moves to
-  another when that one loses its link; a new card or a link that comes
+  the first card, in the order they came, that has a link - a cable or a
+  phone before Wi-Fi, which is used only when neither has one - and moves
+  to another when that one loses its link; a new card or a link that comes
   back means asking DHCP again, since it may be another network. `netinfo`
   lists the cards, which is in use and their links.
 - **The stack** ([`net.c`](kernel/net/net.c)): Ethernet, ARP with a cache,
@@ -1305,7 +1308,8 @@ frame up, with no code taken from anywhere.
 - **TLS 1.3** ([`tls.c`](kernel/net/tls.c)): the client side of RFC 8446,
   with X25519 and TLS_AES_128_GCM_SHA256 or TLS_CHACHA20_POLY1305_SHA256.
   The cryptography is our own ([`kernel/lib/crypto.c`](kernel/lib/crypto.c)):
-  SHA-256/384/512, HMAC, HKDF, X25519, ChaCha20-Poly1305 and AES-128-GCM.
+  SHA-256/384/512, HMAC, HKDF, X25519, ChaCha20-Poly1305 and AES-128-GCM
+  (and, for Wi-Fi, SHA-1 and AES a block at a time, both ways).
   It was checked against the test vectors in RFC 5869, RFC 7748 and
   RFC 8439 and in the GCM specification, and against Python's hashlib.
   Wikipedia, GitHub and DuckDuckGo all load over it.
@@ -1400,6 +1404,145 @@ Underneath, `http_send()` takes any method, the caller's headers and a body
 of any type, and can hand a 2xx answer's body over as it arrives, chunked
 coding undone a byte at a time; the answer's headers stay readable, a
 `Set-Cookie` at a time.
+
+## Wi-Fi
+
+nyrf joins Wi-Fi networks - open ones and WPA2-Personal - with an 802.11
+station of its own, written here from the standard. It is in two halves
+that meet at [`include/kernel/wifi.h`](include/kernel/wifi.h). A radio's
+driver knows its chip: how to wake it, tune a channel, and move raw
+802.11 frames in and out; the laptop's Realtek RTL8852BE has its own
+(kernel/dev/rtw89/). The station, in [`kernel/net/wifi/`](kernel/net/wifi/),
+knows 802.11 and nothing of any chip - so it was made right against a
+simulated radio and simulated access points, in QEMU, before the chip's
+driver ever ran.
+
+**What it does** ([`station.c`](kernel/net/wifi/station.c), one task):
+
+- **Scans** 2.4 GHz channels 1-13 and the 5 GHz ones without radar rules
+  (36-48, 149-165). On 1-11 it sends a probe request and listens 60 ms;
+  elsewhere it only listens, 110 ms, for a beacon, as a radio that does
+  not know which country it is in must. Beacons and probe responses are
+  read for the name, the rates, the channel, the signal and the RSN
+  element ([`frames.c`](kernel/net/wifi/frames.c)), into a table kept
+  strongest first; a network that was not heard on the last round is
+  gone.
+- **Knows what it cannot join, and says so:** WPA3 (SAE),
+  WPA2-Enterprise, TKIP or a TKIP group key, WEP, the first WPA,
+  networks that require protected management frames or admit only
+  802.11n stations. They are listed, marked, and refused with the reason.
+- **Joins**: Open System authentication, association with the access
+  point's rates and, for WPA2, an RSN element asking for PSK and CCMP
+  for both keys; each step tried three times. It joins as an 802.11a/g
+  station - no HT elements - so the access point sends it legacy rates,
+  54 Mb/s at most, and plain data frames; block-ack offers are declined.
+- **WPA2-Personal** ([`eapol.c`](kernel/net/wifi/eapol.c),
+  [`wpa_crypto.c`](kernel/net/wifi/wpa_crypto.c)): the passphrase becomes
+  the PSK by PBKDF2-HMAC-SHA1 (4096 rounds, the SSID as salt), and the
+  four-way handshake makes the PTK with 802.11's PRF, checks every MIC
+  and replay counter, unwraps the group key with AES key wrap, and
+  refuses a message 3 whose RSN element is not the beacon's (a
+  downgrade). Group rekeys are answered. A WPA2 network that goes quiet
+  after our message 2, or sends us away then, did not take the password,
+  and that is what it says: "the password was not accepted".
+- **CCMP in software**, both ways: AES-128 in CCM mode over each frame,
+  its AAD and nonce from the header, a 48-bit packet number, and receive
+  numbers kept per key and per traffic class, so a replayed frame is
+  dropped, as is one with a wrong MIC or one in the clear. The driver
+  never sees a key.
+- **The data path** ([`data.c`](kernel/net/wifi/data.c)): data frames to
+  Ethernet frames and back through LLC/SNAP, EAPOL kept for the
+  supplicant, our own broadcasts that the access point relays back
+  dropped. It is a `nic_t` named `wifi`, so DHCP, DNS, TCP, TLS and the
+  browser use it as they use a cable - which, when there is one, wins.
+- **Stays joined.** The access point must be heard from: after 2 s of
+  nothing it is probed, after 3.5 s it is lost. Lost, or deauthenticated,
+  the station tries the same access point at once, then scans for the
+  network with a growing pause until it is back - unless you left it or
+  turned Wi-Fi off. There is no power saving: the radio always listens.
+- **Remembers networks** in `~/.config/wifi`, the latest joined first,
+  with the PSK rather than the passphrase, and joins the strongest of
+  them by itself - at boot, and every half minute while none is joined.
+  `wifi off` is remembered too.
+
+**Joining one.** In the top bar, the Wi-Fi icon - its arcs lit as strong
+as the signal, hollow when not joined, struck through when off - opens a
+menu: a switch, the networks with their signal and a padlock for those
+with a password, a tick on the one joined, then *Other Network…* for one
+that does not announce its name, and *Wi-Fi Settings…*. Choosing a
+network with a password opens a dialog for it (show or hide it, Join or
+Cancel), which stays until the station has joined or says why not.
+Settings has a Wi-Fi page: the switch, the networks, the remembered ones
+with Forget. In the shell:
+
+```
+wifi                          the radio, the state, the address
+wifi scan                     the networks near, strongest first
+wifi join nyrf-home 'correct horse battery'
+wifi join cafe                an open one, or a remembered one
+wifi leave | on | off | known | forget name
+```
+
+**How it was tested, without a radio.** QEMU has no Wi-Fi device, so
+[`hwsim.c`](kernel/net/wifi/hwsim.c) is a radio whose air is a program
+on the host: QEMU's RTL8139 is given a TCP socket for its network
+(`-netdev stream`), and every 802.11 frame - and the radio's own tune,
+BSSID and power messages - goes over it in an Ethernet frame of type
+0x88B5. It takes the card only when it is QEMU's and the simulator
+answers, so a real RTL8139 is left alone.
+[`tools/wifi_ap_sim.py`](tools/wifi_ap_sim.py) plays four access points
+on that air - nyrf-home (WPA2, 5 GHz), nyrf-open, nyrf-wpa3 (SAE only)
+and a weak Cafe Lumen - heard only while the radio is tuned to their
+channel: beacons, probe responses, authentication, association, the
+authenticator's side of the four-way handshake (message 1 three times,
+then reason 15, as hostapd does), CCMP with replay checks, and a group
+rekey when asked. Behind them is a LAN: ARP, ping, DHCP, DNS and HTTP
+over a small TCP of its own; `--wifi-internet` carries other connections
+and names on to the host's network, as a NAT would. Its cryptography is
+written a second time, independently - AES in pure Python, PBKDF2 and
+HMAC from hashlib - so the two sides agreeing is itself a test.
+`python tools/drive.py --wifi-sim "cmd:wifi scan"` starts one beside a
+session, with steps `sim:deauth`, `sim:rekey`, `sim:quiet:SECONDS` and
+`sim:arp`.
+
+**`make check-wifi`** proves it in two parts:
+
+- **The cryptography**, against the test vectors its standards publish:
+  FIPS 180-4 and RFC 2202 for SHA-1 and HMAC-SHA1, FIPS 197 both ways
+  for AES, 802.11 Annex J's PSKs ("password" on "IEEE" is f42c6fc5…),
+  PRF-512 cases and CCMP frame, RFC 3394 for the key wrap and RFC 3610's
+  first packet for CCM - and a CCMP frame with one bit flipped refused.
+  All 18 hold on the host ([`tools/test/wifi_crypto_test.c`](tools/test/wifi_crypto_test.c))
+  and again in the kernel when a radio first attaches.
+- **The station, end to end** ([`tools/wifitest.py`](tools/wifitest.py)):
+  three boots under the host's hypervisor, 34 checks judged from the
+  shell, the kernel's log and what the access points saw - a scan of all
+  four networks with their security, channel and band; WPA3 refused with
+  its reason; a wrong passphrase refused as such, after the access point
+  saw a bad MIC and gave up; the right one joined with DHCP, ping, DNS
+  and a 19 KiB page over TCP; the PSK and not the passphrase on disk; a
+  group rekey, then a broadcast ARP under the new key answered; a
+  deauthentication and six seconds of silence, each rejoined by itself;
+  leave, an open network, off and on; a reboot that rejoins by itself;
+  and a cable preferred to the radio. **34 of 34 pass.**
+
+**For the real radio**, the driver must: call `wifi_attach()` once its
+chip can tune and send; hand every frame received to `wifi_rx()` -
+beacons and probe responses from every network while scanning, so no
+BSSID filter until `set_bssid()` names one, and broadcast and unicast to
+our address after - as it was on the air, without the FCS, still
+encrypted, with the signal in dBm and the channel it came in on;
+acknowledge unicast frames to our address in hardware; retune in
+`set_channel()` before it returns; and send what `tx()` is given as it
+is, with no keys of its own and nothing encrypted or rewritten but the
+sequence number and duration. Management frames go at a basic rate.
+
+**Not yet:** WPA3 (SAE) and protected management frames; Enterprise;
+TKIP and WEP; 802.11n/ac rates (it joins as a/g); power saving; moving
+between access points of one network while joined (it moves only when
+it loses the one it is on); hidden networks on the channels it only
+listens on; DFS channels; and more than one radio.
+
 ## Real hardware: a laptop
 
 The machine this is meant to run on next is an HP 240 G9: Alder Lake-P, a
@@ -2379,7 +2522,7 @@ a calibration error that a 10 ms window cannot.
 | `kernel/dev/i2c_dw.c`, `i2c_hid.c` | Intel LPSS DesignWare I2C; HID over I2C, the touchpad, found through ACPI |
 | `kernel/dev/hid.c`, `touchpad.c` | HID report descriptors; a precision touchpad's contacts as pointer events |
 | `kernel/shell/cmd_hw.c` | lspci, hwinfo, netinfo, usbnet, dmesg |
-| `tools/test/*.c` | host tests: the RTL8168 against a simulated chip, the HID parser and gestures, the ACPI I2C search |
+| `tools/test/*.c` | host tests: the RTL8168 against a simulated chip, the HID parser and gestures, the ACPI I2C search, WPA2's test vectors |
 | `kernel/gfx/gfx.c`, `raster.c`, `ttf.c` | surfaces and drawing; paths; TrueType and text |
 | `kernel/gfx/png.c`, `kernel/lib/zlib.c` | PNG both ways; inflate (raw, zlib, gzip) and deflate |
 | `kernel/gfx/jpeg.c` | JPEG, baseline and progressive |
@@ -2404,6 +2547,11 @@ a calibration error that a 10 ms window cannot.
 | `kernel/js/*.c`, `include/kernel/js.h` | the JavaScript engine: parser, compiler, VM, collector, built-ins |
 | `userland/bin/js.c` | `js`: scripts, a REPL, and the test runner |
 | `kernel/net/*.c`, `kernel/lib/crypto.c`, `pubkey.c` | the network stack and its cards (e1000, RTL8168), TLS 1.3 and 1.2, certificates |
+| `kernel/net/wifi/station.c`, `frames.c` | the 802.11 station: scanning, joining, staying joined, remembered networks; management frames |
+| `kernel/net/wifi/eapol.c`, `wpa_crypto.c`, `data.c` | WPA2's handshakes; its cryptography and test vectors; data frames, CCMP and the `wifi` card |
+| `kernel/net/wifi/hwsim.c` | the simulated radio: QEMU's RTL8139 as a wire to `tools/wifi_ap_sim.py` |
+| `kernel/gui/wifi_menu.c` | the top bar's Wi-Fi icon and menu, the password dialog |
+| `kernel/shell/cmd_wifi.c` | `wifi`: scan, join, leave, on, off, known, forget |
 | `kernel/gui/gui.c`, `wm.c`, `desktop.c` | the compositor; windows; wallpaper, top bar, dock, toasts |
 | `kernel/gui/launcher.c`, `icons.c`, `widgets.c` | the launcher; icons; the pieces apps share |
 | `kernel/gui/app_*.c` | the apps, one file each |
@@ -2425,6 +2573,7 @@ a calibration error that a 10 ms window cannot.
 | `tools/bdf2c.py` | generates `font.c` from BDF fonts |
 | `tools/homefs.py` | reads `home.img`, the FAT32 home disk, on the host |
 | `tools/drive.py` | boots the ESP under WHPX and drives a session: commands, keys, the pointer, screenshots |
+| `tools/wifi_ap_sim.py`, `wifitest.py` | simulated access points and their LAN; `make check-wifi`'s end-to-end test |
 | `tools/mock_claude.py` | a stand-in for the Messages API, for tests |
 | `tools/nyrfimg.py` | GPT and FAT32 images made, read and checksummed; manifests; the USB image |
 | `tools/installtest.py`, `fakeboot.c` | `make check-install`, and the stand-in for other systems' loaders |
@@ -2524,6 +2673,14 @@ keyboard, the pointer moved and clicked through QMP, screenshots. It is
 how the desktop's apps are tried: `python tools/drive.py --net "cmd:open
 web" sleep:3000 shot:web`. Each session takes a free host port for the
 guest's 8080, so several run side by side.
+
+**`make check-wifi`** checks Wi-Fi, which QEMU cannot give a guest: WPA2's
+cryptography against its published test vectors on the host, then three
+boots with a simulated radio and access points, 34 checks from a scan to
+a reboot that rejoins by itself (see [Wi-Fi](#wi-fi)). It runs under the
+host's hypervisor, not `-icount`: the access points are a program on the
+host, and the guest's clock has to keep the host's pace for their
+timeouts and its own to mean anything.
 
 **Why under `-icount`.** Without it, the guest's clocks are the host's
 clocks, and a desktop OS delivers timer events to an emulator late whenever it

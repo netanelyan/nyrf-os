@@ -5,6 +5,8 @@
  *   rtl8168.c  Realtek's RTL8111/8168 family, the port on most laptops
  *   usbnet.c   USB network devices: CDC-ECM and NCM dongles, and phones
  *              tethering over RNDIS or NCM (kernel/dev/usbnet.c)
+ *   wifi/      the 802.11 station: a radio, joined to a network, as the card
+ *              "wifi" (kernel/net/wifi/, wifi.h)
  *   net.c      Ethernet, ARP, IPv4, ICMP, UDP; DHCP, DNS and SNTP on UDP;
  *              the network task, and which card it uses
  *   tcp.c      TCP: connections out and in, with retransmission and flow control
@@ -13,10 +15,11 @@
  * stack with net_attach() once the card can send; one that can go away -
  * a USB one pulled out - calls net_detach() before its driver lets go of
  * it. The stack sends and receives on one card at a time: the first, in the
- * order they came, that has a link. So a laptop's own port wins over a
- * phone when both are plugged in, and the stack moves to another card when
- * the one in use loses its link and the other has one. A link that comes
- * back, or a new card, means asking DHCP for an address again.
+ * order they came, that has a link - Wi-Fi only when no other has one. So a
+ * laptop's own port wins over a phone when both are plugged in, and either
+ * over Wi-Fi, and the stack moves to another card when the one in use loses
+ * its link and the other has one. A link that comes back, or a new card,
+ * means asking DHCP for an address again.
  *
  * The network task takes frames off the card and answers what needs an
  * answer - ARP, pings, TCP's acknowledgements - and keeps the timers: TCP's
