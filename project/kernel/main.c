@@ -270,6 +270,7 @@ void kernel_main(boot_info_t *bi_phys)
     timer_zone_load();
     net_init();
     sound_init();
+    sched_fpu_boot();
     usb_init();
     proc_init();
 

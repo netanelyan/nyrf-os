@@ -1,8 +1,9 @@
 /* nyrf's user library: the system calls, and enough of a C library to
  * write programs with. See include/kernel/proc.h for what the calls do.
  *
- * No floating point: programs are built -mgeneral-regs-only, as the kernel
- * is, because it does not keep a process's FPU state across switches. */
+ * Programs have floating point: the kernel keeps each one's x87 and SSE
+ * registers as it moves between CPUs. printf has %f, %e and %g, and
+ * userland/lib/math.c the usual functions of doubles. */
 #ifndef NYRF_USER_H
 #define NYRF_USER_H
 
@@ -48,6 +49,15 @@ int      getcwd(char *buf, size_t n);
 void     yield(void);
 int      getkey(uint64_t timeout_ms); /* 0 if none came */
 int      sysinfo(sysinfo_t *out);
+/* Another program, running beside this one: its pid, or negative. A name
+ * without '/' is looked for in /bin; argv ends with NULL, argv[0] its name.
+ * It shares this one's terminal, and Ctrl+C ends both. */
+int      spawn(const char *path, char *const argv[]);
+/* Until one this program started ends (pid, or -1 for any): its pid, and
+ * its exit status into *status if that is not NULL. Negative if there is
+ * none to wait for. A program's end waits for the ones it did not. */
+int      wait(int pid, int *status);
+void     termsize(int *cols, int *rows); /* the terminal's, in characters */
 
 /* -- strings and memory -- */
 size_t strlen(const char *s);
@@ -79,5 +89,43 @@ int  readline(char *buf, size_t cap);
 
 uint32_t rand(void);
 void     srand(uint32_t seed);
+
+/* -- math (userland/lib/math.c) -- */
+#define M_PI      3.14159265358979323846
+#define M_PI_2    1.57079632679489661923
+#define M_E       2.71828182845904523536
+#define M_LN2     0.69314718055994530942
+#define M_LN10    2.30258509299404568402
+#define M_SQRT2   1.41421356237309504880
+#define M_SQRT1_2 0.70710678118654752440
+#define INFINITY  (__builtin_inf())
+#define NAN       (__builtin_nan(""))
+double fabs(double x);
+double sqrt(double x);
+double trunc(double x);
+double floor(double x);
+double ceil(double x);
+double round(double x);
+double fmod(double x, double y);
+double exp(double x);
+double log(double x);
+double log2(double x);
+double log10(double x);
+double pow(double x, double y);
+double sin(double x);
+double cos(double x);
+double tan(double x);
+double asin(double x);
+double acos(double x);
+double atan(double x);
+double atan2(double y, double x);
+double sinh(double x);
+double cosh(double x);
+double tanh(double x);
+double hypot(double x, double y);
+int    isnan(double x);
+int    isinf(double x);
+double strtod(const char *s, char **end);
+double atof(const char *s);
 
 #endif /* NYRF_USER_H */

@@ -412,8 +412,8 @@ when a command is not a builtin: `hello`, or a path like `./a.out`.
   never executable, and a
   segment asking to be both is refused.
 - **System calls** go through `int 0x80`: exit, write, read, open, close,
-  getpid, time, sleep, uptime, sbrk, readdir, getcwd, yield, getkey and
-  sysinfo. Every pointer a program passes is checked, page by page, against
+  getpid, time, sleep, uptime, sbrk, readdir, getcwd, yield, getkey,
+  sysinfo, spawn, wait and termsize. Every pointer a program passes is checked, page by page, against
   its own page tables before the kernel reads or writes through it. A call
   runs with interrupts on and may block like kernel code, and calls skip
   the interrupt handlers' timing.
@@ -422,10 +422,33 @@ when a command is not a builtin: `hello`, or a path like `./a.out`.
   what happened and where, the shell gets 128 + the signal number, and
   everything else goes on. Ctrl+C on the program's terminal ends it at its
   next system call or interrupt, so a busy loop stops too.
+- **Programs start programs.** `spawn(path, argv)` starts another beside
+  the one that asks, with a name looked for in `/bin`. `wait(pid, &status)`
+  waits for one, or for any. A program and the ones it started are a group:
+  they share the terminal, Ctrl+C ends them all, and a program's end waits
+  for those it did not wait for itself.
+- **Floating point.** Programs are built with SSE2, and each has its own x87
+  and SSE registers, FXSAVE's 512 bytes, kept by the scheduler. The kernel
+  never uses those registers (it is built `-mgeneral-regs-only`), so a CPU's
+  registers hold the last program that ran there for as long as no other
+  does. A program's registers are saved when it leaves a CPU and loaded
+  when it comes to one, unless that CPU still holds its latest. A system
+  call's trip to CPU 0 and back costs one FXSAVE (2.07 µs a call, as
+  before). The libc's `printf` has `%f`, `%e` and `%g`, and
+  [`userland/lib/math.c`](userland/lib/math.c) has sqrt, exp, log, pow, the
+  trigonometric and hyperbolic functions and strtod. Each reduces its
+  argument to a small range where a short series is exact, then builds the
+  answer back up. `fputest` fills every SSE register, two x87 registers and
+  its own rounding mode, spins while its copies share the CPUs, and reads
+  them back. Seven programs on three workers, about 220 rounds each, came
+  back with nothing changed. It checks the library's identities too.
 - **What is in /bin**: `hello`, `sysinfo`, `primes [n]` (a sieve: 148933
   primes below two million in 5 ms), `guess` (reads lines), `words file...`,
   `dirtree [dir]`, `snake` (keys as they come, drawn with escapes),
-  `sysbench` (what a system call costs) and `fault [null|kernel|div|code]`.
+  `sysbench` (what a system call costs), `fault [null|kernel|div|code]`,
+  `calc [expression]` (doubles: `calc 2*pi*sqrt(2)`, or a line at a time),
+  `mandel [x y zoom]` (the Mandelbrot set in colour, two pixels to a
+  character) and `fputest [copies [seconds]]`.
 
 ### Every CPU
 
@@ -466,10 +489,9 @@ together).
   `fetch` counts them. `make run` gives the machine four CPUs; `make check`
   keeps one, so what it measures is CPU 0 alone.
 
-What it does not have yet: floating point in programs (the kernel does not
-save FPU state, so userland is built `-mgeneral-regs-only` like the
-kernel), `fork`/`exec` from a program, pipes between programs, signals
-beyond Ctrl+C, and kernel code on more than CPU 0.
+What it does not have yet: `fork` (programs start others with `spawn`
+instead), pipes between programs, signals beyond Ctrl+C, and kernel code
+on more than CPU 0.
 
 A trap worth knowing about in the trampoline: loading a segment
 descriptor makes the CPU set its accessed bit, a write to the GDT, and the

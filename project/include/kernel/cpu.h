@@ -22,6 +22,12 @@
 #define EFER_NXE      (1ULL << 11) /* honour the NX bit in page table entries  */
 #define CR0_WP        (1ULL << 16) /* ring 0 obeys read-only pages too         */
 #define CR4_PGE       (1ULL << 7)  /* global pages; toggling it flushes them   */
+#define CR0_MP        (1ULL << 1)  /* WAIT obeys TS                            */
+#define CR0_EM        (1ULL << 2)  /* no x87: every FPU instruction faults     */
+#define CR0_TS        (1ULL << 3)  /* the next FPU instruction faults          */
+#define CR0_NE        (1ULL << 5)  /* FPU errors as #MF, not the old IRQ 13    */
+#define CR4_OSFXSR    (1ULL << 9)  /* SSE, and FXSAVE/FXRSTOR with it          */
+#define CR4_OSXMMEXCPT (1ULL << 10) /* SSE errors as #XM                       */
 #define CR4_LA57      (1ULL << 12) /* five-level paging, which we do not build */
 
 static inline void outb(uint16_t port, uint8_t value)

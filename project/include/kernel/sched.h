@@ -135,6 +135,14 @@ const char *sched_state_name(uint8_t state);
 /* Ends the calling task. Returning from its entry function does the same. */
 void sched_exit(void) __attribute__((noreturn));
 
+/* Floating point for programs. sched_fpu_boot() turns the x87 and SSE on, on
+ * CPU 0 before the others start (they copy its CR0 and CR4).
+ * sched_fpu_init() gives the calling task registers of its own - a program,
+ * before it first enters ring 3 - saved and loaded as it moves between
+ * CPUs. 0 if there was no memory. */
+void sched_fpu_boot(void);
+int  sched_fpu_init(void);
+
 /* For a task that has to do something every so many ticks, like a frame of a
  * game. sched_set_period() makes now the start of the first period. Each
  * sched_wait_period() then sleeps until the next one starts.

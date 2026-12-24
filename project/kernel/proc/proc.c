@@ -25,6 +25,7 @@
 #define HEAP_MAX    (256ULL * 1024 * 1024)
 #define FD_MAX      16
 #define ARGS_MAX    32
+#define KIDS_MAX    16
 
 typedef struct {
     vfs_node_t *node;
@@ -39,10 +40,15 @@ struct proc {
     uint64_t     brk_base, brk, brk_mapped;
     fd_t         fd[FD_MAX];
     volatile int killed, done;
+    volatile int *kill; /* the group's flag: the first program's killed, which Ctrl+C sets */
     int          status;
     char         name[32];
     char         cwd[VFS_PATH_MAX];
     waitq_t      wq;
+    proc_t      *parent;
+    proc_t      *kids[KIDS_MAX]; /* started, not yet waited for */
+    int          nkids;
+    waitq_t      kids_wq; /* a kid ended */
 };
 
 static int          next_pid = 1;
@@ -258,12 +264,17 @@ static int build_stack(proc_t *p, int argc, char **argv)
 
 /* -- running and ending ----------------------------------------------------------------------- */
 
+static void proc_exit(proc_t *p, int status) __attribute__((noreturn));
+
 static void proc_main(void *arg)
 {
     proc_t *p                 = arg;
     sched_tls[SCHED_TLS_PROC] = p;
     sched_set_space(p->space);
-    sched_set_stop(&p->killed);
+    sched_set_stop(p->kill);
+    if (!sched_fpu_init()) {
+        proc_exit(p, 127); /* no memory for its registers */
+    }
     /* Into ring 3 as every return to it goes: a frame, which the scheduler
      * may hand to another CPU (smp.h). */
     interrupt_frame_t f __attribute__((aligned(16)));
@@ -280,7 +291,21 @@ static void proc_exit(proc_t *p, int status) __attribute__((noreturn));
 static void proc_exit(proc_t *p, int status)
 {
     p->status = status;
-    input_set_foreground(NULL);
+    /* The programs it started and did not wait for end first: they share
+     * its group's flag, so a Ctrl+C that ended it ends them too. */
+    for (int i = 0; i < p->nkids; i++) {
+        proc_t        *k = p->kids[i];
+        const uint64_t f = irq_save();
+        while (!k->done) {
+            sched_wait(&k->wq, timer_ms_to_ticks(100) + 1);
+        }
+        irq_restore(f);
+        kfree(k);
+    }
+    p->nkids = 0;
+    if (p->parent == NULL) {
+        input_set_foreground(NULL);
+    }
     sched_set_space(0);
     vmm_space_free(p->space);
     p->space = 0;
@@ -289,13 +314,16 @@ static void proc_exit(proc_t *p, int status)
     p->done              = 1;
     live--;
     sched_wake_all(&p->wq);
+    if (p->parent != NULL) {
+        sched_wake_all(&p->parent->kids_wq);
+    }
     irq_restore(flags);
     sched_exit();
     for (;;) {
     }
 }
 
-proc_t *proc_spawn(const char *path, int argc, char **argv, const char *cwd, char *err, size_t errcap)
+static proc_t *spawn(proc_t *parent, const char *path, int argc, char **argv, const char *cwd, char *err, size_t errcap)
 {
     char    *data;
     uint64_t len;
@@ -332,19 +360,33 @@ proc_t *proc_spawn(const char *path, int argc, char **argv, const char *cwd, cha
     for (int i = 0; i < 3; i++) {
         p->fd[i].used = 1; /* the terminal: node NULL */
     }
-    p->pid = next_pid++;
+    p->pid    = next_pid++;
+    p->parent = parent;
+    p->kill   = parent != NULL ? parent->kill : &p->killed;
     live++;
-    input_set_foreground(&p->killed);
+    if (parent == NULL) {
+        input_set_foreground(&p->killed);
+    }
     p->task = sched_create(p->name, proc_main, p, SCHED_PRIO_SHELL);
     if (p->task < 0) {
         live--;
-        input_set_foreground(NULL);
+        if (parent == NULL) {
+            input_set_foreground(NULL);
+        }
         vmm_space_free(p->space);
         kfree(p);
         ksnprintf(err, errcap, "no memory for a task");
         return NULL;
     }
+    if (parent != NULL) {
+        parent->kids[parent->nkids++] = p;
+    }
     return p;
+}
+
+proc_t *proc_spawn(const char *path, int argc, char **argv, const char *cwd, char *err, size_t errcap)
+{
+    return spawn(NULL, path, argc, argv, cwd, err, errcap);
 }
 
 int proc_wait(proc_t *p)
@@ -393,7 +435,7 @@ static void user_return(interrupt_frame_t *frame)
 {
     (void)frame;
     proc_t *p = self();
-    if (p != NULL && p->killed) {
+    if (p != NULL && *p->kill) {
         __asm__ __volatile__("sti");
         term_write("^C\n", 3);
         proc_exit(p, 130);
@@ -408,7 +450,7 @@ static int read_line(proc_t *p, char *out, int cap)
     for (;;) {
         input_event_t ev;
         if (!input_read(&ev, timer_ms_to_ticks(50) + 1)) {
-            if (p->killed) {
+            if (*p->kill) {
                 return -1;
             }
             continue;
@@ -418,7 +460,7 @@ static int read_line(proc_t *p, char *out, int cap)
         }
         const uint16_t k = ev.key;
         if (k == 0x03) {
-            p->killed = 1;
+            *p->kill = 1;
             return -1;
         }
         if (k == 0x04 && n == 0) {
@@ -569,7 +611,7 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
     case SYS_TIME: return (int64_t)timer_unix_time();
     case SYS_SLEEP: {
         const uint64_t until = timer_ticks() + timer_ms_to_ticks(a);
-        while (timer_ticks() < until && !p->killed) {
+        while (timer_ticks() < until && !*p->kill) {
             const uint64_t left = until - timer_ticks();
             sched_sleep(left < 20 ? left : 20);
         }
@@ -623,12 +665,82 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
         return copy_out(p->space, a, p->cwd, l) ? (int64_t)l : -14;
     }
     case SYS_YIELD: sched_yield(); return 0;
+    case SYS_TERMSIZE: return (int64_t)term_cols() | (int64_t)term_rows() << 16;
+    case SYS_SPAWN: {
+        /* The program: by name from /bin, or a path from where this one is. */
+        char path[VFS_PATH_MAX], abs[VFS_PATH_MAX];
+        if (!copy_str(p->space, path, a, sizeof(path))) {
+            return -14;
+        }
+        if (strchr(path, '/') == NULL) {
+            ksnprintf(abs, sizeof(abs), "/bin/%s", path);
+        } else if (vfs_absolute(path, p->cwd, abs, sizeof(abs)) != VFS_OK) {
+            return -2;
+        }
+        if (p->nkids == KIDS_MAX) {
+            return -11; /* as EAGAIN: wait for some first */
+        }
+        char  *argv[ARGS_MAX];
+        int    argc = 0;
+        size_t used = 0;
+        while (b != 0 && argc < ARGS_MAX) {
+            uint64_t ptr;
+            if (!copy_in(p->space, &ptr, b + (uint64_t)argc * 8, 8)) {
+                return -14;
+            }
+            if (ptr == 0) {
+                break;
+            }
+            if (used + 256 > sizeof(buf) || !copy_str(p->space, buf + used, ptr, 256)) {
+                return used + 256 > sizeof(buf) ? -7 : -14;
+            }
+            argv[argc++] = buf + used;
+            used += strlen(buf + used) + 1;
+        }
+        if (argc == 0) {
+            argv[argc++] = path;
+        }
+        char          err[96] = "";
+        const proc_t *k       = spawn(p, abs, argc, argv, p->cwd, err, sizeof(err));
+        return k != NULL ? k->pid : -2;
+    }
+    case SYS_WAIT: {
+        for (;;) {
+            int found = 0;
+            for (int i = 0; i < p->nkids; i++) {
+                proc_t *k = p->kids[i];
+                if ((int64_t)a != -1 && k->pid != (int)a) {
+                    continue;
+                }
+                found = 1;
+                if (!k->done) {
+                    continue;
+                }
+                const int pid = k->pid, status = k->status;
+                if (b != 0 && !copy_out(p->space, b, &status, sizeof(status))) {
+                    return -14;
+                }
+                kfree(k);
+                p->kids[i] = p->kids[--p->nkids];
+                return pid;
+            }
+            if (!found) {
+                return -10; /* as ECHILD: none such */
+            }
+            if (*p->kill) {
+                return -4;
+            }
+            const uint64_t f = irq_save();
+            sched_wait(&p->kids_wq, timer_ms_to_ticks(100) + 1);
+            irq_restore(f);
+        }
+    }
     case SYS_GETKEY: {
         input_event_t  ev;
         const uint64_t until = timer_ticks() + timer_ms_to_ticks(a);
         for (;;) {
             const uint64_t now = timer_ticks();
-            if (p->killed) {
+            if (*p->kill) {
                 return -4;
             }
             if (!input_read(&ev, now < until ? (until - now < 20 ? until - now : 20) : 1)) {
@@ -641,7 +753,7 @@ static int64_t sys(proc_t *p, uint64_t n, uint64_t a, uint64_t b, uint64_t c)
                 continue;
             }
             if (ev.key == 0x03) {
-                p->killed = 1;
+                *p->kill = 1;
                 return -4;
             }
             return ev.key;

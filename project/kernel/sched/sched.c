@@ -63,6 +63,8 @@ typedef struct task {
     uint64_t           ticks_used;
     void              *stack;      /* NULL for main, which runs on the boot stack */
     const char        *name;
+    void              *fpu;        /* a program's x87 and SSE registers, FXSAVE's 512 bytes; NULL for the kernel's own */
+    int                fpu_cpu;    /* the CPU whose registers hold them now, or -1 */
 
     /* Blocking. A task waiting with a timeout is on its wait queue through
      * wnext and in the wheel through next at the same time; whichever comes
@@ -338,6 +340,55 @@ void sched_tick(void)
     resched = 1;
 }
 
+/* -- the FPU -----------------------------------------------------------------------------------
+ *
+ * The kernel never uses the x87 or SSE registers (-mgeneral-regs-only), so
+ * a CPU's hold the state of the last program that ran on it, for as long as
+ * no other program does. A program's are saved when it leaves a CPU, and
+ * loaded when it comes to one unless that CPU's still hold its latest:
+ * a system call's trip to CPU 0 and back costs one FXSAVE. */
+
+static task_t *fpu_holder[SMP_MAX_CPUS];
+
+static void fpu_leave(task_t *t, int cpu)
+{
+    if (t->fpu != NULL && fpu_holder[cpu] == t && t->fpu_cpu == cpu) {
+        __asm__ __volatile__("fxsave64 (%0)" : : "r"(t->fpu) : "memory");
+    }
+}
+
+static void fpu_enter(task_t *t, int cpu)
+{
+    if (t->fpu != NULL && (fpu_holder[cpu] != t || t->fpu_cpu != cpu)) {
+        __asm__ __volatile__("fxrstor64 (%0)" : : "r"(t->fpu) : "memory");
+        fpu_holder[cpu] = t;
+        t->fpu_cpu      = cpu;
+    }
+}
+
+int sched_fpu_init(void)
+{
+    uint8_t *f = kzalloc(512);
+    if (f == NULL) {
+        return 0;
+    }
+    /* As after FNINIT, and SSE's defaults: round to nearest, every exception masked. */
+    *(uint16_t *)(f + 0)  = 0x037F; /* FCW */
+    *(uint32_t *)(f + 24) = 0x1F80; /* MXCSR */
+    const uint64_t flags = irq_save();
+    current->fpu     = f;
+    current->fpu_cpu = -1;
+    irq_restore(flags);
+    return 1;
+}
+
+void sched_fpu_boot(void)
+{
+    write_cr0((read_cr0() & ~(CR0_EM | CR0_TS)) | CR0_MP | CR0_NE);
+    write_cr4(read_cr4() | CR4_OSFXSR | CR4_OSXMMEXCPT);
+    __asm__ __volatile__("fninit");
+}
+
 interrupt_frame_t *sched_switch(interrupt_frame_t *frame)
 {
     if (!resched || preempt_off != 0) {
@@ -361,6 +412,13 @@ interrupt_frame_t *sched_switch(interrupt_frame_t *frame)
     }
 
     if (current != prev) {
+        /* A program's registers, when it is to run here as a program: with
+         * workers, one on CPU 0 is in the kernel, and goes back to ring 3 on
+         * a worker (sched_to_user). */
+        fpu_leave(prev, 0);
+        if (sched_workers == 0 || (current->frame->cs & 3) == 3) {
+            fpu_enter(current, 0);
+        }
         if (prev == idle_task) {
             bsp_polling = 0;
         }
@@ -673,6 +731,12 @@ static void idle(void *arg)
             /* main has no stack of its own and is not on the heap: it is
              * only taken off the lists. */
             if (t != &main_task) {
+                for (int i = 0; i < SMP_MAX_CPUS; i++) {
+                    if (fpu_holder[i] == t) {
+                        fpu_holder[i] = NULL;
+                    }
+                }
+                kfree(t->fpu);
                 kfree(t->stack);
                 kfree(t);
             }
@@ -866,7 +930,11 @@ void sched_after_switch(void)
 interrupt_frame_t *sched_to_user(interrupt_frame_t *frame)
 {
     if (sched_workers == 0 || current->space == 0 || preempt_off != 0) {
-        return sched_switch(frame);
+        interrupt_frame_t *f = sched_switch(frame);
+        if ((f->cs & 3) == 3) {
+            fpu_enter(current, 0); /* to ring 3 here after all */
+        }
+        return f;
     }
     task_t *t = current;
     t->state  = TASK_AWAY;
@@ -952,6 +1020,7 @@ static interrupt_frame_t *run_here(int cpu, cpu_t *c, task_t *t)
         write_cr4(cr4 & ~CR4_PGE);
         write_cr4(cr4);
     }
+    fpu_enter(t, cpu);
     return t->frame;
 }
 
@@ -960,6 +1029,7 @@ static void leave_here(cpu_t *c, task_t *t, interrupt_frame_t *frame, int to_hom
     const uint64_t ran = rdtsc() - c->since;
     c->busy += ran;
     t->away_cycles += ran;
+    fpu_leave(t, (int)(c - cpu_of));
     t->frame   = frame;
     t->cpu     = 0;
     c->task    = NULL;

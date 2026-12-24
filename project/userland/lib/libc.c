@@ -32,6 +32,15 @@ int      getcwd(char *buf, size_t n) { return (int)sc(11, (long)buf, (long)n, 0)
 void     yield(void) { sc(12, 0, 0, 0); }
 int      getkey(uint64_t timeout_ms) { return (int)sc(13, (long)timeout_ms, 0, 0); }
 int      sysinfo(sysinfo_t *out) { return (int)sc(14, (long)out, 0, 0); }
+int      spawn(const char *path, char *const argv[]) { return (int)sc(15, (long)path, (long)argv, 0); }
+int      wait(int pid, int *status) { return (int)sc(16, pid, (long)status, 0); }
+
+void termsize(int *cols, int *rows)
+{
+    const long r = sc(17, 0, 0, 0);
+    *cols        = r > 0 ? (int)(r & 0xFFFF) : 80;
+    *rows        = r > 0 ? (int)(r >> 16 & 0xFFFF) : 24;
+}
 
 /* -- strings -- */
 
@@ -298,6 +307,174 @@ static void number(out_t *o, unsigned long long v, int base, int neg, int width,
     }
 }
 
+/* -- doubles, for %f, %e and %g ---------------------------------------------------------- */
+
+static const double p10[18] = { 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9,
+                                1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17 };
+
+/* v >= 0 with prec places after the point, into b: its length. */
+static int fixed(char *b, double v, int prec)
+{
+    prec = prec > 17 ? 17 : prec;
+    uint64_t       ip = (uint64_t)v;
+    const uint64_t fd0 = (uint64_t)((v - (double)ip) * p10[prec] + 0.5);
+    uint64_t       fd  = fd0;
+    if (fd >= (uint64_t)p10[prec]) {
+        fd -= (uint64_t)p10[prec];
+        ip++;
+    }
+    char t[24];
+    int  n = 0, k = 0;
+    do {
+        t[k++] = (char)('0' + ip % 10);
+        ip /= 10;
+    } while (ip > 0);
+    while (k > 0) {
+        b[n++] = t[--k];
+    }
+    if (prec > 0) {
+        b[n++] = '.';
+        for (int i = prec - 1; i >= 0; i--) {
+            b[n + i] = (char)('0' + fd % 10);
+            fd /= 10;
+        }
+        n += prec;
+    }
+    return n;
+}
+
+/* v > 0 as `digits` significant digits (1 to 17) and the power of ten of the first. */
+static int significant(double v, int digits, char *d)
+{
+    int e = 0;
+    while (v >= 1e100) {
+        v /= 1e100, e += 100;
+    }
+    while (v < 1e-100) {
+        v *= 1e100, e -= 100;
+    }
+    while (v >= 10) {
+        v /= 10, e++;
+    }
+    while (v < 1) {
+        v *= 10, e--;
+    }
+    uint64_t m = (uint64_t)(v * p10[digits - 1] + 0.5);
+    if (m >= (uint64_t)p10[digits > 17 ? 17 : digits] && digits < 18) {
+        m /= 10, e++;
+    }
+    for (int i = digits - 1; i >= 0; i--) {
+        d[i] = (char)('0' + m % 10);
+        m /= 10;
+    }
+    return e;
+}
+
+static int expform(char *b, const char *d, int digits, int e)
+{
+    int n = 0;
+    b[n++] = d[0];
+    if (digits > 1) {
+        b[n++] = '.';
+        for (int i = 1; i < digits; i++) {
+            b[n++] = d[i];
+        }
+    }
+    b[n++] = 'e';
+    b[n++] = e < 0 ? '-' : '+';
+    e      = e < 0 ? -e : e;
+    if (e >= 100) {
+        b[n++] = (char)('0' + e / 100);
+    }
+    b[n++] = (char)('0' + e / 10 % 10);
+    b[n++] = (char)('0' + e % 10);
+    return n;
+}
+
+/* Trailing zeros after a point, and the point if nothing is left after it - %g's way. */
+static int strip(char *b, int n)
+{
+    int dot = -1, ex = n;
+    for (int i = 0; i < n; i++) {
+        if (b[i] == '.') {
+            dot = i;
+        } else if (b[i] == 'e') {
+            ex = i;
+        }
+    }
+    if (dot < 0) {
+        return n;
+    }
+    int k = ex;
+    while (k > dot + 1 && b[k - 1] == '0') {
+        k--;
+    }
+    if (k == dot + 1) {
+        k = dot;
+    }
+    for (int i = ex; i < n; i++) {
+        b[k + i - ex] = b[i];
+    }
+    return k + (n - ex);
+}
+
+static void number_d(out_t *o, double v, int prec, char conv, int width, int zero, int left, char sign)
+{
+    char     b[64];
+    int      n = 0;
+    uint64_t bits;
+    memcpy(&bits, &v, 8);
+    const int neg = (int)(bits >> 63);
+    v             = neg ? -v : v;
+    prec          = prec < 0 ? 6 : prec;
+    if (v != v) {
+        memcpy(b, "nan", 3), n = 3, zero = 0;
+    } else if (v > 1.7976931348623157e308) {
+        memcpy(b, "inf", 3), n = 3, zero = 0;
+    } else if (conv == 'f' && v < 1e18) {
+        n = fixed(b, v, prec);
+    } else if (conv == 'e' || conv == 'f') {
+        char d[18];
+        prec = prec > 16 ? 16 : prec;
+        n    = v == 0 ? (memcpy(d, "00000000000000000", 17), expform(b, d, prec + 1, 0))
+                      : expform(b, d, prec + 1, significant(v, prec + 1, d));
+    } else { /* g */
+        const int P = prec == 0 ? 1 : prec > 17 ? 17 : prec;
+        char      d[18];
+        const int X = v == 0 ? 0 : significant(v, P, d);
+        if (v == 0) {
+            memcpy(d, "00000000000000000", 17);
+        }
+        if (X < P && X >= -4 && v < 1e18) {
+            n = strip(b, fixed(b, v, P - 1 - X));
+        } else {
+            n = strip(b, expform(b, d, P, X));
+        }
+    }
+    const int len = n + (neg || sign != 0);
+    if (!left && !zero) {
+        for (int i = len; i < width; i++) {
+            emit(o, ' ');
+        }
+    }
+    if (neg || sign != 0) {
+        emit(o, neg ? '-' : sign);
+    }
+    if (!left && zero) {
+        for (int i = len; i < width; i++) {
+            emit(o, '0');
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        emit(o, b[i]);
+    }
+    if (left) {
+        for (int i = len; i < width; i++) {
+            emit(o, ' ');
+        }
+    }
+}
+
 int vsnprintf(char *buf, size_t cap, const char *f, va_list ap)
 {
     out_t o = { buf, cap, 0 };
@@ -307,14 +484,23 @@ int vsnprintf(char *buf, size_t cap, const char *f, va_list ap)
             continue;
         }
         f++;
-        int left = 0, zero = 0, width = 0, lng = 0;
-        while (*f == '-' || *f == '0') {
+        int  left = 0, zero = 0, width = 0, lng = 0;
+        char sign = 0; /* '+' or ' ': what a number that is not negative starts with */
+        while (*f == '-' || *f == '0' || *f == '+' || *f == ' ') {
             left |= *f == '-';
             zero |= *f == '0';
+            sign = *f == '+' ? '+' : *f == ' ' && sign == 0 ? ' ' : sign;
             f++;
         }
         while (*f >= '0' && *f <= '9') {
             width = width * 10 + (*f++ - '0');
+        }
+        int prec = -1;
+        if (*f == '.') {
+            f++, prec = 0;
+            while (*f >= '0' && *f <= '9') {
+                prec = prec * 10 + (*f++ - '0');
+            }
         }
         while (*f == 'l') {
             lng++, f++;
@@ -323,6 +509,9 @@ int vsnprintf(char *buf, size_t cap, const char *f, va_list ap)
         case 'd':
         case 'i': {
             long long v = lng ? va_arg(ap, long) : va_arg(ap, int);
+            if (v >= 0 && sign != 0) {
+                emit(&o, sign), width = width > 0 ? width - 1 : 0;
+            }
             number(&o, v < 0 ? (unsigned long long)-v : (unsigned long long)v, 10, v < 0, width, zero, left, 0);
             break;
         }
@@ -334,10 +523,14 @@ int vsnprintf(char *buf, size_t cap, const char *f, va_list ap)
             number(&o, (unsigned long)va_arg(ap, void *), 16, 0, 0, 0, 0, 0);
             break;
         case 'c': emit(&o, (char)va_arg(ap, int)); break;
+        case 'f':
+        case 'e':
+        case 'g': number_d(&o, va_arg(ap, double), prec, *f, width, zero, left, sign); break;
         case 's': {
             const char *s = va_arg(ap, const char *);
             s             = s != NULL ? s : "(null)";
-            const int l   = (int)strlen(s);
+            int l         = (int)strlen(s);
+            l             = prec >= 0 && prec < l ? prec : l;
             if (!left) {
                 for (int i = l; i < width; i++) {
                     emit(&o, ' ');

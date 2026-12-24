@@ -17,8 +17,12 @@
  * division by zero - ends the process with a message, not the machine; and
  * Ctrl+C on its terminal ends it at its next system call or interrupt.
  *
- * Programs have no floating point: the kernel does not save the FPU's state
- * across switches, so userland is built -mgeneral-regs-only like the kernel. */
+ * A program can start others (SYS_SPAWN) and wait for them (SYS_WAIT). They
+ * are its group: Ctrl+C ends every one, and a program's end waits for the
+ * ones it started and did not wait for.
+ *
+ * Programs have the x87 and SSE: each has registers of its own, kept as it
+ * moves between CPUs (sched_fpu_init). */
 #ifndef NYRF_PROC_H
 #define NYRF_PROC_H
 
@@ -41,7 +45,10 @@
 #define SYS_YIELD    12
 #define SYS_GETKEY   13 /* a key, or 0 if none came within the timeout */
 #define SYS_SYSINFO  14
-#define SYS_COUNT    15
+#define SYS_SPAWN    15 /* path, argv (NULL-ended): the child's pid; a name without '/' is in /bin */
+#define SYS_WAIT     16 /* pid or -1 for any, int *status: the pid that ended */
+#define SYS_TERMSIZE 17 /* the terminal's columns, and its rows << 16 */
+#define SYS_COUNT    18
 
 #define O_READ   0
 #define O_WRITE  1 /* created, emptied */

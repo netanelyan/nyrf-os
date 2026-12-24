@@ -235,13 +235,13 @@ ROOTFS_FILES := $(shell find rootfs -type f 2>/dev/null)
 #
 # Built with the kernel's own compiler, against nyrf's small libc
 # (userland/lib), linked at 4 MiB (userland/user.ld) as static ELF64
-# executables the kernel loads in ring 3 (kernel/proc/). No floating point:
-# -mgeneral-regs-only, as the kernel, which does not save FPU state.
+# executables the kernel loads in ring 3 (kernel/proc/). With floating
+# point: SSE2 for doubles, its registers kept per program by the scheduler.
 USER_CFLAGS  := -std=c11 -Wall -Wextra -O2 -ffreestanding -fno-builtin \
                 -fno-stack-protector -fno-stack-check -fno-pic -fno-pie \
-                -mgeneral-regs-only -Iuserland/include
+                -msse2 -mfpmath=sse -fno-math-errno -Iuserland/include
 USER_LINK     = $(subst kernel/link.ld,userland/user.ld,$(KERNEL_LINK))
-USER_LIB_OBJ := $(BUILD)/userland/lib/crt0.asm.o $(BUILD)/user/lib/libc.o
+USER_LIB_OBJ := $(BUILD)/userland/lib/crt0.asm.o $(BUILD)/user/lib/libc.o $(BUILD)/user/lib/math.o
 USER_PROGS   := $(basename $(notdir $(wildcard userland/bin/*.c)))
 USER_BINS    := $(USER_PROGS:%=$(BUILD)/userroot/bin/%)
 
