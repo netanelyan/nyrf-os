@@ -52,6 +52,7 @@
 #include <kernel/net.h>
 #include <kernel/sound.h>
 #include <kernel/proc.h>
+#include <kernel/bootlog.h>
 
 /* Deliberate fault, to prove the exception path actually runs.
  *
@@ -118,6 +119,7 @@ void kernel_main(boot_info_t *bi_phys)
      * bootloader left the UART in any particular state, and serial_init is
      * cheap and idempotent. */
     serial_init();
+    bootlog_init(); /* from here every line is also kept, for ~/.log */
     serial_puts("\n[kern]  nyrf OS kernel reached\n");
 
     /* Roadmap step 1: replace the firmware's GDT with our own, so that the
@@ -264,6 +266,7 @@ void kernel_main(boot_info_t *bi_phys)
 
     /* The home directory as it was left, if a disk keeps it. */
     persist_init();
+    bootlog_start(); /* the log so far, and from now on, into ~/.log/boot-N.log */
     /* The folders a home has - on a disk kept from before they were thought of, too. */
     vfs_mkdir_p(NYSH_HOME "/Music", NULL);
     vfs_mkdir_p(NYSH_HOME "/Downloads", NULL);
