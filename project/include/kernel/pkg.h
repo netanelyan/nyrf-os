@@ -31,6 +31,9 @@
 #define PKG_VAR       PKG_PREFIX "/var/pkg"
 #define PKG_SOURCES   "/home/root/.config/pkg/sources"
 #define PKG_DEFAULT   "https://github.com/netanelyan/nyrf-os/releases/latest/download/packages.txt"
+/* The packages that come with nyrf, in the initrd: offered after every
+ * source's, so there is always something; their addresses are file:. */
+#define PKG_BUILTIN   "/usr/share/packages/packages.txt"
 #define PKG_SOURCES_MAX 8
 #define PKG_URL_MAX     320
 
@@ -68,8 +71,10 @@ int  pkg_source_remove(const char *url);            /* 0, or -1 if it was not th
 int pkg_update(void (*progress)(void *ctx, const char *source, int index, int total, int packages, const char *error),
                void *ctx);
 
-/* What the kept indexes offer, each package at its highest version. */
+/* What the kept indexes offer, and the built-in packages, each package at
+ * its highest version. */
 int  pkg_available(pkg_list_t *out);
+int  pkg_builtin(void); /* how many packages came with nyrf */
 /* What is installed, from its records. */
 int  pkg_installed(pkg_list_t *out);
 const pkg_info_t *pkg_find(const pkg_list_t *l, const char *name);

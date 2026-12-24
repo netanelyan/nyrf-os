@@ -352,15 +352,21 @@ static void draw_display(canvas_t *c)
 
 static void draw_claude(canvas_t *c)
 {
-    heading(c, "Claude", "The model and effort new chats start with, and the key nyrf signs in with.");
-    char hint[48], line[96];
-    claude_key_hint(&claude_cfg, hint, sizeof(hint));
-    ui_section(c, SIDEBAR_W + 32, 108, "API KEY");
-    ksnprintf(line, sizeof(line), "%s  \xC2\xB7  a key from console.anthropic.com", hint);
-    text_draw(c, face_regular, 13, SIDEBAR_W + 32, 132, GFX_RGB(claude_cfg.key[0] ? UI_TEXT2 : UI_TEXT3), line);
-    ui_button(c, claude_rect(2, 0), claude_cfg.key[0] ? "Change key" : "Sign in", 1, 0);
+    heading(c, "Claude", "The model and effort new chats start with, and the Anthropic account nyrf connects with.");
+    char         line[96];
+    const size_t kn = strlen(claude_cfg.key);
+    ui_section(c, SIDEBAR_W + 32, 108, "ANTHROPIC ACCOUNT");
+    if (kn >= 4) {
+        gfx_circle(c, FX(SIDEBAR_W + 36), FX(128), FX(4), GFX_RGB(UI_LEAF));
+        ksnprintf(line, sizeof(line), "Connected  \xC2\xB7  key ending %s", claude_cfg.key + kn - 4);
+        text_draw(c, face_regular, 13, SIDEBAR_W + 48, 132, GFX_RGB(UI_TEXT2), line);
+    } else {
+        text_draw(c, face_regular, 13, SIDEBAR_W + 32, 132, GFX_RGB(UI_TEXT3),
+                  "Not connected: an API key from your Anthropic account connects it.");
+    }
+    ui_button(c, claude_rect(2, 0), claude_cfg.key[0] ? "Account" : "Connect", 1, 0);
     if (claude_cfg.key[0]) {
-        ui_button(c, claude_rect(2, 1), "Sign out", 0, 0);
+        ui_button(c, claude_rect(2, 1), "Disconnect", 0, 0);
     }
     ui_section(c, SIDEBAR_W + 32, 214, "MODEL");
     for (int i = 0; i < 4; i++) {

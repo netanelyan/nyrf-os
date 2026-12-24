@@ -448,9 +448,9 @@ void find_draw(canvas_t *c, view_t *v)
     const rect_t ch = rect_make(r.x + 8, r.y + 7, 20, 28);
     const int    chv = hit_hover(H_FIND_BUTTON, 9, 0);
     if (f->replace) {
-        gfx_diamond(c, ch.x + 10, ch.y + 14, 4, GFX_RGB(chv ? T->fg : T->fg3));
+        code_dot(c, ch.x + 10, ch.y + 14, 4, GFX_RGB(chv ? T->fg : T->fg3));
     } else {
-        gfx_diamond_stroke(c, ch.x + 10, ch.y + 14, 4, GFX_RGB(chv ? T->fg : T->fg3));
+        code_ring(c, ch.x + 10, ch.y + 14, 4, GFX_RGB(chv ? T->fg : T->fg3));
     }
     hit_add(ch, H_FIND_BUTTON, 9, 0, CURSOR_ARROW);
     const int fx = field_x(r), fw = field_w(r);

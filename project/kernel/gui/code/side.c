@@ -963,9 +963,9 @@ static void section(canvas_t *c, rect_t r, int y, const char *title, int open, i
         gfx_fill(c, s.x, s.y, s.w, 1, GFX_RGB(T->border));
     }
     if (open) {
-        gfx_diamond(c, s.x + 18, s.y + 15, 3, GFX_RGB(T->fg3));
+        code_dot(c, s.x + 18, s.y + 15, 3, GFX_RGB(T->fg3));
     } else {
-        gfx_diamond_stroke(c, s.x + 18, s.y + 15, 3, GFX_RGB(T->fg3));
+        code_ring(c, s.x + 18, s.y + 15, 3, GFX_RGB(T->fg3));
     }
     code_caps(c, s.x + 28, s.y + 19, GFX_RGB(hit_hover(H_SIDE_SECTION, id, 0) ? T->fg : T->fg3), title);
     hit_add(s, H_SIDE_SECTION, id, 0, CURSOR_ARROW);
@@ -1047,9 +1047,9 @@ static void draw_explorer(canvas_t *c, rect_t r)
             uint32_t col = T->fg2;
             if (rw->n->dir) {
                 if (rw->n->open) {
-                    gfx_diamond(&tc, x + 12, ry + ROW_H / 2, 4, GFX_RGB(T->accent));
+                    code_dot(&tc, x + 12, ry + ROW_H / 2, 4, GFX_RGB(T->accent));
                 } else {
-                    gfx_diamond_stroke(&tc, x + 12, ry + ROW_H / 2, 4, GFX_RGB(T->fg2));
+                    code_ring(&tc, x + 12, ry + ROW_H / 2, 4, GFX_RGB(T->fg2));
                 }
             } else {
                 icon(&tc, code_file_icon(rw->n->name, &col), x + 12, ry + ROW_H / 2, 14, GFX_RGB(col));
@@ -1068,7 +1068,7 @@ static void draw_explorer(canvas_t *c, rect_t r)
             text_draw_ex(&tc, rw->n->dir ? face_bold : face_regular, UI_SIZE, x + 26, ui_baseline(ry, ROW_H),
                          GFX_RGB(rw->n->dir && name_col == T->fg ? T->fg : name_col), rw->n->name, 0, r.w - x - 56);
             if (d != NULL && doc_dirty(d)) {
-                gfx_diamond(&tc, r.x + r.w - 18, ry + ROW_H / 2, 3, GFX_RGB(T->warning));
+                code_dot(&tc, r.x + r.w - 18, ry + ROW_H / 2, 3, GFX_RGB(T->warning));
             } else if (worst) {
                 int count = 0;
                 for (int q = 0; q < d->ndiags; q++) {
@@ -1095,7 +1095,7 @@ static void draw_explorer(canvas_t *c, rect_t r)
             const int x     = r.x + 8 + depth * 14;
             gfx_fill(&tc, r.x, ry, r.w, ROW_H, GFX_RGB(T->bar));
             if (edit.kind == 2) {
-                gfx_diamond_stroke(&tc, x + 12, ry + ROW_H / 2, 4, GFX_RGB(T->fg2));
+                code_ring(&tc, x + 12, ry + ROW_H / 2, 4, GFX_RGB(T->fg2));
             } else {
                 icon(&tc, IC_FILE, x + 12, ry + ROW_H / 2, 14, GFX_RGB(T->fg2));
             }
@@ -1242,9 +1242,9 @@ static void draw_search(canvas_t *c, rect_t r)
             const rect_t rr = rect_make(r.x, ry, r.w - 1, ROW_H);
             row_ground(&rc, rr, 0, 0, hit_hover(H_SIDE_RESULT, i, 1));
             if (collapsed) {
-                gfx_diamond_stroke(&rc, r.x + 14, ry + ROW_H / 2, 3, GFX_RGB(T->fg3));
+                code_ring(&rc, r.x + 14, ry + ROW_H / 2, 3, GFX_RGB(T->fg3));
             } else {
-                gfx_diamond(&rc, r.x + 14, ry + ROW_H / 2, 3, GFX_RGB(T->fg3));
+                code_dot(&rc, r.x + 14, ry + ROW_H / 2, 3, GFX_RGB(T->fg3));
             }
             uint32_t col;
             const uint32_t ic = code_file_icon(base_name(path), &col);
@@ -1345,9 +1345,9 @@ static void draw_run(canvas_t *c, rect_t r)
     for (size_t i = 0; i < sizeof(tools) / sizeof(tools[0]); i++) {
         const int have = run_have(tools[i].cmd);
         if (have) {
-            gfx_diamond(c, r.x + 22, y + ROW_H / 2, 4, GFX_RGB(T->ok));
+            code_dot(c, r.x + 22, y + ROW_H / 2, 4, GFX_RGB(T->ok));
         } else {
-            gfx_diamond_stroke(c, r.x + 22, y + ROW_H / 2, 4, GFX_RGB(T->fg3));
+            code_ring(c, r.x + 22, y + ROW_H / 2, 4, GFX_RGB(T->fg3));
         }
         ui_text(c, r.x + 36, ui_baseline(y, ROW_H), GFX_RGB(have ? T->fg : T->fg3), tools[i].name, 0);
         text_draw_right(c, face_regular, 12, r.x + r.w - 16, ui_baseline(y, ROW_H), GFX_RGB(T->fg2),

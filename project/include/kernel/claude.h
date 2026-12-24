@@ -8,10 +8,12 @@
  * content blocks, thinking blocks and their signatures included - because
  * the next turn of a conversation has to send those back unchanged.
  *
- * It signs in with an API key from console.anthropic.com, kept in
+ * It connects with an API key from console.anthropic.com, kept in
  * ~/.config/claude/config (the chat app keeps its conversations beside it,
  * in chats/). A claude.ai subscription has no way in for a program of our
- * own: Anthropic's sign-in for those is for its own apps.
+ * own: Anthropic's terms keep that sign-in for its own apps. The key can
+ * be pasted (the connect sheet, kernel/gui/connect.c), set with `claude
+ * key`, or left in the home's root as claude-key.txt from Windows.
  *
  * Calls wait on the network: run them on a task that may block, never the
  * desktop's. */
@@ -39,6 +41,37 @@ int  claude_config_load(claude_config_t *c);
 int  claude_config_save(const claude_config_t *c); /* 0, or a VFS error */
 /* The key as it is safe to show: "sk-ant-...wxyz", or "not set". */
 void claude_key_hint(const claude_config_t *c, char *out, size_t cap);
+
+/* -- connecting: a key brought in and checked ------------------------------------------ */
+
+/* Whether s looks like an API key - sk-ant-, then letters, digits, - and _
+ * - without asking anyone: 1 or 0. */
+int claude_key_plausible(const char *s);
+
+/* What the API made of a key (claude_check). */
+typedef struct {
+    int  status;    /* HTTP's: 200 when it works; 0 when nothing answered */
+    char error[200]; /* why not, in words: the API's, or the network's */
+    char org[64];   /* the organisation the key belongs to, its id - the API tells no more */
+    char model[64]; /* the newest model it may use, by its name: "Claude Opus 5.5" */
+    int  models;    /* how many it may use */
+} claude_check_t;
+
+/* Asks the API whether it knows key (GET /v1/models, which costs nothing):
+ * 0 if it does, -1 and out->error if not. Waits on the network. */
+int claude_check(const claude_config_t *cfg, const char *key, claude_check_t *out);
+
+/* A key left as a file in the home's root - claude-key.txt or
+ * anthropic-key.txt, written from Windows, where the home partition is a
+ * drive of its own - taken in: checked to look like a key, put into the
+ * configuration, and the file deleted, so the key is not left lying about
+ * in plain sight. At boot, and when Claude or Code opens. 1 when a key
+ * came in (from is the file's name), 0 when there is no such file, -1 when
+ * there is one with no key in it (left where it is; from names it). */
+#define CLAUDE_KEY_FILE "claude-key.txt"
+int claude_key_import(char *from, size_t cap);
+/* The file the last key came in from since boot, or "": for the apps to say so. */
+const char *claude_key_imported(void);
 
 #define CLAUDE_USER      0
 #define CLAUDE_ASSISTANT 1

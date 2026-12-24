@@ -358,7 +358,14 @@ $(BUILD)/userroot/bin/js: $(BUILD)/user/bin/js.o $(JS_USER_OBJ) $(USER_LIB_OBJ) 
 	@mkdir -p $(dir $@)
 	$(USER_LINK) -o $@ $(USER_LIB_OBJ) $(BUILD)/user/bin/js.o $(JS_USER_OBJ)
 
-$(INITRD): $(ROOTFS_FILES) $(USER_BINS) $(USER_APP_BINS) $(CC_SRC_FILES)
+# The packages come with nyrf too (include/kernel/pkg.h): built into
+# /usr/share/packages of the initrd, the Store's built-in source, and
+# installed in the initrd's home - which is the home of a development
+# boot, and what a new home disk or USB stick is given on its first start.
+BUILTIN_PKGS := $(BUILD)/userroot/usr/share/packages/packages.txt
+BUILTIN_INST := $(BUILD)/userroot/home/root/.local/var/pkg/installed
+
+$(INITRD): $(ROOTFS_FILES) $(USER_BINS) $(USER_APP_BINS) $(CC_SRC_FILES) $(BUILTIN_PKGS) $(BUILTIN_INST)
 	@mkdir -p $(BUILD) $(BUILD)/userroot
 	tar --format=ustar --owner=0 --group=0 -cf $@ -C rootfs . -C $(abspath $(BUILD)/userroot) .
 
@@ -391,6 +398,17 @@ $(foreach s,$(PKG_SRC),$(eval $(call PKG_PROG_RULE,$(call pkg_of,$(s)),$(basenam
 .PHONY: packages
 packages: $(USER_BINS) $(USER_APP_BINS) $(PKG_OWN)
 	$(PYTHON) tools/mkpkg.py --bin $(BUILD)/userroot/bin --own $(BUILD)/pkgbin --out $(PKG_OUT) $(PKG_DIRS)
+
+# The same packages, for the initrd: what the Store offers with no
+# network, and what make dist installs into the stick's home.
+PKG_INPUTS := $(wildcard packages/*/PKG packages/*/icon.png packages/*/files/* packages/*/files/*/*)
+$(BUILTIN_PKGS): $(USER_BINS) $(USER_APP_BINS) $(PKG_OWN) $(PKG_INPUTS) tools/mkpkg.py tools/pkgicons.py
+	@mkdir -p $(dir $@)
+	$(PYTHON) tools/mkpkg.py --bin $(BUILD)/userroot/bin --own $(BUILD)/pkgbin --out $(dir $@) $(PKG_DIRS) >/dev/null
+$(BUILTIN_INST): $(BUILTIN_PKGS) tools/nyrfimg.py
+	rm -rf $(BUILD)/userroot/home/root/.local
+	$(PYTHON) tools/nyrfimg.py install $(dir $(BUILTIN_PKGS)) $(BUILD)/userroot/home/root >/dev/null
+	@touch $@
 
 esp: $(EFI_APP) $(KERNEL) $(INITRD)
 	@mkdir -p $(ESP)/EFI/BOOT
@@ -454,13 +472,15 @@ dist-files: $(EFI_APP) $(KERNEL) $(INITRD)
 	$(PYTHON) tools/nyrfimg.py manifest $(DIST)/manifest.txt --version '$(VERSION)' \
 	  $(if $(RELEASE_BASE),--base '$(RELEASE_BASE)') $(DIST_FILES)
 
-# The stick's home: 3 GiB, so the whole image fits a 4 GB stick; empty, it
-# gzips to almost nothing for the release. make dist USB_HOME_MIB=128 for a
-# small one to test with.
+# The stick's home: 3 GiB, so the whole image fits a 4 GB stick; nearly
+# empty, it gzips to almost nothing for the release - just the built-in
+# packages, installed, so they are apps from the first start. make dist
+# USB_HOME_MIB=128 for a small one to test with.
 USB_HOME_MIB ?= 3072
 
 dist: dist-files
-	$(PYTHON) tools/nyrfimg.py usb $(DIST)/nyrf-usb.img --dist $(DIST) --home-mib $(USB_HOME_MIB)
+	$(PYTHON) tools/nyrfimg.py usb $(DIST)/nyrf-usb.img --dist $(DIST) --home-mib $(USB_HOME_MIB) \
+	  --packages $(dir $(BUILTIN_PKGS))
 	cp tools/install-windows.ps1 tools/uninstall-windows.ps1 tools/install-linux.sh ../INSTALL.md $(DIST)/
 	@echo "dist: nyrf $(VERSION) in $(DIST)/"
 

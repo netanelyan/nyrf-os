@@ -710,15 +710,16 @@ static void spine_cell(canvas_t *c, rect_t r, const char *name, int id, int hid)
     if (on) {
         gfx_fill(c, r.x, r.y + 4, 3, r.h - 8, GFX_RGB(id == SIDE_CLAUDE ? UI_FACET2 : T->accent));
     }
+    /* Each its symbol: a folder, a magnifying glass, a play triangle, the
+     * sparkle, a terminal's prompt, a gear - in the accent when open. */
     const int cx = r.x + r.w / 2, cy = r.y + 18;
+    const uint32_t glyph = hid == H_ACTIVITY_GEAR ? IC_GEAR : id == SIDE_CLAUDE ? IC_SPARKLE
+                           : id == SIDE_EXPLORER  ? IC_FOLDER : id == SIDE_SEARCH ? IC_SEARCH
+                           : id == SIDE_RUN       ? IC_RUN : id == SPINE_CONSOLE ? IC_TERMINAL : IC_CIRCLE;
     if (id == SIDE_CLAUDE) {
-        icon(c, IC_SPARKLE, cx, cy, 16, GFX_RGB(on || hv || ai_signed_in() ? UI_FACET2 : T->fg3));
-    } else if (hid == H_ACTIVITY_GEAR) {
-        icon(c, IC_GEAR, cx, cy, 16, GFX_RGB(hv ? T->fg : T->fg3));
-    } else if (on) {
-        gfx_diamond(c, cx, cy, 6, GFX_RGB(T->accent));
+        icon(c, glyph, cx, cy, 18, GFX_RGB(on || hv || ai_signed_in() ? UI_FACET2 : T->fg3));
     } else {
-        gfx_diamond_stroke(c, cx, cy, 6, GFX_RGB(hv ? T->fg : T->fg3));
+        icon(c, glyph, cx, cy, 18, GFX_RGB(on ? T->accent : hv ? T->fg : T->fg2));
     }
     const int tw = text_width(face_regular, 11, name);
     text_draw(c, face_regular, 11, r.x + (r.w - tw) / 2, r.y + 42, GFX_RGB(on || hv ? T->fg : T->fg2), name);
@@ -753,9 +754,13 @@ static void draw_spine(canvas_t *c)
     int errors = 0, warnings = 0;
     diag_counts(&errors, &warnings);
     if (errors + warnings > 0) {
+        /* A badge, as a dock's: red for errors, yellow for warnings only. */
         char n[8];
         ksnprintf(n, sizeof(n), "%d", errors + warnings > 99 ? 99 : errors + warnings);
-        text_draw(c, face_bold, 11, cr.x + cr.w / 2 + 9, cr.y + 14, GFX_RGB(errors > 0 ? T->error : T->warning), n);
+        const int bw = text_width(face_bold, 10, n) + 9 < 16 ? 16 : text_width(face_bold, 10, n) + 9;
+        const int bx = cr.x + cr.w / 2 + 3, by = cr.y + 5;
+        gfx_rrect(c, bx, by, bw, 16, 8, GFX_RGB(errors > 0 ? UI_RED : UI_YELLOW));
+        text_draw_centered(c, face_bold, 10, bx + bw / 2, by + 12, GFX_RGB(errors > 0 ? 0xFFFFFF : 0x1c1c1e), n);
     }
     spine_cell(c, rect_make(r.x, yb + 52, r.w, 52), "Settings", -1, H_ACTIVITY_GEAR);
 }
@@ -860,7 +865,7 @@ static int draw_crumbs(canvas_t *c, int g, int right, int y, int measure)
     hit_add(rect_make(x - 2, y, dw + 4, CHIPS_H), H_CRUMB, g, 0, CURSOR_ARROW);
     x += dw;
     if (k.name[0] != '\0') {
-        gfx_diamond(c, x + 7, y + CHIPS_H / 2, 2, GFX_RGB(T->fg3));
+        code_dot(c, x + 7, y + CHIPS_H / 2, 2, GFX_RGB(T->fg3));
         x += 14;
         text_draw(c, face_regular, 12, x, base, GFX_RGB(hit_hover(H_CRUMB, g, 99) ? T->fg : T->fg2), k.name);
         hit_add(rect_make(x - 2, y, sw - 10, CHIPS_H), H_CRUMB, g, 99, CURSOR_ARROW);
@@ -940,7 +945,7 @@ static void draw_tabs(canvas_t *c, int g, rect_t r)
             }
             icon(&tc, IC_CLOSE, x_r.x + 7, x_r.y + 7, 14, GFX_RGB(over ? T->error : T->fg2));
         } else if (dirty) {
-            gfx_diamond(&tc, x_r.x + 7, x_r.y + 7, 3, GFX_RGB(T->warning));
+            code_dot(&tc, x_r.x + 7, x_r.y + 7, 3, GFX_RGB(T->warning));
         }
         rect_t vis = rect_intersect(t, rect_make(r.x + 4, r.y, avail + 4, r.h));
         if (!rect_empty(vis)) {
@@ -987,8 +992,7 @@ static void draw_watermark(canvas_t *c, rect_t r)
     }
     const int x = r.x + 56, w = r.w - 112 < 440 ? r.w - 112 : 440;
     int       y = r.y + 64;
-    gfx_diamond_stroke(c, x + 8, y - 6, 8, GFX_RGB(T->accent));
-    gfx_diamond(c, x + 8, y - 6, 3, GFX_RGB(T->accent));
+    icon(c, IC_FOLDER_OPEN, x + 8, y - 7, 22, GFX_RGB(T->accent));
     text_draw(c, face_bold, 20, x + 28, y, GFX_RGB(T->fg), "Nothing open");
     y += 26;
     char where[VFS_PATH_MAX + 16];
@@ -1004,7 +1008,7 @@ static void draw_watermark(canvas_t *c, rect_t r)
             gfx_fill(c, rr.x, rr.y, rr.w, rr.h, GFX_RGB(T->hover));
             gfx_fill(c, rr.x, rr.y, 3, rr.h, GFX_RGB(T->accent));
         }
-        gfx_diamond_stroke(c, rr.x + 16, rr.y + 14, 3, GFX_RGB(hv ? T->accent : T->fg3));
+        code_dot(c, rr.x + 16, rr.y + 14, 2, GFX_RGB(hv ? T->accent : T->fg3));
         text_draw(c, face_regular, UI_SIZE, rr.x + 28, ui_baseline(rr.y, rr.h), GFX_RGB(hv ? T->fg : T->fg2),
                   start_rows[i].what);
         text_draw_right(c, face_regular, 12, rr.x + rr.w - 10, ui_baseline(rr.y, rr.h), GFX_RGB(T->fg3), start_rows[i].keys);
@@ -1109,7 +1113,7 @@ static void draw_status(canvas_t *c)
             rx = status_item(c, rx, 1, IC_SYNC, T->fg3, what, ST_RUN);
         }
     }
-    /* Problems: an ember diamond for errors, amber outline for warnings. */
+    /* Problems: a red circle with a cross for errors, a yellow triangle for warnings. */
     int errors = 0, warnings = 0;
     diag_counts(&errors, &warnings);
     if (errors + warnings == 0) {
@@ -1165,7 +1169,7 @@ static void draw_dialog(canvas_t *c)
     const rect_t r = rect_make((C->cw - w) / 2, C->ch / 3 - h / 2, w, h);
     code_widget_box(c, r);
     gfx_fill(c, r.x + FACET_BUTTON, r.y, r.w - 2 * FACET_BUTTON, 2, GFX_RGB(T->warning));
-    gfx_diamond(c, r.x + 28, r.y + 30, 7, GFX_RGB(T->warning));
+    code_dot(c, r.x + 28, r.y + 30, 7, GFX_RGB(T->warning));
     text_draw_ex(c, face_bold, 15, r.x + 48, r.y + 36, GFX_RGB(T->fg), d->title, 0, w - 64);
     text_draw_ex(c, face_regular, UI_SIZE, r.x + 48, r.y + 60, GFX_RGB(T->fg2), d->text, 0, w - 64);
     int x = r.x + r.w - 16;
@@ -1194,9 +1198,9 @@ static void draw_toasts(canvas_t *c)
         const uint32_t col = t->sev == SEV_ERROR ? T->error : t->sev == SEV_WARNING ? T->warning : T->accent;
         gfx_fill(c, r.x, r.y + FACET_BUTTON, 2, r.h - 2 * FACET_BUTTON, GFX_RGB(col));
         if (t->sev == SEV_INFO) {
-            gfx_diamond_stroke(c, r.x + 20, r.y + 24, 5, GFX_RGB(col));
+            code_ring(c, r.x + 20, r.y + 24, 5, GFX_RGB(col));
         } else {
-            gfx_diamond(c, r.x + 20, r.y + 24, 5, GFX_RGB(col));
+            code_dot(c, r.x + 20, r.y + 24, 5, GFX_RGB(col));
         }
         text_draw_ex(c, face_regular, UI_SIZE, r.x + 36, r.y + 29, GFX_RGB(T->fg), t->text, 0, w - 72);
         const rect_t x_r = rect_make(r.x + w - 30, r.y + 13, 22, 22);
@@ -1293,6 +1297,7 @@ static void c_draw(window_t *w, canvas_t *c)
     draw_toasts(c);
     quick_draw(c);
     draw_dialog(c);
+    chat_connect_draw(c); /* the connect sheet, over everything */
     drawn_once = 1;
     C->drawn_light = ui_light;
     extern uint64_t code_draw_ns;
@@ -1778,6 +1783,9 @@ static void c_event(window_t *w, const gui_event_t *e)
         return;
     }
     const int mods = input_modifiers();
+    if (e->type != GUI_WHEEL && e->type != GUI_FOCUS && e->type != GUI_BLUR && chat_connect_event(e)) {
+        return;
+    }
     switch (e->type) {
     case GUI_MOUSE_DOWN:
         C->mx = e->x, C->my = e->y;
@@ -2238,6 +2246,9 @@ static void dispatch_key(const gui_event_t *e)
 {
     C->now = code_now();
     C->blink_on = 1;
+    if (chat_connect_event(e)) {
+        return;
+    }
     if (C->dialog.open) {
         dialog_t *d = &C->dialog;
         if (e->key == 0x1B) {
@@ -2437,7 +2448,7 @@ static void c_tick(window_t *w)
         return;
     }
     C->now = code_now();
-    int redraw = 0;
+    int redraw = chat_connect_tick();
     if (ui_light != C->drawn_light && S.theme == 0) {
         redraw = 1;
     }

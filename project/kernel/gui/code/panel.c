@@ -523,11 +523,11 @@ static uint32_t term_ground(void)
 static void severity(canvas_t *c, int cx, int cy, int sev)
 {
     if (sev == SEV_ERROR) {
-        gfx_diamond(c, cx, cy, 5, GFX_RGB(T->error));
+        code_dot(c, cx, cy, 5, GFX_RGB(T->error));
     } else {
         const uint32_t col = GFX_RGB(sev == SEV_WARNING ? T->warning : T->info);
-        gfx_diamond_stroke(c, cx, cy, 5, col);
-        gfx_diamond_stroke(c, cx, cy, 4, col);
+        code_ring(c, cx, cy, 5, col);
+        code_ring(c, cx, cy, 4, col);
     }
 }
 
@@ -547,7 +547,7 @@ static void draw_list_rows(canvas_t *c, rect_t r)
     if (C->panel == PANEL_PROBLEMS) {
         problem_rows();
         if (nprows == 0) {
-            gfx_diamond_stroke(c, r.x + 24, r.y + 22, 4, GFX_RGB(T->ok));
+            code_ring(c, r.x + 24, r.y + 22, 4, GFX_RGB(T->ok));
             ui_text(c, r.x + 38, r.y + 27, GFX_RGB(T->fg2), "No problems in the open files.", r.w - 60);
             return;
         }

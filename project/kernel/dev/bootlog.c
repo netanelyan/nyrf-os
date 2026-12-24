@@ -5,9 +5,12 @@
  * context printed - a task, an interrupt handler - so each byte goes in
  * with interrupts closed, a few at a time, as serial_tx.c's ring does.
  * Escape sequences are dropped by a small state machine (CSI up to its
- * final byte, OSC up to BEL or ST), carriage returns too, and a backspace
- * takes back the character before it, so a line typed with a correction
- * reads as it was meant.
+ * final byte, OSC up to BEL or ST), and a backspace takes back the
+ * character before it, so a line typed with a correction reads as it was
+ * meant. A carriage return that is not the first half of a CRLF means the
+ * line is about to be drawn again - a REPL's prompt redrawn at every key,
+ * a count going up - so the line so far is taken back and only the line
+ * as it was last drawn is kept, when its newline comes.
  *
  * The memory is static, 256 KiB of .bss: the tap is set before the heap
  * exists. The writer appends what is new to the file while the first part
@@ -37,6 +40,8 @@ static char              tail[TAIL_SIZE];
 static volatile uint32_t head_len;
 static volatile uint64_t tail_total; /* bytes ever put in the tail ring */
 static int               esc;        /* the escape-sequence state */
+static int               cr;         /* a carriage return came: the line may be drawn again */
+static uint64_t          line_at;    /* where the line being written began: head_len + tail_total then */
 static char              path[48];
 static uint32_t          written_head;
 static uint64_t          written_tail;
@@ -53,6 +58,28 @@ static void put(char c)
     } else {
         tail[tail_total % TAIL_SIZE] = c;
         tail_total++;
+    }
+    if (c == '\n') {
+        line_at = head_len + tail_total;
+    }
+}
+
+/* The line being written, taken back to where it began - as far as what
+ * is not in the file yet allows, and in one step, not a character at a
+ * time: interrupts are closed. */
+static void unline(void)
+{
+    if (tail_total > 0) {
+        uint64_t to = line_at > HEAD_SIZE ? line_at - HEAD_SIZE : 0;
+        to          = to > written_tail ? to : written_tail;
+        if (to < tail_total && tail_total - to <= TAIL_SIZE) {
+            tail_total = to;
+        }
+    } else {
+        const uint64_t to = line_at > written_head ? line_at : written_head;
+        if (to < head_len) {
+            head_len = (uint32_t)to;
+        }
     }
 }
 
@@ -86,9 +113,17 @@ static void unput(void)
 static void take(char c)
 {
     const uint8_t b = (uint8_t)c;
+    if (esc == 0 && cr && b != '\r') {
+        cr = 0;
+        if (b != '\n') {
+            unline();
+        }
+    }
     switch (esc) {
     case 0:
-        if (b == 0x1B) {
+        if (b == '\r') {
+            cr = 1;
+        } else if (b == 0x1B) {
             esc = 1;
         } else if (b == 0x08) {
             unput();
@@ -210,30 +245,41 @@ static int choose_name(void)
     return 1;
 }
 
-static void write_some(void);
+static void write_some(int all);
 
 /* One writer at a time: a flush that finds the task writing leaves it to it. */
-static void write_out(void)
+static void write_out(int all)
 {
     const uint64_t flags = irq_save();
     const int      mine  = !writing;
     writing              = 1;
     irq_restore(flags);
     if (mine) {
-        write_some();
+        write_some(all);
         writing = 0;
     }
 }
 
-static void write_some(void)
+/* What is new, into the file: all of it before a reboot, otherwise only
+ * finished lines - one still being written may yet be drawn again. */
+static void write_some(int all)
 {
     if (path[0] == '\0') {
         return;
     }
     const uint64_t flags = irq_save();
-    const uint32_t h     = head_len;
-    const uint64_t t     = tail_total;
+    uint32_t       h     = head_len;
+    uint64_t       t     = tail_total;
+    const uint64_t done  = line_at;
     irq_restore(flags);
+    if (!all && t <= TAIL_SIZE) {
+        if (done < HEAD_SIZE) {
+            h = done < h ? (uint32_t)done : h;
+            t = 0;
+        } else if (done - HEAD_SIZE < t) {
+            t = done - HEAD_SIZE;
+        }
+    }
     if (t <= TAIL_SIZE) {
         /* Nothing lost yet: what is new, appended. */
         if (h > written_head) {
@@ -279,7 +325,7 @@ static void writer_main(void *arg)
     }
     klog("[log]   this boot's log is %s\n", path);
     for (int pass = 0;; pass++) {
-        write_out();
+        write_out(0);
         sched_sleep(timer_ms_to_ticks(pass < 15 ? 2000 : 5000));
     }
 }
@@ -297,6 +343,6 @@ void bootlog_start(void)
 void bootlog_flush(void)
 {
     if (writer >= 0 && path[0] != '\0') {
-        write_out();
+        write_out(1);
     }
 }

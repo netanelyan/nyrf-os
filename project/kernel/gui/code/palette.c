@@ -378,7 +378,7 @@ static const ccmd_t commands[] = {
     { "claude.comments", "Claude: Add Comments", "", c_comments },
     { "claude.tests", "Claude: Generate Tests", "", c_tests },
     { "claude.summary", "Claude: Summarize Changes in This File", "", c_summary },
-    { "claude.signIn", "Claude: Sign In with an API Key", "", c_sign_in },
+    { "claude.signIn", "Claude: Connect Your Anthropic Account", "", c_sign_in },
     { "claude.toggleCompletions", "Claude: Toggle Inline Completions", "", c_toggle_completions },
     { "claude.model", "Claude: Choose Model", "", c_model },
     { "claude.menu", "Claude: Show Status Menu", "", c_claude_menu },
@@ -470,7 +470,7 @@ static void c_claude_menu(void)
 {
     qitem_t items[5];
     memset(items, 0, sizeof(items));
-    static const char *const labels[] = { "Open Chat", "Inline Completions", "Choose Model", "Sign In / Change Key", "New Chat" };
+    static const char *const labels[] = { "Open Chat", "Inline Completions", "Choose Model", "Anthropic Account", "New Chat" };
     for (int i = 0; i < 5; i++) {
         ksnprintf(items[i].label, sizeof(items[i].label), "%s", labels[i]);
         items[i].a = i;
@@ -1410,7 +1410,7 @@ void quick_draw(canvas_t *c)
                 col = kind_color(it->b < 0 ? 0 : (q->mode == QUICK_WSYMBOL ? it->score : it->b));
             }
             if (it->icon == IC_FOLDER) {
-                gfx_diamond_stroke(c, x + 8, rr.y + rr.h / 2, 4, GFX_RGB(T->fg2));
+                code_ring(c, x + 8, rr.y + rr.h / 2, 4, GFX_RGB(T->fg2));
             } else {
                 icon(c, it->icon, x + 8, rr.y + rr.h / 2, 16, GFX_RGB(col));
             }

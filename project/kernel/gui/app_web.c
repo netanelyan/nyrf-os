@@ -928,6 +928,10 @@ static int tab_open_go(window_t *w, const go_t *g, int front)
     navigate_ex(w, g, 0);
     if (!front && bw->n > 1) {
         bw->cur = was;
+    } else if (strcmp(g->url, HOME) == 0) {
+        /* A new tab, as Safari's: the address bar has the keys, so an
+         * address can be typed at once. */
+        b->addr_focus = 1;
     }
     tab_shown(w);
     return at;

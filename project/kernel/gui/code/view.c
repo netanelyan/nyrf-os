@@ -2786,7 +2786,7 @@ static void draw_scrollbar(view_t *v, canvas_t *c, rect_t r, int rows_visible)
         int           col;
         const int     row = pos_row(v, d->a, &col);
         const int     y   = r.y + (int)((int64_t)row * r.h / total);
-        gfx_diamond(c, r.x + r.w - 4, y + 2, 3, GFX_RGB(d->sev == SEV_ERROR ? T->error : T->warning));
+        code_dot(c, r.x + r.w - 4, y + 2, 3, GFX_RGB(d->sev == SEV_ERROR ? T->error : T->warning));
     }
 }
 
@@ -3184,7 +3184,7 @@ void view_draw(view_t *v, canvas_t *c, rect_t r, int focused)
             const int fx = x_of_col(v, view_col_of(v, line, ls + (uint32_t)n) - c0 + sh) + 6;
             gfx_chamfer(&text_c, fx, y + 3, 28, M.line_h - 6, 3, CORNERS_ALL, GFX_RGB(T->hover));
             for (int k = 0; k < 3; k++) {
-                gfx_diamond(&text_c, fx + 8 + k * 6, y + M.line_h / 2, 2, GFX_RGB(T->fg2));
+                code_dot(&text_c, fx + 8 + k * 6, y + M.line_h / 2, 2, GFX_RGB(T->fg2));
             }
         }
         /* Problems, under their ranges. */
@@ -3231,10 +3231,10 @@ void view_draw(view_t *v, canvas_t *c, rect_t r, int focused)
             if (worst) {
                 const int dx = r.x + 8, dy = y + M.line_h / 2;
                 if (worst == SEV_ERROR) {
-                    gfx_diamond(&gut_c, dx, dy, 5, GFX_RGB(T->error));
+                    code_dot(&gut_c, dx, dy, 5, GFX_RGB(T->error));
                 } else {
-                    gfx_diamond_stroke(&gut_c, dx, dy, 5, GFX_RGB(worst == SEV_WARNING ? T->warning : T->info));
-                    gfx_diamond_stroke(&gut_c, dx, dy, 4, GFX_RGB(worst == SEV_WARNING ? T->warning : T->info));
+                    code_ring(&gut_c, dx, dy, 5, GFX_RGB(worst == SEV_WARNING ? T->warning : T->info));
+                    code_ring(&gut_c, dx, dy, 4, GFX_RGB(worst == SEV_WARNING ? T->warning : T->info));
                 }
             }
             if (S.line_numbers) {
@@ -3251,9 +3251,9 @@ void view_draw(view_t *v, canvas_t *c, rect_t r, int focused)
             if (!D->large && D->nfolds > 0 && doc_fold_at(D, line) >= 0) {
                 const int collapsed = doc_is_collapsed(D, line);
                 if (collapsed) {
-                    gfx_diamond(&gut_c, v->r.x - FOLD_W / 2 - 2, y + M.line_h / 2, 4, GFX_RGB(T->accent));
+                    code_dot(&gut_c, v->r.x - FOLD_W / 2 - 2, y + M.line_h / 2, 4, GFX_RGB(T->accent));
                 } else if (v->hover_line >= 0) {
-                    gfx_diamond_stroke(&gut_c, v->r.x - FOLD_W / 2 - 2, y + M.line_h / 2, 4, GFX_RGB(T->fg3));
+                    code_ring(&gut_c, v->r.x - FOLD_W / 2 - 2, y + M.line_h / 2, 4, GFX_RGB(T->fg3));
                 }
             }
         }

@@ -3,9 +3,12 @@
 
     nyrfimg.py manifest OUT --version V [--base URL] FILE...
                                     a release's manifest.txt: each file's size and SHA-256
-    nyrfimg.py usb OUT --dist DIR [--system-mib N] [--home-mib N]
+    nyrfimg.py usb OUT --dist DIR [--system-mib N] [--home-mib N] [--packages DIR]
                                     the ready-to-flash image: GPT, an ESP with the loader as
-                                    \\EFI\\BOOT\\BOOTX64.EFI, nyrf-system with slot a, nyrf-home
+                                    \\EFI\\BOOT\\BOOTX64.EFI, nyrf-system with slot a, nyrf-home -
+                                    with the packages of DIR's packages.txt installed in it
+    nyrfimg.py install PKGDIR HOME  the packages of PKGDIR/packages.txt installed into the folder
+                                    HOME, a home as nyrf has it: for the initrd's own
     nyrfimg.py parts IMG            the partition table, as nyrf's disks command lists it
     nyrfimg.py sums IMG             SHA-256 of each partition, and of the sectors outside them
     nyrfimg.py ls IMG PART [PATH] [-R]
@@ -26,10 +29,13 @@ in the root directory, long names where 8.3 cannot hold a name.
 """
 
 import argparse
+import gzip
 import hashlib
+import io
 import os
 import struct
 import sys
+import tarfile
 import time
 import uuid
 import zlib
@@ -536,6 +542,82 @@ def install_slot(vol, slot, dist):
             vol.put("system/%s/%s" % (slot, name), s.read())
 
 
+# -- packages, installed as nyrf installs them (kernel/lib/pkg.c) ----------------------------
+
+PKG_PREFIX = "/home/root/.local"
+PKG_BUILTIN = "/usr/share/packages/packages.txt"
+RECORD_KEYS = ("name", "title", "version", "summary", "category", "exec", "terminal", "icon", "size", "source",
+               "depends", "description")
+
+
+def stanzas(text):
+    out, cur = [], None
+    for line in text.splitlines():
+        line = line.rstrip("\r")
+        if not line or line.startswith("#"):
+            cur = None if not line else cur
+            continue
+        if cur is None:
+            cur = {}
+            out.append(cur)
+        k, _, v = line.partition("=")
+        cur[k] = v
+    return out
+
+
+def install_packages(vol, pkgdir):
+    """Every package of pkgdir/packages.txt unpacked under .local of the
+    home volume, with the record pkg.c's unpack() would write - its PKG's
+    fields, then a file= line a file - so the Store and pkg see them as
+    installed, from the built-in source, and can remove or upgrade them."""
+    names = []
+    with open(os.path.join(pkgdir, "packages.txt"), encoding="utf-8") as f:
+        index = stanzas(f.read())
+    for st in index:
+        with open(os.path.join(pkgdir, st["url"]), "rb") as f:
+            npk = f.read()
+        if hashlib.sha256(npk).hexdigest() != st.get("sha256"):
+            raise SystemExit("%s: does not match its SHA-256 in packages.txt" % st["url"])
+        info, files = {}, []
+        with tarfile.open(fileobj=io.BytesIO(gzip.decompress(npk)), mode="r:") as tar:
+            for m in tar.getmembers():
+                if not m.isfile():
+                    continue
+                data = tar.extractfile(m).read()
+                if m.name == "PKG":
+                    for line in data.decode("utf-8").splitlines():
+                        k, _, v = line.partition("=")
+                        if k:
+                            info[k] = v
+                else:
+                    files.append((m.name, data))
+        for path, data in files:
+            vol.put(".local/" + path, data)
+        icon = info.get("icon", "")
+        info["icon"] = PKG_PREFIX + "/" + icon if icon and ":" not in icon else ""
+        info["terminal"] = "1" if info.get("terminal") in ("1", "yes", "true") else "0"
+        info["size"] = str(sum(len(d) for _, d in files))
+        info["source"] = "file:" + PKG_BUILTIN
+        record = "".join("%s=%s\n" % (k, info.get(k, "")) for k in RECORD_KEYS)
+        record += "".join("file=%s\n" % path for path, _ in files)
+        vol.put(".local/var/pkg/installed/" + info["name"], record.encode("utf-8"))
+        names.append("%s %s" % (info["name"], info.get("version", "")))
+    return names
+
+
+class Folder:
+    """A folder on the host taking files as a volume does: put(path, data)."""
+
+    def __init__(self, root):
+        self.root = root
+
+    def put(self, path, data):
+        full = os.path.join(self.root, *path.split("/"))
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "wb") as f:
+            f.write(data)
+
+
 def build_layout(out, total_mib, layout, dist, size_hint=None):
     """A GPT image of `layout`: (kind, name, MiB, fill) tuples, partitions
     1 MiB aligned. fill(vol or file, part) populates a partition."""
@@ -557,7 +639,7 @@ def build_layout(out, total_mib, layout, dist, size_hint=None):
     return parts
 
 
-def usb_image(out, dist, system_mib=256, home_mib=128):
+def usb_image(out, dist, system_mib=256, home_mib=128, packages=None):
     """The image make dist leaves: what an installed laptop has, on a USB stick."""
     loader = os.path.join(dist, "nyrfboot.efi")
 
@@ -574,7 +656,10 @@ def usb_image(out, dist, system_mib=256, home_mib=128):
         v.mkdir("system/b")
 
     def home(f, p):
-        Fat.format(f, p.first * SECTOR, p.sectors, "NYRF-HOME")
+        v = Fat.format(f, p.first * SECTOR, p.sectors, "NYRF-HOME")
+        if packages:
+            print("  installed in nyrf-home: " + ", ".join(install_packages(v, packages)))
+            v.flush()
 
     layout = [("esp", "EFI system partition", 64, esp, 0),
               ("basic", "nyrf-system", system_mib, system, NO_DRIVE_LETTER),
@@ -638,6 +723,7 @@ def main():
     u.add_argument("--dist", required=True)
     u.add_argument("--system-mib", type=int, default=256)
     u.add_argument("--home-mib", type=int, default=128)
+    u.add_argument("--packages", help="a directory with packages.txt: its packages installed in the home")
     for name in ("parts", "sums"):
         sub.add_parser(name).add_argument("img")
     for name in ("ls", "cat", "rm"):
@@ -650,15 +736,20 @@ def main():
     p = sub.add_parser("put")
     for a in ("img", "part", "src", "dest"):
         p.add_argument(a)
+    i = sub.add_parser("install")
+    i.add_argument("pkgdir")
+    i.add_argument("home")
     a = ap.parse_args()
 
     if a.cmd == "manifest":
         with open(a.out, "w", encoding="ascii", newline="\n") as f:
             f.write(make_manifest(a.version, a.files, a.base))
     elif a.cmd == "usb":
-        for p in usb_image(a.out, a.dist, a.system_mib, a.home_mib):
+        for p in usb_image(a.out, a.dist, a.system_mib, a.home_mib, a.packages):
             print("  %d  %-22s %6d MiB  %s" % (p.index, p.name, p.sectors * SECTOR // MIB, NAMES.get(p.type, p.type)))
         print("built " + a.out)
+    elif a.cmd == "install":
+        print("installed in %s: %s" % (a.home, ", ".join(install_packages(Folder(a.home), a.pkgdir))))
     elif a.cmd == "parts":
         with open(a.img, "rb") as f:
             for p in read_gpt(f):
