@@ -381,17 +381,12 @@ static void render(canvas_t *c, int id, int x, int y, int size)
         break;
     }
     case ICON_SPOTIFY: {
-        /* A green disc and three arcs of sound across it. */
+        /* A green disc with sound in it: three bars, as a meter shows it. */
         base(c, x, y, size, 0x2b2f36, 0x121418);
         gfx_circle(c, U(32) + FX(x), U(32) + FX(y), U(22), GFX_RGB(0x1ed760));
+        static const int8_t h[3] = { 16, 26, 18 };
         for (int k = 0; k < 3; k++) {
-            const int32_t r  = U(26 - k * 5), w = U(4 - (k == 2)) - (k == 2 ? 64 : 0);
-            const int32_t cx = U(32) + FX(x), cy = U(58 - k * 1) + FX(y);
-            for (int a = 736; a < 1000; a += 24) {
-                path_stroke(&p, cx + (int32_t)((int64_t)r * gfx_cos(a) / 16384) + U(k), cy + (int32_t)((int64_t)r * gfx_sin(a) / 16384) - U(k * 5),
-                            cx + (int32_t)((int64_t)r * gfx_cos(a + 24) / 16384) + U(k),
-                            cy + (int32_t)((int64_t)r * gfx_sin(a + 24) / 16384) - U(k * 5), w);
-            }
+            path_rrect(&p, U(21 + k * 9) + FX(x), U(32 - h[k] / 2) + FX(y), U(5), U(h[k]), U(2) + 128);
         }
         path_fill(c, &p, GFX_RGB(0x121418));
         break;

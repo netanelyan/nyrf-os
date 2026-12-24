@@ -156,8 +156,11 @@ extern char ui_wallpaper_file[];
 int        viewer_handles(const char *name);
 int        music_handles(const char *name);
 void       music_open_path(const char *path);
+/* What plays, for the top bar: Music's, or Spotify's when Music is not playing (then 2). */
 int        music_status(char *title, size_t tcap, char *artist, size_t acap, int *playing, uint32_t *color);
 void       music_command(int what); /* 0 play or pause, 1 next, -1 previous */
+int        spotify_status(char *title, size_t tcap, char *artist, size_t acap, int *playing, uint32_t *color);
+void       spotify_command(int what);
 void       claude_signin(void);      /* Claude, open at its page for the API key */
 
 /* -- alarms.c: alarms and the countdown, kept by the desktop ----------------------------- */

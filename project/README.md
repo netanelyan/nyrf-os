@@ -866,7 +866,7 @@ sharing the terminal's clipboard; Viewer, for pictures; Monitor (load over
 the last minute, every task's share, the timer's health); Settings (dark or
 light, wallpaper, accent colour, the terminal's theme, size and prompt,
 the screen's size and scale - kept in `~/.config/desktop`); Claude; the
-Store; Feeds; Music; Weather; Clock; Calculator; About; and Comet.
+Store; Spotify; Feeds; Music; Weather; Clock; Calculator; About; and Comet.
 
 **Claude** ([`app_claude.c`](kernel/gui/app_claude.c)) is a chat with
 Claude, on the client in [`kernel/net/claude.c`](kernel/net/claude.c). It
@@ -949,6 +949,63 @@ DHCP, if it is quicker than that). Icons come with the index and are kept
 in `~/.local/var/pkg/icons`. A program made for the terminal (terminal=1)
 opens in a new terminal with its command typed in; any other starts as the
 launcher starts one. Claude and the Store are in the dock.
+
+**Spotify** ([`app_spotify.c`](kernel/gui/app_spotify.c)) is a remote for
+Spotify Connect. Spotify's audio is protected (Widevine), so nyrf cannot
+play it; what it can do is what a phone's Spotify does for a speaker - say
+what to play, where. It needs **Spotify Premium**, which Spotify requires
+of anything that controls playback, and Spotify open on a phone, a
+computer or a speaker.
+- **Now playing**, along the bottom: the cover (a JPEG, decoded by
+  `jpeg.c`), the title and artists, like and unlike, shuffle, back, play or
+  pause, on, repeat (off, the list, the song), a bar to seek on that runs on
+  by the clock between polls, the device it plays on and its volume. The
+  devices button lists every device Spotify knows, and picking one moves
+  the playing there.
+- **Home** has what was played lately and your playlists; **Search** finds
+  songs, albums, artists and playlists; a playlist's or an album's page
+  lists its songs under its cover with a play button; **Liked Songs** and
+  the **Queue** are pages too. A click on a song plays it in its context
+  (the playlist or album) or with the list it is in; a right click adds it
+  to the queue. Space plays and pauses, the arrows seek, Ctrl+F searches.
+- **What plays shows in the top bar** as Music's song does, when Music is
+  not playing itself, and the status panel's buttons control it.
+- **When Spotify says no** the window says why: no device playing (with a
+  Devices button), Premium needed (403), Spotify asking to slow down (429:
+  it waits as long as Retry-After says, and asks again), the network, or a
+  sign-in Spotify no longer takes. A 401 refreshes the access token and
+  asks again.
+
+**Signing in** needs a browser with JavaScript, which nyrf's has not, so it
+is done once, on any computer, by
+[`tools/spotify-login.py`](tools/spotify-login.py):
+1. Make a free app at developer.spotify.com (Dashboard, Web API) with the
+   redirect URI `http://127.0.0.1:8888/callback`, and copy its Client ID.
+2. Run `python tools/spotify-login.py` (Windows is fine). It opens the
+   browser at Spotify's sign-in, and Spotify sends the browser back to the
+   script, which trades the code for tokens - the Authorization Code flow
+   with PKCE, so there is no client secret to keep.
+3. It writes `~/.config/spotify` (`client_id=` and `refresh_token=`)
+   straight onto nyrf's home partition if it finds a volume labelled
+   NYRFHOME, which Windows, macOS and Linux can all open. If not, it prints
+   the two values: paste them into the Spotify window's sign-in page, or
+   send the file over with `serve`.
+
+From then on nyrf asks accounts.spotify.com for access tokens itself
+(`grant_type=refresh_token`) and keeps the refresh token Spotify rotates
+to. A task of its own does the talking - the window's commands in order,
+the player's state every three seconds, the lists a page asks for, and
+the covers rows show, fetched and decoded as they are wanted and kept in a
+cache of 48 - and the window takes what has come every tick. A poll that
+was read before a click was carried out is not let undo it.
+[`tools/mock_spotify.py`](tools/mock_spotify.py) stands in for the Web API
+and the accounts service, in their shapes - the token endpoint with both
+grants, the player and its commands, devices, the queue, search, playlists,
+albums, Liked Songs, and covers it draws as baseline JPEGs of its own - with
+playback simulated, tokens that expire (`--token-life`), a free account
+(`--free`), no device (`--no-device`) and 429s (`--rate`). Everything above
+was checked against it under QEMU, and the login script against it with
+curl as the browser; no request was made to Spotify.
 
 **Markdown and text fields** are shared pieces: `md_layout()` turns
 Markdown into runs and boxes at a width once, and `md_draw()` and

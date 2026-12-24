@@ -1147,7 +1147,7 @@ static int cc_mouse(int x, int y, uint8_t buttons, uint8_t down, uint8_t up)
             if (rect_contains(cc_music_btn(k), x, y)) {
                 if (k == 3) {
                     cc_show(0);
-                    gui_open(&app_music);
+                    gui_open(music_status(NULL, 0, NULL, 0, NULL, NULL) == 2 ? &app_spotify : &app_music);
                 } else {
                     music_command(k - 1);
                 }

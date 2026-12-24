@@ -105,6 +105,7 @@ project/
     ├── gui/app_web.c             Web: the browser
     ├── gui/app_claude.c          Claude: chats over the API, streamed, kept per chat
     ├── gui/app_store.c           the Store: packages and built-in apps, install, update, remove
+    ├── gui/app_spotify.c         Spotify: a Spotify Connect remote over the Web API
     ├── gui/markdown.c            Markdown laid out into runs and boxes, drawn, hit-tested
     ├── gui/field.c               text fields, one line or several, wrapped
     ├── gui/app_*.c               Terminal, Files, Text, Viewer, Monitor,
@@ -117,7 +118,8 @@ project/
     └── link.ld                   loaded at 0x100000, linked at
                                   0xFFFFFFFF80100000; section layout
 tools/                            check.py (the make check harness), bdf2c.py, homefs.py (reads home.img),
-                                  mkpkg.py and pkgicons.py (make packages), mock_claude.py
+                                  mkpkg.py and pkgicons.py (make packages), mock_claude.py,
+                                  mock_spotify.py, spotify-login.py (signs nyrf in, once)
 packages/                         a directory a package: PKG, src/, files/, icon.png (make packages)
 rootfs/                           the initrd: /etc/nyshrc, /home/root, the fonts
 userland/                         user programs: lib/ (crt0, libc), bin/ (into /bin)

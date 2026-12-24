@@ -901,8 +901,8 @@ static void w_close(window_t *w)
     music_win = music_win == w ? NULL : music_win;
 }
 
-/* For the top bar: the song there is (0 if none), and whether it plays. */
-int music_status(char *title, size_t tcap, char *artist, size_t acap, int *playing, uint32_t *color)
+/* Music's own song (0 if none), and whether it plays. */
+static int own_status(char *title, size_t tcap, char *artist, size_t acap, int *playing, uint32_t *color)
 {
     const mu_t *m = music_win != NULL ? M(music_win) : NULL;
     if (m == NULL || m->cur < 0) {
@@ -924,8 +924,7 @@ int music_status(char *title, size_t tcap, char *artist, size_t acap, int *playi
     return 1;
 }
 
-/* And its buttons: 0 plays or pauses, 1 skips on, -1 back. */
-void music_command(int what)
+static void own_command(int what)
 {
     mu_t *m = music_win != NULL ? M(music_win) : NULL;
     if (m == NULL) {
@@ -935,6 +934,29 @@ void music_command(int what)
         toggle(music_win);
     } else {
         play(music_win, next_index(m, what));
+    }
+}
+
+/* For the top bar: Music's song while it plays, else what Spotify plays
+ * (while its window is open), else Music's paused one - 2 when it is
+ * Spotify's - and whether it plays. */
+int music_status(char *title, size_t tcap, char *artist, size_t acap, int *playing, uint32_t *color)
+{
+    int       own_playing = 0;
+    const int own         = own_status(NULL, 0, NULL, 0, &own_playing, NULL);
+    if (!(own && own_playing) && spotify_status(title, tcap, artist, acap, playing, color)) {
+        return 2;
+    }
+    return own_status(title, tcap, artist, acap, playing, color);
+}
+
+/* And its buttons, for whichever it shows: 0 plays or pauses, 1 skips on, -1 back. */
+void music_command(int what)
+{
+    if (music_status(NULL, 0, NULL, 0, NULL, NULL) == 2) {
+        spotify_command(what);
+    } else {
+        own_command(what);
     }
 }
 
