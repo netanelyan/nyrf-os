@@ -1,8 +1,12 @@
-/* FAT32 on a disk: where the home directory is kept (persist.c).
+/* FAT32 on a disk: where the home directory is kept (persist.c), and the
+ * system partition an installed nyrf boots from (sysvol.c).
  *
- * The volume is the whole disk - no partition table, the way mkfs.fat makes
- * one of an image file - so the disk image opens on the host as it is:
- * mtools (mdir -i home.img ::), a loop mount, 7-Zip, or tools/homefs.py.
+ * A volume is a run of sectors (blkdev_t, disk.h): a partition, as an
+ * installed system has them - formatted by Windows or by mkfs.fat - or a
+ * whole disk with no partition table, the way mkfs.fat makes one of an
+ * image file, so home.img opens on the host as it is: mtools (mdir -i
+ * home.img ::), a loop mount, 7-Zip, or tools/homefs.py. Sectors are
+ * counted from the volume's start, and nothing outside it can be reached.
  *
  * The tree is read once, at mount, into nodes like ramfs's - a directory's
  * children a sorted list - so looking a name up or listing a directory
@@ -18,7 +22,13 @@
  * FAT requires beside it; a name that is already 8.3 is kept as only that,
  * its lower case marked the way Windows NT marks it. Looking a name up
  * matches case first and then ignores it, since FAT is case-insensitive.
- * Times are UTC, to two seconds. One volume at a time. */
+ * Times are UTC, to two seconds.
+ *
+ * Any number of volumes are mounted at once, each node knowing its own; an
+ * operation makes its node's volume the current one (`v`) before it does
+ * anything, which is safe because the VFS calls one at a time. A volume
+ * can be made read-only, so that only the code that means to change it -
+ * an update, on the system partition - ever does. */
 
 #include <kernel/disk.h>
 #include <kernel/fmt.h>
@@ -89,8 +99,11 @@ _Static_assert(sizeof(dirent_t) == 32, "a directory entry is 32 bytes");
 /* Where a long-name entry keeps its 13 UTF-16 characters. */
 static const uint8_t lfn_at[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
 
+struct fat_vol;
+
 typedef struct fat_node {
     vfs_node_t       node; /* first, so a vfs_node_t * is a fat_node_t * */
+    struct fat_vol  *vol;
     struct fat_node *first, *next;
     uint32_t         cluster; /* the first; 0 for an empty file */
     uint32_t         entry;   /* byte offset of its short entry in the parent */
@@ -101,8 +114,9 @@ typedef struct fat_node {
     uint32_t         cur_idx, cur_cl; /* the last cluster reached, for the next access */
 } fat_node_t;
 
-static struct {
-    int       disk;
+typedef struct fat_vol {
+    blkdev_t  dev;
+    int       readonly; /* sysvol.c lifts it for an update; every change fails with VFS_EROFS meanwhile */
     uint32_t  spc, cb; /* sectors, and bytes, per cluster */
     uint32_t  fat_lba, fat_sectors, fats;
     uint32_t  data_lba;
@@ -113,7 +127,12 @@ static struct {
     uint32_t  free, hint;
     int       info_dirty;
     uint8_t   info[512];
-} v = { .disk = -1 };
+} fat_vol_t;
+
+/* The volume the call in progress is on. Every operation sets it from its
+ * node before anything else, and they come one at a time: the VFS holds
+ * its lock around each (vfs.h). */
+static fat_vol_t *v;
 
 static const vfs_ops_t fat_ops;
 static uint8_t         zeros[4096];
@@ -122,12 +141,12 @@ static uint8_t         zeros[4096];
 
 static int dread(uint64_t lba, uint32_t n, void *buf)
 {
-    return disk_read(v.disk, lba, n, buf) == 0 ? VFS_OK : VFS_EIO;
+    return blk_read(&v->dev, lba, n, buf) == 0 ? VFS_OK : VFS_EIO;
 }
 
 static int dwrite(uint64_t lba, uint32_t n, const void *buf)
 {
-    return disk_write(v.disk, lba, n, buf) == 0 ? VFS_OK : VFS_EIO;
+    return blk_write(&v->dev, lba, n, buf) == 0 ? VFS_OK : VFS_EIO;
 }
 
 static void put32(uint8_t *p, uint32_t x)
@@ -225,29 +244,29 @@ static uint64_t from_fat(uint16_t date, uint16_t time)
 
 static int valid(uint32_t c)
 {
-    return c >= 2 && c < v.clusters + 2;
+    return c >= 2 && c < v->clusters + 2;
 }
 
 static uint32_t next_of(uint32_t c)
 {
-    return v.fat[c] & 0x0FFFFFFFu;
+    return v->fat[c] & 0x0FFFFFFFu;
 }
 
 static void set(uint32_t c, uint32_t value)
 {
-    v.fat[c]          = (v.fat[c] & 0xF0000000u) | (value & 0x0FFFFFFFu);
-    v.dirty[c / 128] = 1;
+    v->fat[c]          = (v->fat[c] & 0xF0000000u) | (value & 0x0FFFFFFFu);
+    v->dirty[c / 128] = 1;
 }
 
 static uint32_t alloc_cluster(void)
 {
-    for (uint32_t i = 0; i < v.clusters; i++) {
-        const uint32_t c = 2 + (v.hint - 2 + i) % v.clusters;
+    for (uint32_t i = 0; i < v->clusters; i++) {
+        const uint32_t c = 2 + (v->hint - 2 + i) % v->clusters;
         if (next_of(c) == 0) {
             set(c, EOC);
-            v.free--;
-            v.hint       = c + 1 < v.clusters + 2 ? c + 1 : 2;
-            v.info_dirty = 1;
+            v->free--;
+            v->hint       = c + 1 < v->clusters + 2 ? c + 1 : 2;
+            v->info_dirty = 1;
             return c;
         }
     }
@@ -256,57 +275,57 @@ static uint32_t alloc_cluster(void)
 
 static void free_chain(uint32_t c)
 {
-    for (uint32_t guard = 0; valid(c) && guard < v.clusters; guard++) {
+    for (uint32_t guard = 0; valid(c) && guard < v->clusters; guard++) {
         const uint32_t n = next_of(c);
         if (n == 0) {
             break; /* already free: a broken chain ends here */
         }
         set(c, 0);
-        v.free++;
+        v->free++;
         c = n;
     }
-    v.info_dirty = 1;
+    v->info_dirty = 1;
 }
 
 /* The changed sectors of the FAT, to every copy; and the free count. */
 static int flush(void)
 {
     int r = VFS_OK;
-    for (uint32_t s = 0; s < v.fat_sectors; s++) {
-        if (!v.dirty[s]) {
+    for (uint32_t s = 0; s < v->fat_sectors; s++) {
+        if (!v->dirty[s]) {
             continue;
         }
         uint32_t e = s;
-        while (e < v.fat_sectors && v.dirty[e]) {
-            v.dirty[e++] = 0;
+        while (e < v->fat_sectors && v->dirty[e]) {
+            v->dirty[e++] = 0;
         }
-        for (uint32_t f = 0; f < v.fats; f++) {
-            if (dwrite(v.fat_lba + f * v.fat_sectors + s, e - s, (const uint8_t *)v.fat + (uint64_t)s * 512) != 0) {
+        for (uint32_t f = 0; f < v->fats; f++) {
+            if (dwrite(v->fat_lba + f * v->fat_sectors + s, e - s, (const uint8_t *)v->fat + (uint64_t)s * 512) != 0) {
                 r = VFS_EIO;
             }
         }
         s = e;
     }
-    if (v.info_dirty && v.fsinfo != 0) {
-        put32(v.info + 488, v.free);
-        put32(v.info + 492, v.hint);
-        if (dwrite(v.fsinfo, 1, v.info) != 0) {
+    if (v->info_dirty && v->fsinfo != 0) {
+        put32(v->info + 488, v->free);
+        put32(v->info + 492, v->hint);
+        if (dwrite(v->fsinfo, 1, v->info) != 0) {
             r = VFS_EIO;
         }
     }
-    v.info_dirty = 0;
+    v->info_dirty = 0;
     return r;
 }
 
 static uint64_t lba_of(uint32_t c)
 {
-    return v.data_lba + (uint64_t)(c - 2) * v.spc;
+    return v->data_lba + (uint64_t)(c - 2) * v->spc;
 }
 
 static int zero_cluster(uint32_t c)
 {
-    for (uint32_t s = 0; s < v.spc; s += 8) {
-        const uint32_t k = v.spc - s < 8 ? v.spc - s : 8;
+    for (uint32_t s = 0; s < v->spc; s += 8) {
+        const uint32_t k = v->spc - s < 8 ? v->spc - s : 8;
         if (dwrite(lba_of(c) + s, k, zeros) != 0) {
             return VFS_EIO;
         }
@@ -317,8 +336,8 @@ static int zero_cluster(uint32_t c)
 static uint64_t chain_bytes(uint32_t c)
 {
     uint64_t n = 0;
-    for (uint32_t guard = 0; valid(c) && guard <= v.clusters; guard++) {
-        n += v.cb;
+    for (uint32_t guard = 0; valid(c) && guard <= v->clusters; guard++) {
+        n += v->cb;
         c = next_of(c);
     }
     return n;
@@ -361,12 +380,12 @@ static int io(fat_node_t *f, uint64_t off, void *buf, uint64_t len, int write)
 {
     uint8_t *p = buf;
     while (len > 0) {
-        const uint32_t c = cluster_at(f, (uint32_t)(off / v.cb), write);
+        const uint32_t c = cluster_at(f, (uint32_t)(off / v->cb), write);
         if (c == 0) {
-            return write && v.free == 0 ? VFS_ENOSPC : VFS_EIO;
+            return write && v->free == 0 ? VFS_ENOSPC : VFS_EIO;
         }
-        const uint32_t in = (uint32_t)(off % v.cb);
-        const uint32_t n  = len < v.cb - in ? (uint32_t)len : v.cb - in;
+        const uint32_t in = (uint32_t)(off % v->cb);
+        const uint32_t n  = len < v->cb - in ? (uint32_t)len : v->cb - in;
         const int      e  = span(lba_of(c), in, p, n, write);
         if (e != VFS_OK) {
             return e;
@@ -681,6 +700,7 @@ static fat_node_t *new_node(fat_node_t *dir, const char *name, int type)
         f->node.parent  = dir != NULL ? &dir->node : NULL;
         f->node.ops     = &fat_ops;
         f->node.fs_name = "fat32";
+        f->vol          = v;
     }
     return f;
 }
@@ -789,16 +809,16 @@ static int load_dir(fat_node_t *dir, int depth)
 
 static int grow_dir(fat_node_t *dir)
 {
-    if (dir->alloc + v.cb > DIR_MAX_BYTES) {
+    if (dir->alloc + v->cb > DIR_MAX_BYTES) {
         return VFS_ENOSPC;
     }
-    const uint32_t c = cluster_at(dir, (uint32_t)(dir->alloc / v.cb), 1);
+    const uint32_t c = cluster_at(dir, (uint32_t)(dir->alloc / v->cb), 1);
     if (c == 0) {
         return VFS_ENOSPC;
     }
     const int e = zero_cluster(c);
     if (e == VFS_OK) {
-        dir->alloc += v.cb;
+        dir->alloc += v->cb;
     }
     return e;
 }
@@ -946,8 +966,17 @@ static int set_dotdot(fat_node_t *f, const fat_node_t *parent)
 
 /* -- the operations ---------------------------------------------------------------------- */
 
+/* The node, its volume made the current one. */
+static fat_node_t *on(vfs_node_t *n)
+{
+    fat_node_t *f = (fat_node_t *)n;
+    v             = f->vol;
+    return f;
+}
+
 static int64_t fat_read(vfs_node_t *n, uint64_t off, void *buf, uint64_t len)
 {
+    on(n);
     if (n->type != VFS_FILE) {
         return VFS_EISDIR;
     }
@@ -963,7 +992,10 @@ static int64_t fat_read(vfs_node_t *n, uint64_t off, void *buf, uint64_t len)
 
 static int64_t fat_write(vfs_node_t *n, uint64_t off, const void *buf, uint64_t len)
 {
-    fat_node_t *f = (fat_node_t *)n;
+    fat_node_t *f = on(n);
+    if (v->readonly) {
+        return VFS_EROFS;
+    }
     if (len == 0) {
         return 0;
     }
@@ -989,7 +1021,10 @@ static int64_t fat_write(vfs_node_t *n, uint64_t off, const void *buf, uint64_t 
 
 static int fat_truncate(vfs_node_t *n, uint64_t size)
 {
-    fat_node_t *f = (fat_node_t *)n;
+    fat_node_t *f = on(n);
+    if (v->readonly) {
+        return VFS_EROFS;
+    }
     if (size > 0xFFFFFFFFull) {
         return VFS_EFBIG;
     }
@@ -1005,7 +1040,7 @@ static int fat_truncate(vfs_node_t *n, uint64_t size)
         return e != VFS_OK ? e : e2 != VFS_OK ? e2 : e3;
     }
     /* Shorter: the entry first, then the clusters past the new end freed. */
-    const uint32_t keep = (uint32_t)((size + v.cb - 1) / v.cb);
+    const uint32_t keep = (uint32_t)((size + v->cb - 1) / v->cb);
     uint32_t       tail = 0;
     if (keep == 0) {
         tail       = f->cluster;
@@ -1060,7 +1095,10 @@ static int fat_readdir(vfs_node_t *dir, uint64_t index, vfs_dirent_t *out)
 
 static int fat_create(vfs_node_t *dn, const char *name, int type, vfs_node_t **out)
 {
-    fat_node_t *dir = (fat_node_t *)dn;
+    fat_node_t *dir = on(dn);
+    if (v->readonly) {
+        return VFS_EROFS;
+    }
     if (!name_ok(name)) {
         return VFS_EINVAL;
     }
@@ -1078,7 +1116,7 @@ static int fat_create(vfs_node_t *dn, const char *name, int type, vfs_node_t **o
             kfree(f);
             return VFS_ENOSPC;
         }
-        f->alloc = v.cb;
+        f->alloc = v->cb;
         e        = zero_cluster(f->cluster);
         if (e == VFS_OK) {
             dirent_t dots[2];
@@ -1124,7 +1162,10 @@ static int fat_create(vfs_node_t *dn, const char *name, int type, vfs_node_t **o
 
 static int fat_remove(vfs_node_t *dn, vfs_node_t *child)
 {
-    fat_node_t *dir = (fat_node_t *)dn, *c = (fat_node_t *)child;
+    fat_node_t *dir = on(dn), *c = (fat_node_t *)child;
+    if (v->readonly) {
+        return VFS_EROFS;
+    }
     if (child->type == VFS_DIR && c->first != NULL) {
         return VFS_ENOTEMPTY;
     }
@@ -1143,7 +1184,13 @@ static int fat_remove(vfs_node_t *dn, vfs_node_t *child)
 
 static int fat_rename(vfs_node_t *n, vfs_node_t *new_dir, const char *new_name)
 {
-    fat_node_t *f = (fat_node_t *)n, *from = (fat_node_t *)n->parent, *to = (fat_node_t *)new_dir;
+    fat_node_t *f = on(n), *from = (fat_node_t *)n->parent, *to = (fat_node_t *)new_dir;
+    if (v->readonly) {
+        return VFS_EROFS;
+    }
+    if (to->vol != f->vol) {
+        return VFS_EINVAL; /* to another volume is a copy, which the VFS's caller makes */
+    }
     if (!name_ok(new_name)) {
         return VFS_EINVAL;
     }
@@ -1184,10 +1231,10 @@ static const vfs_ops_t fat_ops = {
 
 /* -- volumes ----------------------------------------------------------------------------- */
 
-static int read_bpb(int disk, bpb_t *b)
+static int read_bpb(const blkdev_t *dev, bpb_t *b)
 {
     static uint8_t sec[512];
-    if (disk_read(disk, 0, 1, sec) != 0) {
+    if (blk_read(dev, 0, 1, sec) != 0) {
         return 0;
     }
     memcpy(b, sec, sizeof(*b));
@@ -1195,61 +1242,104 @@ static int read_bpb(int disk, bpb_t *b)
     return sec[510] == 0x55 && sec[511] == 0xAA && (sec[0] == 0xEB || sec[0] == 0xE9) &&
            b->bytes_per_sector == 512 && spc != 0 && (spc & (spc - 1)) == 0 && b->reserved_sectors != 0 &&
            (b->fats == 1 || b->fats == 2) && b->root_entries == 0 && b->sectors16 == 0 && b->fat_size16 == 0 &&
-           b->fat_size32 != 0 && b->sectors32 != 0 && b->sectors32 <= disk_get(disk)->sectors &&
-           b->root_cluster >= 2;
+           b->fat_size32 != 0 && b->sectors32 != 0 && b->sectors32 <= dev->sectors && b->root_cluster >= 2;
 }
 
-int fat32_probe(int disk)
+int fat32_probe(const blkdev_t *dev)
 {
     bpb_t b;
-    return read_bpb(disk, &b);
+    return read_bpb(dev, &b);
 }
 
-vfs_node_t *fat32_mount(int disk)
+/* The label as Windows shows it: the volume entry in the root directory,
+ * which is what Windows and mlabel change; the BPB's copy, which Windows
+ * leaves as it was at format, only when the root has none. */
+int fat32_label(const blkdev_t *dev, char out[12])
+{
+    static uint8_t sec[4096];
+    bpb_t          b;
+    out[0] = '\0';
+    if (!read_bpb(dev, &b)) {
+        return 0;
+    }
+    const uint64_t root = b.reserved_sectors + (uint64_t)b.fats * b.fat_size32 +
+                          (uint64_t)(b.root_cluster - 2) * b.sectors_per_cluster;
+    const uint32_t n    = b.sectors_per_cluster < 8 ? b.sectors_per_cluster : 8;
+    const char    *from = NULL;
+    if (blk_read(dev, root, n, sec) == 0) {
+        for (uint32_t off = 0; off < n * 512 && sec[off] != 0x00; off += 32) {
+            const dirent_t *d = (const dirent_t *)(const void *)(sec + off);
+            if (sec[off] != 0xE5 && (d->attr & 0x3F) != ATTR_LFN && (d->attr & ATTR_VOLUME)) {
+                from = d->name;
+                break;
+            }
+        }
+    }
+    if (from == NULL && b.boot_signature == 0x29 && memcmp(b.label, "NO NAME    ", 11) != 0) {
+        from = b.label;
+    }
+    if (from != NULL) {
+        int k = 11;
+        memcpy(out, from, 11);
+        while (k > 0 && out[k - 1] == ' ') {
+            k--;
+        }
+        out[k] = '\0';
+    }
+    return 1;
+}
+
+vfs_node_t *fat32_mount(const blkdev_t *dev)
 {
     bpb_t b;
-    if (v.fat != NULL || !read_bpb(disk, &b)) {
+    if (!read_bpb(dev, &b)) {
         return NULL;
     }
-    v.disk        = disk;
-    v.spc         = b.sectors_per_cluster;
-    v.cb          = v.spc * 512;
-    v.fat_lba     = b.reserved_sectors;
-    v.fat_sectors = b.fat_size32;
-    v.fats        = b.fats;
-    v.data_lba    = v.fat_lba + v.fats * v.fat_sectors;
-    if ((uint64_t)v.fat_sectors * 512 > FAT_MAX_BYTES || v.data_lba >= b.sectors32) {
+    fat_vol_t *nv = kzalloc(sizeof(*nv));
+    if (nv == NULL) {
         return NULL;
     }
-    v.clusters = (b.sectors32 - v.data_lba) / v.spc;
-    if (v.clusters + 2 > v.fat_sectors * 128) {
-        v.clusters = v.fat_sectors * 128 - 2;
+    v              = nv;
+    v->dev         = *dev;
+    v->spc         = b.sectors_per_cluster;
+    v->cb          = v->spc * 512;
+    v->fat_lba     = b.reserved_sectors;
+    v->fat_sectors = b.fat_size32;
+    v->fats        = b.fats;
+    v->data_lba    = v->fat_lba + v->fats * v->fat_sectors;
+    if ((uint64_t)v->fat_sectors * 512 > FAT_MAX_BYTES || v->data_lba >= b.sectors32) {
+        kfree(nv);
+        return NULL;
     }
-    v.fat   = kmalloc((size_t)v.fat_sectors * 512);
-    v.dirty = kzalloc(v.fat_sectors);
+    v->clusters = (b.sectors32 - v->data_lba) / v->spc;
+    if (v->clusters + 2 > v->fat_sectors * 128) {
+        v->clusters = v->fat_sectors * 128 - 2;
+    }
+    v->fat   = kmalloc((size_t)v->fat_sectors * 512);
+    v->dirty = kzalloc(v->fat_sectors);
     /* The active FAT: the first, unless mirroring is off and another is named. */
-    const uint32_t active = (b.ext_flags & 0x80) ? (b.ext_flags & 0x0F) % v.fats : 0;
-    if (v.fat == NULL || v.dirty == NULL || dread(v.fat_lba + active * v.fat_sectors, v.fat_sectors, v.fat) != 0) {
-        kfree(v.fat);
-        kfree(v.dirty);
-        v.fat = NULL;
+    const uint32_t active = (b.ext_flags & 0x80) ? (b.ext_flags & 0x0F) % v->fats : 0;
+    if (v->fat == NULL || v->dirty == NULL || dread(v->fat_lba + active * v->fat_sectors, v->fat_sectors, v->fat) != 0) {
+        kfree(v->fat);
+        kfree(v->dirty);
+        kfree(nv);
         return NULL;
     }
-    v.free = 0;
-    for (uint32_t c = 2; c < v.clusters + 2; c++) {
-        v.free += next_of(c) == 0;
+    v->free = 0;
+    for (uint32_t c = 2; c < v->clusters + 2; c++) {
+        v->free += next_of(c) == 0;
     }
-    v.hint   = 2;
-    v.fsinfo = b.fsinfo_sector != 0 && b.fsinfo_sector < b.reserved_sectors ? b.fsinfo_sector : 0;
-    if (v.fsinfo != 0 && (dread(v.fsinfo, 1, v.info) != 0 || get32(v.info) != 0x41615252u ||
-                          get32(v.info + 484) != 0x61417272u)) {
-        v.fsinfo = 0;
+    v->hint   = 2;
+    v->fsinfo = b.fsinfo_sector != 0 && b.fsinfo_sector < b.reserved_sectors ? b.fsinfo_sector : 0;
+    if (v->fsinfo != 0 && (dread(v->fsinfo, 1, v->info) != 0 || get32(v->info) != 0x41615252u ||
+                          get32(v->info + 484) != 0x61417272u)) {
+        v->fsinfo = 0;
     }
-    if (v.fsinfo != 0 && valid(get32(v.info + 492))) {
-        v.hint = get32(v.info + 492);
+    if (v->fsinfo != 0 && valid(get32(v->info + 492))) {
+        v->hint = get32(v->info + 492);
     }
-    if (v.fsinfo != 0 && get32(v.info + 488) != v.free) {
-        v.info_dirty = 1; /* the count it had was stale: it is put right with the first change */
+    if (v->fsinfo != 0 && get32(v->info + 488) != v->free) {
+        v->info_dirty = 1; /* the count it had was stale: it is put right with the first change */
     }
 
     fat_node_t *root = new_node(NULL, "", VFS_DIR);
@@ -1263,9 +1353,9 @@ vfs_node_t *fat32_mount(int disk)
     return &root->node;
 }
 
-int fat32_format(int disk, const char *label)
+int fat32_format(const blkdev_t *dev, const char *label)
 {
-    const uint64_t s64 = disk_get(disk)->sectors;
+    const uint64_t s64 = dev->sectors;
     if (s64 < 2048) {
         return VFS_ENOSPC; /* under a MiB is not worth a filesystem */
     }
@@ -1292,7 +1382,7 @@ int fat32_format(int disk, const char *label)
     int e = VFS_OK;
     for (uint32_t s = 0; e == VFS_OK && s < data + spc; s += 64) {
         const uint32_t k = data + spc - s < 64 ? data + spc - s : 64;
-        e                = disk_write(disk, s, k, z) == 0 ? VFS_OK : VFS_EIO;
+        e                = blk_write(dev, s, k, z) == 0 ? VFS_OK : VFS_EIO;
     }
 
     char lab[11];
@@ -1311,6 +1401,7 @@ int fat32_format(int disk, const char *label)
     b.media               = 0xF8;
     b.sectors_per_track   = 32;
     b.heads               = 64;
+    b.hidden_sectors      = (uint32_t)dev->base;
     b.sectors32           = total;
     b.fat_size32          = fat_sectors;
     b.root_cluster        = 2;
@@ -1328,7 +1419,7 @@ int fat32_format(int disk, const char *label)
     memcpy(sec + 0x5A, "\xFA\xF4\xEB\xFD", 4); /* not a boot disk: booted anyway, it halts */
     sec[510] = 0x55;
     sec[511] = 0xAA;
-    if (e == VFS_OK && (disk_write(disk, 0, 1, sec) != 0 || disk_write(disk, 6, 1, sec) != 0)) {
+    if (e == VFS_OK && (blk_write(dev, 0, 1, sec) != 0 || blk_write(dev, 6, 1, sec) != 0)) {
         e = VFS_EIO;
     }
     memset(sec, 0, 512);
@@ -1337,7 +1428,7 @@ int fat32_format(int disk, const char *label)
     put32(sec + 488, clusters - 1);
     put32(sec + 492, 3);
     put32(sec + 508, 0xAA550000u);
-    if (e == VFS_OK && (disk_write(disk, 1, 1, sec) != 0 || disk_write(disk, 7, 1, sec) != 0)) {
+    if (e == VFS_OK && (blk_write(dev, 1, 1, sec) != 0 || blk_write(dev, 7, 1, sec) != 0)) {
         e = VFS_EIO;
     }
     memset(sec, 0, 512);
@@ -1345,7 +1436,7 @@ int fat32_format(int disk, const char *label)
     put32(sec + 4, 0x0FFFFFFFu);
     put32(sec + 8, EOC); /* the root directory, one cluster */
     for (uint32_t f = 0; e == VFS_OK && f < fats; f++) {
-        e = disk_write(disk, reserved + f * fat_sectors, 1, sec) == 0 ? VFS_OK : VFS_EIO;
+        e = blk_write(dev, reserved + f * fat_sectors, 1, sec) == 0 ? VFS_OK : VFS_EIO;
     }
     /* The root's first entry: the volume's label, which the host shows. */
     dirent_t d;
@@ -1358,7 +1449,7 @@ int fat32_format(int disk, const char *label)
     d.mdate = date;
     d.mtime = time;
     memcpy(sec, &d, sizeof(d));
-    if (e == VFS_OK && disk_write(disk, data, 1, sec) != 0) {
+    if (e == VFS_OK && blk_write(dev, data, 1, sec) != 0) {
         e = VFS_EIO;
     }
     kfree(z);
@@ -1370,12 +1461,34 @@ int fat32_set_mtime(vfs_node_t *n, uint64_t t)
     if (n->ops != &fat_ops) {
         return VFS_EINVAL;
     }
+    on(n);
+    if (v->readonly) {
+        return VFS_EROFS;
+    }
     n->mtime = t;
     return write_entry((fat_node_t *)n);
 }
 
-void fat32_usage(uint64_t *total, uint64_t *free)
+void fat32_usage(vfs_node_t *root, uint64_t *total, uint64_t *free)
 {
-    *total = v.fat != NULL ? (uint64_t)v.clusters * v.cb : 0;
-    *free  = v.fat != NULL ? (uint64_t)v.free * v.cb : 0;
+    *total = *free = 0;
+    if (root == NULL || root->ops != &fat_ops) {
+        return;
+    }
+    vfs_lock();
+    const fat_vol_t *vol = ((fat_node_t *)root)->vol;
+    *total               = (uint64_t)vol->clusters * vol->cb;
+    *free                = (uint64_t)vol->free * vol->cb;
+    vfs_unlock();
+}
+
+int fat32_set_readonly(vfs_node_t *root, int on)
+{
+    if (root == NULL || root->ops != &fat_ops) {
+        return VFS_EINVAL;
+    }
+    vfs_lock();
+    ((fat_node_t *)root)->vol->readonly = on;
+    vfs_unlock();
+    return VFS_OK;
 }

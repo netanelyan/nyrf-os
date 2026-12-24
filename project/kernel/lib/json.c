@@ -231,6 +231,9 @@ int json_str(json_t v, char *out, size_t cap)
         switch (*p) {
         case 'n': out[o++] = '\n'; break;
         case 't': out[o++] = '\t'; break;
+        case 'r': out[o++] = '\r'; break;
+        case 'b': out[o++] = '\b'; break;
+        case 'f': out[o++] = '\f'; break;
         case 'u': {
             /* \uXXXX, as UTF-8; pairs of surrogates are not joined. */
             unsigned cp = 0;

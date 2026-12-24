@@ -14,7 +14,9 @@
  * (the store's, on the home disk). They are read again each time the
  * launcher opens - a few small files - so a program just installed is
  * there at once. Started from here, a program is detached: no terminal,
- * its output to the serial log (proc.h). */
+ * its output to the serial log (proc.h) - unless its entry says
+ * terminal=1, a program of the terminal's like snake, which then gets a
+ * new terminal to run in. */
 
 #include "priv.h"
 
@@ -87,6 +89,11 @@ static int read_entry(const char *dir, const char *name, gui_entry_t *e, char *i
         field(line, end, "exec", e->exec, sizeof(e->exec));
         field(line, end, "category", e->category, sizeof(e->category));
         field(line, end, "icon", icon, icap);
+        char term[4] = "";
+        field(line, end, "terminal", term, sizeof(term));
+        if (term[0] == '1' || term[0] == 't' || term[0] == 'y') {
+            e->terminal = 1;
+        }
         line = end + 1;
     }
     kfree(data);
@@ -218,4 +225,13 @@ int gui_launch(const char *exec, const char *name)
         gui_notify(title, err);
     }
     return pid;
+}
+
+void gui_entry_start(const gui_entry_t *e)
+{
+    if (e->terminal) {
+        terminal_run(e->exec);
+    } else {
+        gui_launch(e->exec, e->name);
+    }
 }

@@ -1,0 +1,10 @@
+name=calc
+title=Calc
+version=1.0
+summary=A calculator for the command line, in doubles
+description=calc 2*pi*sqrt(2) answers at once; calc on its own reads a sum a line. It knows sqrt, exp, log, pow and the trigonometric and hyperbolic functions, and reads pipes too.
+category=Developer tools
+exec=calc
+terminal=1
+bin=calc
+icon=calc

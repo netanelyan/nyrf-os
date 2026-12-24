@@ -70,11 +70,12 @@ keep timing bounded, and every timing-relevant path is measured.
 
 ```
 _start (low)                      boot page tables, jump to the higher half, own stack
-  -> kernel_main
+  -> kernel_main                  from its first line, everything on COM1 kept for the boot log
   -> gdt_init, idt_init           our tables; 0-31 fatal, 32-255 dispatched
   -> pmm_init, vmm_init           bitmap over the memory map; our own page tables
   -> heap_self_test               kmalloc/kfree: size classes, guard pages
   -> acpi_init                    RSDP -> XSDT -> MADT, HPET
+  -> iommu_init                   VT-d off, if the firmware left it on
   -> pic_disable, lapic_init      8259 masked, local APIC on, IPI self-test
   -> hpet_init                    the ruler (or the PIT, if there is none)
   -> timer_init                   TSC and LAPIC timer calibrated, 5 x 10 ms;
@@ -83,7 +84,12 @@ _start (low)                      boot page tables, jump to the higher half, own
   -> sched_init, sched_self_test  this context becomes "main"; fairness,
                                   periods, deadline misses, switch cost
   -> vfs_init                     ramfs at /, the initrd unpacked into it
-  -> persist_init                 AHCI, NVMe; /home/root restored from its disk, if any
+  -> sysvol_init                  AHCI, NVMe, their partitions; nyrf-system on /system,
+                                  when the loader booted an installed system
+  -> persist_init                 /home/root restored from its disk or partition, if any
+  -> bootlog_start                the log into ~/.log/boot-N.log, from a task
+  -> net_init, sound_init, usb_init, i2c_init   the PCI cards (RTL8168 brought up by a
+                                  task); HD Audio; xHCI and its devices; the touchpad's task
   -> ioapic_init                  every pin masked until a driver opens it
   -> term_init                    the framebuffer becomes a 105x31 grid of 12x24 cells
   -> ps2kbd_init, ps2mouse_init, serial_input_init   IRQ 1, 12 and 4
@@ -257,7 +263,8 @@ status bar](terminal.png)
   reports an absolute position. Devices can be plugged in and pulled out
   while it runs, and `usb` lists them. It is polled every 2 ms, like the disk
   and the network card. Hubs are not followed yet, so a keyboard behind one
-  is not seen.
+  is not seen. Other devices go to class drivers: phones and Ethernet
+  dongles become network cards ([real hardware](#real-hardware-a-laptop)).
 - **The status bar** is the live measurement display of feature 7, as
   Powerline segments. It shows uptime, the title, the number of tasks, the CPU
   load with a history whose bars are coloured by their own load, the worst tick
@@ -338,7 +345,7 @@ status, rather than guessing from prompt text.
 | shell | `help`, `history`, `alias`, `unalias`, `export`, `env`, `which`, `time`, `repeat`, `echo`, `clear`, `reset`, `true`, `false`, `exit` |
 | text | `grep [-vcni]` (smart case), `head`, `tail`, `wc`, `nl`, `sort [-nr]`, `less` (a pager, with `/` to search), `watch [-n ms]` |
 | look | `theme`, `font`, `prompt`, `plugin`, `colors`, `glyphs`, `cursor`, `pattern` (POC 1's test pattern) |
-| system | `fetch` (with the logo), `uptime`, `date`, `cal`, `clock`, `cpu`, `mem`, `reboot`, `shutdown` |
+| system | `fetch` (with the logo), `uptime`, `date`, `cal`, `clock`, `cpu`, `mem`, `lspci`, `hwinfo`, `dmesg`, `usb`, `reboot`, `shutdown` |
 | scheduler | `ps`, `top` (a live monitor), `spin`, `rt`, `kill`, `stats`, `bench`, `sleep` |
 | files | `ls` (icons, colours, `-l`), `cd`, `pwd`, `cat`, `mkdir`, `rm`, `cp`, `mv`, `tree`, `find`, `stat`, `du`, `df`, `sync`, `source`, `edit` (a full-screen editor) |
 | desktop | `desktop on` or `off`, `open` (an app, a folder, a file: `open .`), `wallpaper`, `notify` |
@@ -380,9 +387,10 @@ The image opens on the host as it is: `python tools/homefs.py home.img ls
 -R`, `cat` or `get DIR`, or mtools (`mdir -i home.img ::`), or a loop mount.
 Linux's `fsck.fat` finds it clean. A disk in the format this kernel used
 before, ustar snapshots behind a `NYRFHOME` superblock, is read once and
-converted. Any other disk is never written: the disk booted from has a
-partition table, and is left alone. Delete `home.img` for a home directory
-as the initrd has it.
+converted. A disk with a partition table is never chosen this way: an
+installed nyrf keeps its home on a partition of its own, nyrf-home (see
+[Installing](#installing)). Delete `home.img` for a home directory as the
+initrd has it.
 
 **NVMe drives** count as disks too ([`kernel/dev/nvme.c`](kernel/dev/nvme.c)),
 since a laptop of today has no SATA. The controller is found on PCI and
@@ -394,7 +402,7 @@ the driver's own pages named in a PRP list. Like the AHCI driver it polls,
 watching each completion's phase bit. The same rule picks the home disk:
 an NVMe drive with a FAT32 volume across it, or a blank one, which is
 formatted. A drive with a partition table, such as one with Windows on it,
-is never written. Tested in QEMU (`-device nvme`): a blank 64 MiB drive
+is written only inside nyrf's own partitions. Tested in QEMU (`-device nvme`): a blank 64 MiB drive
 was formatted and given the home on the first boot. On the next boot it was
 mounted again, and a note and a 1 MB song copied to it read back. The image
 opens on the host with `homefs.py`, every byte in place.
@@ -409,6 +417,193 @@ no archive can write outside where it is unpacked. Checked both ways
 against Python's zipfile, tarfile and gzip: what nyrf makes opens there
 byte for byte, what they make unpacks here, and a zip whose entry was
 `../../evil.txt` leaves that entry out.
+
+## Installing
+
+nyrf installs beside Windows and Linux on a laptop's own disk, boots from a
+menu of its own, and updates itself. [`../INSTALL.md`](../INSTALL.md) is the
+guide for a person; this is how it works. The rule all of it follows: on a
+disk that holds other systems, nyrf writes only inside its own two
+partitions, and refuses rather than guesses.
+
+```
+GPT disk
+  EFI system partition   \EFI\nyrf\nyrfboot.efi: the loader, the one file nyrf adds there
+  ... Windows, recovery, XBOOTLDR, Linux: never written
+  nyrf-system   FAT32    \system\boot.cfg; \system\a\ and \system\b\, each
+                         kernel.elf, initrd.tar and manifest.txt: two "slots"
+  nyrf-home     FAT32    the home directory, /home/root
+```
+
+Both of nyrf's partitions are of type Microsoft basic data, so Windows reads
+them too, and each is known by its GPT name or its FAT label (Windows'
+tools cannot set the first). nyrf-system has the GPT attribute that keeps
+Windows from giving it a drive letter. The development layout is unchanged:
+`\kernel.elf` beside the loader on `build/esp`, the home on `home.img`, and
+`make run`, `make check` and `tools/drive.py` work as they did.
+
+**Partitions** ([`kernel/dev/part.c`](kernel/dev/part.c)). Every disk's table
+is read at boot. GPT's header and entry array are each checked by their
+CRC-32, and the backup at the end of the disk is read when the primary fails
+- after which nothing is written to that disk at all. Entries must lie in
+the usable area and must not overlap; one that does not makes the disk one
+nyrf does not understand, which it never writes. MBR tables are read for the
+listing. What a partition holds is guessed from its first sectors, as blkid
+does: FAT32 with its label, NTFS, BitLocker, exFAT, ext4, btrfs, LUKS, swap.
+A partition is a block device, a base and a length (`blkdev_t`, `part_read`,
+`part_write`), and nothing outside it can be reached through it. The FAT32
+driver now mounts any number of volumes, on partitions or on whole disks,
+each node knowing its own, and a volume can be made read-only.
+
+The guarantee is one check in `disk_write()`, the place every write to every
+disk passes: on a disk with a partition table, a write is refused - and
+logged - unless it lies wholly inside a partition opened for writing, and
+only two callers ever open one: `persist.c` for nyrf-home and `sysvol.c` for
+nyrf-system, each found by name, of the basic data type, holding FAT32, on a
+disk whose table checks out. Two partitions with the same name are a reason
+to use neither. A blank disk is formatted for a home only in the development
+layout, only when it has no table, and not when the backup GPT is still
+there at its end. `disks` (or `lsblk`; `-v` for GUIDs and sectors) lists all
+of it, and says which partitions nyrf writes.
+
+**The loader** ([`boot/system.c`](boot/system.c), [`boot/menu.c`](boot/menu.c)).
+The same `BOOTX64.EFI`, installed as `\EFI\nyrf\nyrfboot.efi`, looks on every
+FAT volume the firmware can read for `\system\boot.cfg`, preferring the one
+on its own disk (by the device path before the volume's hard drive node), and
+falls back to `\kernel.elf` beside itself. `boot.cfg` is lines of key=value,
+the same ones the kernel reads:
+
+```
+default=a      the slot that boots
+try=b          a slot an update asked to try; - for none
+tries=1        boots of it left
+failed=-       a slot whose try never came up, for update status
+timeout=3      seconds the loader waits for a key
+entry=nyrf     what boots when nobody presses one: nyrf, or another loader's path
+```
+
+A slot is fit to boot only when its `manifest.txt` names its `kernel.elf` and
+`initrd.tar` and both have the size and SHA-256 it gives ([`boot/sha256.c`](boot/sha256.c));
+the loader checks them before every boot. A try is counted down in `boot.cfg`
+before it boots, and if that cannot be written it is not tried at all, so a
+kernel that hangs gets no second go. A try whose count is used up was never
+confirmed: it is marked failed and the default boots. A slot that fails its
+check is skipped for the other, and the kernel is told that it fell back.
+The kernel learns all of it from four fields at the end of `boot_info_t`,
+trusted only behind a magic word of their own, since an update can bring a
+kernel newer than the loader: the slot, whether this boot is a try, the
+system partition's unique GUID (from the hard drive node of its device path),
+and the loader's version.
+
+`boot.cfg` is the one file the loader writes, through the firmware's FAT
+driver - the way systemd-boot counts its tries - and only on the system
+partition. It is written over in place, at least 512 bytes and never shorter
+than it was, so no cluster is freed or allocated; the kernel writes it the
+same way.
+
+The menu is text on the firmware's console: a countdown in which any key
+opens it, then nyrf's current and previous slots, every other system's
+loader found on a FAT volume - Windows Boot Manager, systemd-boot, a shim or
+a GRUB in any `\EFI\<name>\` - and the firmware's own settings, when
+OsIndicationsSupported offers them. Another loader is started as the
+firmware would start it, LoadImage on a device path built from its volume's,
+then StartImage, with the five-minute watchdog armed as the specification
+asks; if it returns, the menu comes back. D makes an entry the default.
+
+![The boot menu, opened during the countdown, in QEMU with OVMF](boot-menu.png)
+
+**Updates** ([`kernel/shell/cmd_update.c`](kernel/shell/cmd_update.c),
+[`kernel/fs/sysvol.c`](kernel/fs/sysvol.c)). The kernel mounts nyrf-system's
+`\system` on `/system`, read-only. `update` fetches a manifest - by default
+the latest GitHub release's, or `channel=` in `~/.config/update` or
+`boot.cfg` - with `http_request()`, which follows GitHub's redirects, and
+requires a certificate that checks out (`--insecure` to accept one that does
+not). Then, in an order that leaves the system bootable if it stops at any
+point:
+
+1. every file is downloaded into memory and checked against the manifest's
+   size and SHA-256; nothing is written before all of them match;
+2. the slot that is not running loses its manifest, so the loader will not
+   boot it half-written;
+3. its files are written, a bar showing the progress, then read back from
+   the disk and hashed again;
+4. its manifest is written, and `boot.cfg` is told to try it once.
+
+The slot written is never the default and never the one running; when the
+running one was picked by hand from the menu, update refuses. A release's
+manifest also names its own download URL (`base`), so a release published
+halfway through a download cannot mix two versions. After the reboot the
+loader counts the try and boots it; once its desktop has been up for five
+seconds, a task (`boot-ok`) makes it the default. `update status` shows both
+slots and what `boot.cfg` will do, `update check` compares versions, `update
+--from DIR|URL` installs from a folder (a release unpacked into the home) or
+another server, and `update rollback` cancels an update waiting for its
+reboot, or makes the other slot the default again once its files are checked.
+In the development layout update refuses: there is no slot to write. The
+version is compiled into the kernel and the loader (`make VERSION=`, by
+default `git describe`), and shown by `update status` and About.
+
+**Releases.** `make dist` leaves in `dist/` the kernel, the initrd, the
+loader, `manifest.txt` and `nyrf-usb.img`, a GPT disk laid out as an install
+is, to flash onto a USB stick. [`tools/nyrfimg.py`](tools/nyrfimg.py) builds
+it, and reads, writes and checksums such images, with nothing but Python: no
+parted, no mtools, no root, the same on Windows and on GitHub's runners. The
+volumes it makes are FAT32 as Windows makes them, and Linux's `fsck.fat`
+finds them clean. [`.github/workflows/release.yml`](../.github/workflows/release.yml)
+runs `make TOOLCHAIN=clang dist` for a pushed tag `v*` and attaches the
+result to the release: `git tag v0.1.0 && git push --tags` is the whole
+procedure. The clang build was run as the workflow runs it, in a Fedora with
+clang 21 and lld, from a clean copy of the tree.
+
+**Installers.** [`tools/install-windows.ps1`](tools/install-windows.ps1)
+checks, before it changes anything: elevation, UEFI, GPT, 512-byte sectors,
+no Intel RST/VMD in the way, Secure Boot off (`Confirm-SecureBootUEFI`),
+BitLocker off on every volume (`Get-BitLockerVolume`, else `manage-bde`),
+nyrf not there already, the release's every file against its manifest, and
+room to shrink C: and still keep 10 GB free (`Get-PartitionSupportedSize`).
+It shows the disk and the plan, asks for YES, keeps a copy of the BCD, then
+shrinks with `Resize-Partition`, makes the two partitions at offsets it
+computed and checked against the next partition, formats them, copies and
+hashes the system, mounts the ESP (`mountvol /S`) for the loader, and adds a
+firmware boot entry the way rEFInd's documentation does (`bcdedit /copy
+{bootmgr}`, `/set path`, `{fwbootmgr} displayorder`, last unless `-First`).
+It offers to turn off Fast Startup, and records what it did for
+[`tools/uninstall-windows.ps1`](tools/uninstall-windows.ps1), which removes
+the entry and the loader, and the partitions only when asked twice.
+`-WhatIf` prints every step and command and changes nothing.
+[`tools/install-linux.sh`](tools/install-linux.sh) does the same with
+`sfdisk`, `mkfs.fat` and `efibootmgr`, into unallocated space only, also
+naming the partitions in the GPT and adding nyrf to systemd-boot's menu when
+that is what boots. Given an image file instead of a disk, it writes the
+volumes with mtools and makes no boot entry, which is how it is tested
+without root.
+
+**Tested.** `make check-install` ([`tools/installtest.py`](tools/installtest.py))
+builds three versions, the third with a kernel that faults at boot, and a disk
+laid out as the laptop's: ESP with stand-ins for Windows Boot Manager,
+systemd-boot and Fedora's shim and GRUB ([`tools/fakeboot.c`](tools/fakeboot.c)),
+MSR, Windows (NTFS), nyrf-system and nyrf-home in the space after it as
+entries 7 and 8, then recovery, XBOOTLDR and Linux. One QEMU session after
+another, under OVMF: the menu opened with a key, Windows started from it and
+returning, nyrf started, a file written to the home; that file still there
+after a reboot, an update fetched over HTTP from the host, tried on the next
+boot and confirmed by the desktop; a good update whose kernel was then
+damaged on the disk, refused by the loader for the slot before; the faulting
+kernel, whose one try is spent, so that after a reset the loader goes back by
+itself; and the same disk booted as an NVMe drive. After every session, every
+partition that is not nyrf's - the ESP among them - and every sector outside
+the partitions is checked to be byte for byte what it was. All 24 checks
+pass. The logs and screenshots are left in `build/itest/`; the menu above is
+one of them. Linux's `fsck.fat` finds nyrf's volumes clean afterwards,
+written as they were by `nyrfimg.py`, by nyrf's FAT32 driver and by the
+firmware's.
+
+Not tested on real hardware yet: the HP firmware's handling of the boot
+entry and of writes to `boot.cfg`, its console for the menu, the Realtek
+network card behind `update`, and the installers against a real disk - the
+Windows one has been run in `-WhatIf` and checked by PowerShell's parser,
+the Linux one run for real against an image file in WSL, whose result then
+booted in QEMU.
 
 ## Programs
 
@@ -448,8 +643,8 @@ when a command is not a builtin: `hello`, or a path like `./a.out`.
   one after another, each one's output collected whole (up to 64 KiB)
   before the next begins. That is a capture, not a stream.
 - **Programs start programs.** `spawn(path, argv)` starts another beside
-  the one that asks, with a name looked for in `/bin`. `wait(pid, &status)`
-  waits for one, or for any. A program and the ones it started are a group:
+  the one that asks, with a name looked for along the path (`/bin`, then
+  `~/.local/bin`). `wait(pid, &status)` waits for one, or for any. A program and the ones it started are a group:
   they share the terminal, Ctrl+C ends them all, and a program's end waits
   for those it did not wait for itself.
 - **Floating point.** Programs are built with SSE2, and each has its own x87
@@ -510,51 +705,59 @@ frames a second, text, a dot that follows the pointer, a chirp on a click.
 Programs of more than one file live in `userland/apps/<name>/`, every `.c`
 there linked into `/bin/<name>`.
 
-### Outbound: a driving game, and a renderer for it
+### Packages: `pkg`
 
-[`userland/apps/outbound/`](userland/apps/outbound/) is the student's
-browser game [Outbound](https://github.com/netanelyan/outbound) ported to
-nyrf: an endless procedural road, eight cars, a manual gearbox you can
-stall and money-shift, traffic, an autopilot and four kinds of weather.
-It is in the launcher (Games), or `outbound` in the shell.
+Programs that are not in the initrd come as packages
+([`kernel/lib/pkg.c`](kernel/lib/pkg.c), the format in
+[`include/kernel/pkg.h`](include/kernel/pkg.h)), installed under
+`~/.local` - on the home disk, since `/` is a RAM filesystem made again
+from the initrd at every boot.
+- **A package** is `name-version.npk`: a gzipped ustar archive of `PKG`
+  (key=value lines: name, title, version, summary, description, category,
+  exec, terminal, depends) and the files it installs by their paths under
+  the prefix: `bin/<prog>`, `share/<name>/icon.png`, and
+  `share/applications/<name>.app`, the entry the launcher reads (name,
+  summary, exec, icon, category, and terminal=1 for a program that wants a
+  terminal).
+- **A repository** is an index, `packages.txt`: a stanza of key=value lines
+  a package - the same fields, and size, download, sha256, and url and icon
+  relative to the index. The sources are the lines of
+  `~/.config/pkg/sources`; with no such file, the one source is this
+  project's latest release on GitHub,
+  `https://github.com/netanelyan/nyrf-os/releases/latest/download/packages.txt`.
+- **Installing** downloads the `.npk` whole, checks its SHA-256 against the
+  index before anything is unpacked, gunzips it, and walks the archive. A
+  name that is absolute or climbs with `..` is refused, so a package can
+  only write under `~/.local`. What it depends on is installed first. Each
+  installed package has a record in `~/.local/var/pkg/installed/<name>`:
+  its fields and a `file=` line for every file it put down. Removing reads
+  the record back, so removing and upgrading are exact; an upgrade removes
+  the old files, then installs the new.
+- **`pkg`**: `update` (every source's index again), `search [words]`,
+  `info name`, `install name...` or `install ./file.npk`, `remove name...`,
+  `upgrade`, `list [--installed]`, `source [add|remove url]`, with a
+  progress bar for downloading, unpacking and removing, and Ctrl+C to stop
+  a download.
+- **The path.** A name without `/` is looked for along `/bin`, then
+  `~/.local/bin` (`$PATH`; `export PATH=...` changes it), by the shell, by
+  `spawn()`, by the highlighting and by Tab.
 
-The original is three.js on WebGL; nyrf has no GPU, so the port is the
-simulation translated line for line - the road's heading function, the
-terrain rings, villages, forest, city and autobahn, the engine as a
-rotating inertia against a clutch, the traffic and autopilot rules, every
-constant - on a software renderer of its own:
-
-- **Baked light.** Each 180 m chunk is built (over several frames, a few
-  milliseconds at a time) into cells of meshes whose vertices carry their
-  lit, tone-mapped colour: three.js's Lambert, ACES filmic and sRGB, worked
-  out once. A frame is a transform, a fog factor from a table by depth,
-  and a scanline fill with a 1/z depth buffer and the pixel-centre rule.
-  Cells are culled by sphere and drawn at three levels of detail.
-- **What varies by view** is done per frame: the road's sheen (the low sun,
-  a wet road's sky, GGX and three's split-sum approximation), the cars'
-  paint, glass and chrome, and the sky, which is the original's dome
-  shader evaluated on a grid every fourth pixel behind everything drawn.
-- **Windows and tiles** are pictures reduced to 31-colour palettes, each
-  face given its palette already lit, so the fill looks colours up,
-  perspective-correct; far away a face takes the picture's average.
-- **The picture** is the window's 16:9 divided by a whole number near the
-  quality's target, so scaling it up repeats pixels and is nearly free.
-  The HUD is drawn over it in the desktop's TrueType.
-- **The sound** is the original's Web Audio graph - three detuned
-  band-limited sawtooths through a low-pass that opens with the revs, and
-  filtered noise for wind, tyres and a grinding gearbox - a sample at a
-  time, about 80 ms ahead of the card.
-
-At the default 960 by 540 window (480 by 270 inside it) a frame's work is
-about 10 ms under WHPX, held to 60 frames a second: 3 ms for the world,
-0.8 for the cars, 1.1 for paint and decals, 0.8 for the sky, 0.7 for the
-HUD's text and 1.6 to present. The quality setting's HIGH, every pixel of
-the window, is 16.6 ms. `outbound --bench` drives on the autopilot and
-measures it, `--repeat N` draws one frame N times and reports the least;
-`--car`, `--road`, `--weather`, `--traffic`, `--manual`, `--autopilot`,
-`--cam`, `--quality`, `--at village`, `--seconds`, `--shot` and `--debug`
-(or F3) set up a scene without the menu. `host/` builds the same sources
-on the development machine and renders frames to PNG.
+**Making packages.** A package is declared by a directory
+[`packages/<name>/`](packages/): its `PKG`, with `bin=` naming the
+programs of `/bin` it carries, and optionally `src/<prog>.c` for programs
+of its own (built like userland's), `files/` for `share/<name>/`, and an
+`icon.png` - or `icon=` naming a drawing of
+[`tools/pkgicons.py`](tools/pkgicons.py), which draws them in the
+desktop's style. `make TOOLCHAIN=zig packages` builds them all with
+[`tools/mkpkg.py`](tools/mkpkg.py) into `dist/packages/`: an `.npk` each,
+its icon beside it, and `packages.txt`. A release uploads that directory
+whole. The archives are the same bytes for the same input. Five samples
+ship: snake, guess, calc, mandel, and fortune, whose program is in no
+`/bin` and so shows the path at work. Tested against `python -m
+http.server` over `dist/packages` from the host (`pkg source add
+http://10.0.2.2:PORT/packages.txt`): update, search, install with its
+hash checked, the program run by name, info, list, remove, upgrade to a
+version built with `--set name:version=...`.
 
 ### cc: C, compiled on nyrf
 
@@ -605,6 +808,99 @@ varargs, `switch`, `goto` and the heap. A compile costs 2 to 9 ms. That
 needed the programs' `malloc` rebuilt: it walked every block ever made, so
 cc's hundred thousand small allocations took 1.5 s. It now carves blocks
 from 64 KiB chunks and searches only the freed ones.
+
+### Outbound: a driving game, and a renderer for it
+
+[`userland/apps/outbound/`](userland/apps/outbound/) is the student's
+browser game [Outbound](https://github.com/netanelyan/outbound) ported to
+nyrf: an endless procedural road, eight cars, a manual gearbox you can
+stall and money-shift, traffic, an autopilot and four kinds of weather.
+It is in the launcher (Games), or `outbound` in the shell.
+
+The original is three.js on WebGL; nyrf has no GPU, so the port is the
+simulation translated line for line - the road's heading function, the
+terrain rings, villages, forest, city and autobahn, the engine as a
+rotating inertia against a clutch, the traffic and autopilot rules, every
+constant - on a software renderer of its own:
+
+- **Baked light.** Each 180 m chunk is built (over several frames, a few
+  milliseconds at a time) into cells of meshes whose vertices carry their
+  lit, tone-mapped colour: three.js's Lambert, ACES filmic and sRGB, worked
+  out once. A frame is a transform, a fog factor from a table by depth,
+  and a scanline fill with a 1/z depth buffer and the pixel-centre rule.
+  Cells are culled by sphere and drawn at three levels of detail.
+- **What varies by view** is done per frame: the road's sheen (the low sun,
+  a wet road's sky, GGX and three's split-sum approximation), the cars'
+  paint, glass and chrome, and the sky, which is the original's dome
+  shader evaluated on a grid every fourth pixel behind everything drawn.
+- **Windows and tiles** are pictures reduced to 31-colour palettes, each
+  face given its palette already lit, so the fill looks colours up,
+  perspective-correct; far away a face takes the picture's average.
+- **The picture** is the window's 16:9 divided by a whole number near the
+  quality's target, so scaling it up repeats pixels and is nearly free.
+  The HUD is drawn over it in the desktop's TrueType.
+- **The sound** is the original's Web Audio graph - three detuned
+  band-limited sawtooths through a low-pass that opens with the revs, and
+  filtered noise for wind, tyres and a grinding gearbox - a sample at a
+  time, about 80 ms ahead of the card.
+
+At the default 960 by 540 window (480 by 270 inside it) a frame's work is
+about 10 ms under WHPX, held to 60 frames a second: 3 ms for the world,
+0.8 for the cars, 1.1 for paint and decals, 0.8 for the sky, 0.7 for the
+HUD's text and 1.6 to present. The quality setting's HIGH, every pixel of
+the window, is 16.6 ms. `outbound --bench` drives on the autopilot and
+measures it, `--repeat N` draws one frame N times and reports the least;
+`--car`, `--road`, `--weather`, `--traffic`, `--manual`, `--autopilot`,
+`--cam`, `--quality`, `--at village`, `--seconds`, `--shot` and `--debug`
+(or F3) set up a scene without the menu. `host/` builds the same sources
+on the development machine and renders frames to PNG.
+
+### Last Ember: a game
+
+[`userland/apps/lastember/`](userland/apps/lastember/) is the student's own
+browser game, [Last Ember](https://github.com/netanelyan/lastember), ported
+to C as a program with a window of its own: `lastember` in the shell, or Last
+Ember in the launcher under Games. Gather and hunt by day, keep the campfire
+burning, and hold out against the wolves, lynx and bears that come each
+night, more every night, an alpha wolf every fifth; pick a perk at each dawn.
+The simulation is the original's, update for update: the same constants
+(`data.c` is `data.js`), the same predator path field that walks round walls
+and breaks the weakest one, the same seeded generator, so a seed makes the
+same island the browser does.
+
+- **Drawing.** The original painted with the browser's canvas and finished
+  with a WebGL shader. Here a small Canvas 2D (`canvas.c`: paths, transforms,
+  anti-aliased non-zero fills, round-capped strokes, clips) paints the same
+  sprites and creatures at the art resolution, about two window pixels to a
+  pixel, into layers; `pixel.c` does the shader's work on the CPU - hard
+  edges with a dark outline for solid things, ordered dither for see-through
+  ones, the night and the firelight in dithered bands - and scales the
+  picture up. Walls and other still structures are drawn once into sprites
+  of their own: blending is associative, so the pixels are the same.
+- **The HUD and menus** were HTML and CSS; they are drawn at the same CSS
+  sizes in the game's two pixel fonts, Tiny5 and Jersey 15 (SIL OFL), made
+  into bitmaps by [`tools/pixfont2c.py`](tools/pixfont2c.py).
+- **Sound** was WebAudio; `audio.c` is its oscillators, biquads, envelopes,
+  the howl and the compressor as arithmetic, into the sound card's stream.
+- **Controls** are the original's keyboard: WASD or arrows, Shift to sprint,
+  Space to roll, J to swing, K to shoot, E to use (and to fish), F to eat, Q
+  for a bandage, C and B then 1-0 to craft and build, X to remove, Esc to
+  pause, M for the sound. The mouse aims, swings (left), shoots (right) and
+  places, and works the panels.
+- **Saving.** A run is saved at each dawn and whenever it is paused, in
+  `~/.config/lastember/save` - text, and only what changed on the island,
+  since the seed makes the rest - so with a home disk Continue carries on
+  after a reboot.
+- **Testing.** `lastember --start`, `--night`, `--dawn`, `--day N`,
+  `--camp` (a built camp and a full pack), `--shore` (at the water with a
+  rod), `--seed N`, `--god`, `--speed X`, and `--fps`, which prints where a
+  frame's time goes to the serial line. `tools/drive.py` has `keydown:`,
+  `keyup:` and `hold:` steps for playing it.
+
+At 1246x612, the window the desktop gives it, a day frame is 6-8 ms of work
+and a night with a camp and a pack of wolves 12-14 ms, of which 3-6 ms is
+the kernel copying the frame into the window, so it holds 60 frames a
+second on an otherwise quiet machine.
 
 ### Every CPU
 
@@ -662,12 +958,23 @@ why the descriptors are now written already marked accessed.
 [`kernel/net/`](kernel/net/) is a network stack written from the Ethernet
 frame up, with no code taken from anywhere.
 
-- **The card** ([`e1000.c`](kernel/net/e1000.c)) is Intel's e1000 family:
-  the 82540EM that QEMU and VirtualBox emulate, and the 82574L. It uses two
-  rings of 64 legacy descriptors. It is polled, not interrupt-driven: the
-  82540EM has no MSI, and the network task looks at the receive ring, which
-  is plain memory, every tick while traffic flows and every 10 ticks
-  otherwise.
+- **The cards**, each polled, not interrupt-driven: the network task looks
+  at the receive ring, which is plain memory, every tick while traffic
+  flows and every 10 ticks otherwise.
+  - Intel's e1000 family ([`e1000.c`](kernel/net/e1000.c)), the 82540EM
+    that QEMU and VirtualBox emulate, and the 82574L: two rings of 64
+    legacy descriptors.
+  - Realtek's RTL8111/8168 ([`rtl8168.c`](kernel/net/rtl8168.c)), the
+    Ethernet port of most laptops (see [real hardware](#real-hardware-a-laptop)).
+  - USB network devices ([`usbnet.c`](kernel/dev/usbnet.c)): a phone
+    tethering over RNDIS or CDC-NCM, a dongle over CDC-ECM.
+
+  A driver hands its card to the stack with `net_attach()`, and a USB one
+  takes it back with `net_detach()` when it is pulled out. The stack uses
+  the first card, in the order they came, that has a link, and moves to
+  another when that one loses its link; a new card or a link that comes
+  back means asking DHCP again, since it may be another network. `netinfo`
+  lists the cards, which is in use and their links.
 - **The stack** ([`net.c`](kernel/net/net.c)): Ethernet, ARP with a cache,
   IPv4, ICMP (it answers pings and sends them), UDP sockets, a DHCP client
   that renews its lease, a DNS resolver with a cache, and SNTP.
@@ -777,6 +1084,107 @@ Underneath, `http_send()` takes any method, the caller's headers and a body
 of any type, and can hand a 2xx answer's body over as it arrives, chunked
 coding undone a byte at a time; the answer's headers stay readable, a
 `Set-Cookie` at a time.
+## Real hardware: a laptop
+
+The machine this is meant to run on next is an HP 240 G9: Alder Lake-P, a
+Realtek RTL8111H Ethernet port, an ELAN touchpad on I2C, Intel Smart
+Sound with a Realtek ALC236, an NVMe SSD, a PS/2 keyboard. QEMU emulates
+none of the first three, so each driver for them logs every step with
+what it read, and the log of every boot is kept on disk to bring back.
+
+**The boot log** ([`bootlog.c`](kernel/dev/bootlog.c)). Every byte the
+kernel sends to COM1 is also kept from its first line, with the
+terminal's colours and cursor movements taken out, so it reads as plain
+text. Once the home directory is mounted, a task writes it to
+`~/.log/boot-N.log`, one more than the last, keeping the five newest; it
+appends what is new every two seconds at first and every five after, and
+before a reboot. The shell's session is mirrored to COM1 too, so running
+`hwinfo` before rebooting into Windows puts its answer in the file. `dmesg`
+shows the kernel's lines, `dmesg -a` all of it.
+
+**Looking at the machine.** `lspci [-v]` lists every PCI function - found
+by following the bridges from bus 0, so a device behind a root port is
+seen whatever bus it is on - with its class, name and the driver that
+took it. `hwinfo` gives the CPU, memory, display, disks, network cards
+and links, USB devices, I2C controllers and touchpad, the sound codec,
+and the PCI devices with no driver (the Wi-Fi card, an RTL8852BE, which
+is left alone). `netinfo` and `usbnet` show the network side.
+
+**The IOMMU** ([`iommu.c`](kernel/dev/iommu.c)). Every driver gives devices
+physical addresses, so if the firmware left Intel VT-d's translation or
+its protected memory regions on, they are turned off at boot, as Linux
+does when it does not use the IOMMU. Tested with QEMU's intel-iommu, with
+translation turned on first.
+
+**Ethernet: the RTL8168** ([`rtl8168.c`](kernel/net/rtl8168.c)), written from
+what Linux's r8169 and FreeBSD's re(4) do. The chip's version is read
+from TxConfig (XID 0x541 is the 8168H); from the 8168G on, the receiver
+is gated while the FIFOs drain and the chip is taken back from its
+out-of-band firmware; the MAC address comes from ERI 0xE0; then a reset,
+two rings of 256 descriptors, the registers Linux's `rtl_hw_start` sets
+(ASPM and clock requests off, the 8168G/H FIFO sizes, the receiver
+ungated) and the PHY through its OCP window, reset and negotiating. It
+is brought up by a task after boot, with a bound on every wait.
+[`tools/test/rtl8168_sim.c`](tools/test/rtl8168_sim.c) compiles the driver
+on the host against a simulated chip and checks the bring-up, the
+registers it leaves, the link, a thousand frames each way across the
+rings' ends, full rings and damaged frames; on the chip itself it is
+untested.
+
+**USB networking** ([`usbnet.c`](kernel/dev/usbnet.c)), the way to a network
+that can be tested today. The xHCI driver offers every device that is
+not a keyboard or a pointer to class drivers, each of its configurations
+in turn (a dongle's CDC one usually comes after its maker's own), with
+bulk and interrupt endpoints and recovery from a halted one. This one
+speaks:
+- **CDC-ECM**, one frame per transfer: USB Ethernet dongles (the RTL8153
+  ones among them) and QEMU's usb-net;
+- **CDC-NCM**, frames gathered into blocks: newer Android phones;
+- **RNDIS**, each frame behind a header, set up with control messages:
+  Android's classic USB tethering.
+
+Where a device offers several, ECM is taken, then NCM, then RNDIS;
+`usbnet prefer rndis` changes that for the next one plugged in. Tested in
+QEMU with `-device usb-net` on qemu-xhci and no other card: as ECM and,
+after `usbnet prefer rndis` and the device unplugged and plugged again,
+as RNDIS - DHCP, ping, HTTPS, and Wikipedia's 968 KiB USB article.
+NCM has no device in QEMU. The xHCI driver takes the chipset's
+controller, at 00:14.0, when a machine has a second one for Thunderbolt.
+
+**The touchpad** ([`i2c_dw.c`](kernel/dev/i2c_dw.c), [`i2c_hid.c`](kernel/dev/i2c_hid.c),
+[`hid.c`](kernel/dev/hid.c), [`touchpad.c`](kernel/dev/touchpad.c)). It is on
+I2C: a DesignWare I2C master behind the chipset's LPSS, polled, and on it
+a device speaking HID over I2C. With no AML interpreter, ACPI's tables
+are searched by their bytes for each Device's I2cSerialBus resource and
+what its `_INI` stores into it (HP's firmware picks the touchpad's maker
+at run time); this laptop's own tables, read from Windows' registry, give
+"ELAN0794 at 0x15 on \_SB.PC00.I2C1, 400 kHz, HID descriptor at 0001" -
+where Windows has it. Those are tried first, then the usual addresses,
+never one ACPI gives to another kind of device (this machine has power
+monitors at 0x15 on another bus). The device is reset, its report
+descriptor parsed, and a precision touchpad switched to reporting
+contacts: one finger moves the pointer, two scroll, a tap clicks, a
+two-finger tap right-clicks, the pad pressed clicks. Its interrupt line
+is a GPIO pin of a controller not driven here, so it is read 125 times a
+second instead, and how it answers that is logged.
+[`tools/test/hid_test.c`](tools/test/hid_test.c) checks the parser and the
+gestures with Microsoft's sample precision touchpad descriptor, and
+[`tools/test/acpi_i2c_test.c`](tools/test/acpi_i2c_test.c) runs the ACPI
+search over table files.
+
+**Sound.** The Smart Sound controller calls itself a multimedia device
+(class 0x0401), not HD Audio, so [`sound.c`](kernel/dev/sound.c) now takes
+the Smart Sound controllers by their IDs and does what Linux does for
+them as HD Audio: snooping on, clock gating off while the link resets,
+the link powered at a clock other than 6 MHz. A codec with speakers and
+a headphone jack has both driven, and the speakers go quiet while
+headphones are in.
+
+**On the laptop**, after booting nyrf: plug in an Ethernet cable, or
+connect a phone by USB and turn on USB tethering (Android: Settings,
+Network, Hotspot and tethering, USB tethering), and check with `netinfo`;
+run `hwinfo`; then reboot into Windows and send `~/.log/boot-N.log` from
+the home partition.
 
 ## The web
 
@@ -917,8 +1325,161 @@ time or all), highlighting for C, shell and Markdown, undo and redo,
 sharing the terminal's clipboard; Viewer, for pictures; Monitor (load over
 the last minute, every task's share, the timer's health); Settings (dark or
 light, wallpaper, accent colour, the terminal's theme, size and prompt,
-the screen's size and scale - kept in `~/.config/desktop`); Feeds; Music;
-Weather; Clock; Calculator; About; and Comet.
+the screen's size and scale - kept in `~/.config/desktop`); Claude; the
+Store; Spotify; Feeds; Music; Weather; Clock; Calculator; About; and Comet.
+
+**Claude** ([`app_claude.c`](kernel/gui/app_claude.c)) is a chat with
+Claude, on the client in [`kernel/net/claude.c`](kernel/net/claude.c). It
+signs in with an **API key from console.anthropic.com**: a claude.ai Pro or
+Max subscription cannot be used, because Anthropic lets only its own apps
+sign in with one, so a program of our own uses the API, which is billed by
+use. With no key the app opens on a page that says so, with a field to
+paste the key into (Ctrl+V, or the middle button), Test and save (it asks
+`GET /v1/models`, which costs nothing) and a button that opens
+console.anthropic.com in Web. `claude key sk-ant-...` in the shell does the
+same, and so does a line `key=sk-ant-...` in `.config/claude/config` on the
+home partition, written from Windows (it is FAT32) - easier than typing a
+key a hundred letters long. Settings has a Claude page: the key, Sign out,
+and the model and effort new chats start with.
+- **Chats** are listed down the side by day (Today, Yesterday, Previous 7
+  days...), with New chat (Ctrl+N) and a search over titles and words
+  (Ctrl+K). A right click renames or deletes one; a double click renames.
+  A chat is named from its first message.
+- **Writing.** The box grows with what is written; Enter sends, Shift+Enter
+  starts a line. + attaches files from a picker: a text file goes in the
+  message as text, a PNG or JPEG as an image block, base64 - halved and
+  re-encoded first if it is over the API's 5 MB. Up in an empty box edits
+  the last message.
+- **Answers** stream in as they are written, laid out from their Markdown
+  ([`markdown.c`](kernel/gui/markdown.c)): headings, bold, italic, struck,
+  lists nested by indenting, quotes, tables with their alignment, rules,
+  links (opened in Web), inline code, and fenced code coloured by language
+  with a Copy button. Esc or the square stops one; what came is kept.
+  Each answer can be copied; the last can be regenerated; under it are the
+  model that wrote it and its tokens in and out, and the bar at the top says
+  how many the chat holds.
+- **Per chat**: the model (Opus 5.5, the default, Sonnet 5.5, Haiku 4.5 or
+  Fable 5.1), the effort (default, low ... max; Haiku takes none) and
+  Instructions, the system prompt.
+- **When it goes wrong** the chat says what happened and what to do: no
+  network, a key refused (with Change key), rate limited, overloaded, a
+  refusal (`stop_reason` "refusal", with the API's explanation), or
+  stopped before anything came; Retry asks again.
+- **Kept** in `~/.config/claude/chats/`, a file a chat: one JSON object a
+  line, the first saying what the chat is, each next one a turn. Claude's
+  turns keep the content blocks the reply came with, thinking blocks and
+  their signatures among them, so the next request sends them back byte for
+  byte. The history only grows at its end: regenerating drops the last
+  answer, editing drops the last message and what follows, and nothing in
+  the middle is ever rewritten - which is what keeps those signatures
+  valid. Two messages of the person's in a row, when the first had no
+  answer, go as one turn. (The key moved from the file `~/.config/claude`
+  to `~/.config/claude/config`, read from the old place once.)
+
+The answer is fetched by a task of its own, which copies the chat's turns
+and streams the text into a buffer; the window takes what has come every
+50 ms and lays the answer out again at most ten times a second.
+[`tools/mock_claude.py`](tools/mock_claude.py) stands in for the API in
+tests: streaming, signed thinking, a refused key, a refusal, a long or slow
+answer, an answer using most of Markdown, and pictures described back.
+Every screen above was checked against it under QEMU; no request was made
+to Anthropic.
+
+**The Store** ([`app_store.c`](kernel/gui/app_store.c)) is where programs
+are found: the packages of every source (see Packages, above) and the apps
+built into nyrf, so it is also where Claude and Spotify are found.
+- **Discover** opens with a carousel - Claude, Spotify, a game - then the
+  apps built into nyrf and the packages by category (Games, Developer
+  tools, Utilities, Internet), as cards with Get, Open or Update on them.
+  Typing anywhere searches names, summaries and descriptions.
+- **A package's page** has its icon, what it is, its category, version and
+  size, Install (then Open and Remove, or Update when there is newer) with
+  a bar that fills as it downloads, is checked and unpacks, its
+  description and the details: versions, sizes, how it runs, what it
+  needs, where from. A built-in app's page says what it needs - for
+  Claude an API key from console.anthropic.com, for Spotify Premium and a
+  device to play on - and opens it.
+- **Installed** lists what is installed, each with Open and Remove, and
+  Update when the indexes have newer; Update all does them all. Its
+  sidebar entry carries the number waiting.
+- **Sources** lists the indexes, each with a remove button, a field to add
+  one, and Refresh now.
+
+The work is a task of its own, one job at a time, its progress read every
+tick. The indexes are fetched once a boot when the Store opens (after
+DHCP, if it is quicker than that). Icons come with the index and are kept
+in `~/.local/var/pkg/icons`. A program made for the terminal (terminal=1)
+opens in a new terminal with its command typed in; any other starts as the
+launcher starts one. Claude and the Store are in the dock.
+
+**Spotify** ([`app_spotify.c`](kernel/gui/app_spotify.c)) is a remote for
+Spotify Connect. Spotify's audio is protected (Widevine), so nyrf cannot
+play it; what it can do is what a phone's Spotify does for a speaker - say
+what to play, where. It needs **Spotify Premium**, which Spotify requires
+of anything that controls playback, and Spotify open on a phone, a
+computer or a speaker.
+- **Now playing**, along the bottom: the cover (a JPEG, decoded by
+  `jpeg.c`), the title and artists, like and unlike, shuffle, back, play or
+  pause, on, repeat (off, the list, the song), a bar to seek on that runs on
+  by the clock between polls, the device it plays on and its volume. The
+  devices button lists every device Spotify knows, and picking one moves
+  the playing there.
+- **Home** has what was played lately and your playlists; **Search** finds
+  songs, albums, artists and playlists; a playlist's or an album's page
+  lists its songs under its cover with a play button; **Liked Songs** and
+  the **Queue** are pages too. A click on a song plays it in its context
+  (the playlist or album) or with the list it is in; a right click adds it
+  to the queue. Space plays and pauses, the arrows seek, Ctrl+F searches.
+- **What plays shows in the top bar** as Music's song does, when Music is
+  not playing itself, and the status panel's buttons control it.
+- **When Spotify says no** the window says why: no device playing (with a
+  Devices button), Premium needed (403), Spotify asking to slow down (429:
+  it waits as long as Retry-After says, and asks again), the network, or a
+  sign-in Spotify no longer takes. A 401 refreshes the access token and
+  asks again.
+
+**Signing in** needs a browser with JavaScript, which nyrf's has not, so it
+is done once, on any computer, by
+[`tools/spotify-login.py`](tools/spotify-login.py):
+1. Make a free app at developer.spotify.com (Dashboard, Web API) with the
+   redirect URI `http://127.0.0.1:8888/callback`, and copy its Client ID.
+2. Run `python tools/spotify-login.py` (Windows is fine). It opens the
+   browser at Spotify's sign-in, and Spotify sends the browser back to the
+   script, which trades the code for tokens - the Authorization Code flow
+   with PKCE, so there is no client secret to keep.
+3. It writes `~/.config/spotify` (`client_id=` and `refresh_token=`)
+   straight onto nyrf's home partition if it finds a volume labelled
+   NYRFHOME, which Windows, macOS and Linux can all open. If not, it prints
+   the two values: paste them into the Spotify window's sign-in page, or
+   send the file over with `serve`.
+
+From then on nyrf asks accounts.spotify.com for access tokens itself
+(`grant_type=refresh_token`) and keeps the refresh token Spotify rotates
+to. A task of its own does the talking - the window's commands in order,
+the player's state every three seconds, the lists a page asks for, and
+the covers rows show, fetched and decoded as they are wanted and kept in a
+cache of 48 - and the window takes what has come every tick. A poll that
+was read before a click was carried out is not let undo it.
+[`tools/mock_spotify.py`](tools/mock_spotify.py) stands in for the Web API
+and the accounts service, in their shapes - the token endpoint with both
+grants, the player and its commands, devices, the queue, search, playlists,
+albums, Liked Songs, and covers it draws as baseline JPEGs of its own - with
+playback simulated, tokens that expire (`--token-life`), a free account
+(`--free`), no device (`--no-device`) and 429s (`--rate`). Everything above
+was checked against it under QEMU, and the login script against it with
+curl as the browser; no request was made to Spotify.
+
+**Markdown and text fields** are shared pieces: `md_layout()` turns
+Markdown into runs and boxes at a width once, and `md_draw()` and
+`md_hit()` draw them and find a link or a Copy button under the pointer, so
+another app can show Markdown in a few lines. A fence left open, as in an
+answer half written, is code to the end. Every prefix of a long sample was
+laid out on the host at four widths, as a stream would, with no hang.
+[`field.c`](kernel/gui/field.c) is a text field of one line or several,
+wrapped where it is drawn: selection with Shift and the mouse, words with
+Ctrl, the terminal's clipboard, and dots for a key. Text can be italic now
+(`TEXT_ITALIC`): no italic face ships, so the outlines are leant by 12
+degrees as they are drawn, and cached apart.
 
 **Feeds** puts the news from the sites you follow into one list, newest
 first. A feed is any address that answers with RSS 2.0, RSS 1.0 (RDF) or
@@ -1134,6 +1695,7 @@ a calibration error that a 10 ms window cannot.
 | Path | Contents |
 | --- | --- |
 | `boot/` | the UEFI bootloader (POC 1): GOP, memory map, RSDP, ELF loading, `ExitBootServices` |
+| `boot/system.c`, `menu.c`, `sha256.c` | the installed system and its slots; the boot menu; the hash slots are checked with |
 | `kernel/arch/x86_64/entry.asm` | `_start`: boot page tables, the jump to the higher half |
 | `kernel/arch/x86_64/gdt.c`, `tss.c` | our GDT and TSS, an IST stack for double faults |
 | `kernel/arch/x86_64/idt.c`, `isr.asm` | 256 stubs; faults dumped, interrupts dispatched and timed; the context switch |
@@ -1155,9 +1717,20 @@ a calibration error that a 10 ms window cannot.
 | `kernel/shell/ui.c` | drawing helpers: bars, sparklines, Braille, boxes, Powerline segments |
 | `kernel/shell/cmd_*.c` | the commands, one file per group |
 | `kernel/fs/vfs.c`, `ramfs.c`, `tar.c` | the VFS, the RAM filesystem at `/`, the initrd's unpacker |
-| `kernel/fs/fat32.c`, `persist.c` | FAT32 with long names; the home directory on a disk |
+| `kernel/fs/fat32.c`, `persist.c` | FAT32 with long names, any number of volumes; the home directory on a disk |
+| `kernel/fs/sysvol.c` | the system partition on `/system`, `boot.cfg`, manifests, an update's try confirmed |
 | `kernel/dev/ahci.c`, `nvme.c` | PCI configuration; SATA disks through AHCI, and NVMe drives |
+| `kernel/dev/part.c` | GPT and MBR read and checked; partitions as block devices; which sectors may be written |
 | `kernel/dev/xhci.c` | USB: the xHCI controller, keyboards, mice, tablets |
+| `kernel/dev/xhci.c` | USB: the xHCI controller, keyboards, mice, tablets; class drivers' endpoints |
+| `kernel/dev/usbnet.c` | USB network devices: CDC-ECM, CDC-NCM, RNDIS |
+| `kernel/dev/pci.c` | PCI: every function, through the bridges; claims and names, for lspci |
+| `kernel/dev/bootlog.c` | the boot log: COM1 kept, written to `~/.log/boot-N.log` |
+| `kernel/dev/iommu.c` | Intel VT-d, turned off if the firmware left it on |
+| `kernel/dev/i2c_dw.c`, `i2c_hid.c` | Intel LPSS DesignWare I2C; HID over I2C, the touchpad, found through ACPI |
+| `kernel/dev/hid.c`, `touchpad.c` | HID report descriptors; a precision touchpad's contacts as pointer events |
+| `kernel/shell/cmd_hw.c` | lspci, hwinfo, netinfo, usbnet, dmesg |
+| `tools/test/*.c` | host tests: the RTL8168 against a simulated chip, the HID parser and gestures, the ACPI I2C search |
 | `kernel/gfx/gfx.c`, `raster.c`, `ttf.c` | surfaces and drawing; paths; TrueType and text |
 | `kernel/gfx/png.c`, `kernel/lib/zlib.c` | PNG both ways; inflate (raw, zlib, gzip) and deflate |
 | `kernel/gfx/jpeg.c` | JPEG, baseline and progressive |
@@ -1165,7 +1738,7 @@ a calibration error that a 10 ms window cannot.
 | `kernel/arch/x86_64/smp.c`, `ap_boot.asm` | the other CPUs: started, and given programs |
 | `userland/` | the C library and the programs in `/bin` |
 | `kernel/web/html.c`, `css.c`, `layout.c` | the web engine: tree, styles, boxes |
-| `kernel/net/*.c`, `kernel/lib/crypto.c`, `pubkey.c` | the network stack, TLS 1.3 and 1.2, certificates |
+| `kernel/net/*.c`, `kernel/lib/crypto.c`, `pubkey.c` | the network stack and its cards (e1000, RTL8168), TLS 1.3 and 1.2, certificates |
 | `kernel/gui/gui.c`, `wm.c`, `desktop.c` | the compositor; windows; wallpaper, top bar, dock, toasts |
 | `kernel/gui/launcher.c`, `icons.c`, `widgets.c` | the launcher; icons; the pieces apps share |
 | `kernel/gui/app_*.c` | the apps, one file each |
@@ -1186,6 +1759,9 @@ a calibration error that a 10 ms window cannot.
 | `tools/homefs.py` | reads `home.img`, the FAT32 home disk, on the host |
 | `tools/drive.py` | boots the ESP under WHPX and drives a session: commands, keys, the pointer, screenshots |
 | `tools/mock_claude.py` | a stand-in for the Messages API, for tests |
+| `tools/nyrfimg.py` | GPT and FAT32 images made, read and checksummed; manifests; the USB image |
+| `tools/installtest.py`, `fakeboot.c` | `make check-install`, and the stand-in for other systems' loaders |
+| `tools/install-windows.ps1`, `uninstall-windows.ps1`, `install-linux.sh` | the installers |
 
 ## Building and running
 
@@ -1213,6 +1789,8 @@ make TOOLCHAIN=zig check       # ten scripted sessions, every criterion judged
 make TOOLCHAIN=zig check-hw    # the same sessions on the real CPU (whpx / kvm)
 make TOOLCHAIN=zig check-boot  # ten plain boots to the shell
 make TOOLCHAIN=zig jitter      # one boot on a simulated clock: the self-tests' numbers
+make TOOLCHAIN=zig dist        # a release in dist/: kernel, initrd, loader, manifest, USB image
+make TOOLCHAIN=zig check-install  # installed, in QEMU: menu, home, update, rollback, NVMe
 ```
 
 `run-fat` and `run` connect COM1 to the terminal they are started from, so the
@@ -1394,9 +1972,14 @@ tick-jitter numbers would finally be the kernel's alone.
   task and apps are callbacks on the desktop's. Only `/bin` programs run in
   ring 3, which is why a pipe is an output capture and not a channel between
   programs.
-- **One FAT32 volume, on the whole disk.** No partition tables are read, and
-  only one volume is mounted at a time. FAT has no owners or permissions, and
-  its times are local time to everyone else; here they are UTC.
+- **FAT32 only, and no partitioning.** Partition tables are read, never
+  written: nyrf's own two partitions are made by the installers, with
+  Windows' or Linux's own tools, and an NTFS or ext4 partition is listed but
+  not opened. FAT has no owners or permissions, and its times are local time
+  to everyone else; here they are UTC.
+- **The loader is not updated by `update`.** It lives on the ESP, which nyrf
+  never writes; a new loader is installed by running the installer's step
+  again by hand.
 
 ## Third-party data
 
@@ -1415,6 +1998,14 @@ The desktop's typeface is Inter by Rasmus Andersson, under the SIL Open Font
 License 1.1 (https://github.com/rsms/inter). The Regular, SemiBold and Light
 TrueType files are in [`rootfs/usr/share/fonts/`](rootfs/usr/share/fonts/),
 with the licence beside them.
+
+Last Ember's fonts are Tiny5 (The Tiny5 Project Authors,
+https://github.com/Gissio/font_tiny5) and Jersey 15 (The Soft Type Project
+Authors, https://github.com/scfried/soft-type-jersey), both under the SIL
+Open Font License 1.1. [`fontdata.c`](userland/apps/lastember/fontdata.c)
+holds their glyphs as bitmaps, made by `python3 tools/pixfont2c.py
+Tiny5.ttf Jersey15.ttf`, with the licence beside it in
+[`OFL.txt`](userland/apps/lastember/OFL.txt).
 
 The colour themes other than `nyrf` follow the published palettes of
 Catppuccin (MIT), Tokyo Night (Apache-2.0), Gruvbox (MIT), Nord (MIT),

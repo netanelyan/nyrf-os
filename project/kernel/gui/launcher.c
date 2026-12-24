@@ -165,7 +165,7 @@ static void activate(int i)
     if (r.app != NULL) {
         gui_open(r.app);
     } else if (r.entry != NULL) {
-        gui_launch(r.entry->exec, r.entry->name);
+        gui_entry_start(r.entry);
     } else if (r.icon == ICON_FOLDER) {
         files_open_path(r.path);
     } else {
