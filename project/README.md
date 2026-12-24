@@ -1833,10 +1833,23 @@ same, and so does a line `key=sk-ant-...` in `.config/claude/config` on the
 home partition, written from Windows (it is FAT32) - easier than typing a
 key a hundred letters long. Settings has a Claude page: the key, Sign out,
 and the model and effort new chats start with.
-- **Chats** are listed down the side by day (Today, Yesterday, Previous 7
-  days...), with New chat (Ctrl+N) and a search over titles and words
-  (Ctrl+K). A right click renames or deletes one; a double click renames.
+- **The look** is Facet's, and nobody else's (see
+  [DESIGN.md](DESIGN.md)): one column; Claude's turns unboxed under a
+  small spark in facet-2 - eight thin diamonds, nyrf's mark for Claude,
+  not Anthropic's - with the model's name beside it; the person's turns in
+  ink-3 chamfered cards on the left, a 2 px accent bar down their edge;
+  the composer docked at the foot as a Facet field, with the model and the
+  effort as chips and a diamond that sends (a square in it stops). A new
+  chat shows the spark, the model and the keys to use at the top of the
+  column, where the conversation will start.
+- **Chats** are listed in a drawer at the left by day (Today, Yesterday,
+  Previous 7 days...), with New chat (Ctrl+N) and a search over titles and
+  words (Ctrl+K); the panel button at the top left, or Ctrl+B, shows and
+  hides it. A right click renames or deletes one; a double click renames.
   A chat is named from its first message.
+- **Thinking.** When a reply kept what Claude thought as text, a quiet line
+  "What Claude thought" sits under its name; a click opens it as a block in
+  `text-3`, and closes it again.
 - **Writing.** The box grows with what is written; Enter sends, Shift+Enter
   starts a line. + attaches files from a picker: a text file goes in the
   message as text, a PNG or JPEG as an image block, base64 - halved and
@@ -1846,7 +1859,8 @@ and the model and effort new chats start with.
   ([`markdown.c`](kernel/gui/markdown.c)): headings, bold, italic, struck,
   lists nested by indenting, quotes, tables with their alignment, rules,
   links (opened in Web), inline code, and fenced code coloured by language
-  with a Copy button. Esc or the square stops one; what came is kept.
+  in an ink-0 chamfered panel, set in JetBrains Mono, with a Copy button;
+  list bullets are diamonds. Esc or the square stops one; what came is kept.
   Each answer can be copied; the last can be regenerated; under it are the
   model that wrote it and its tokens in and out, and the bar at the top says
   how many the chat holds.

@@ -208,6 +208,28 @@ What each app settled on, where the briefs above were silent:
 - **Progress** is diamonds 8 px across, 11 px apart: 8 on a tile, 12 in a
   list row, 16 in the sheet.
 
+### Claude
+
+- **The spark**: eight thin diamonds from a centre, the four on the axes
+  full length, the diagonals 68%; `facet-2`. It turns slowly while a reply
+  streams. 16 px over each turn, 28 px in an empty chat and on sign-in.
+- **Turns**: Claude's under a 28 px head (spark, "Claude" SemiBold 13, the
+  model in `text-3`); the person's in an `ink-3` card cut 8 px, its text
+  20 px in from a 2 px accent bar, as wide as the text needs.
+- **Thinking**: one quiet line under the head - an outlined diamond (a dot
+  in it when open), "What Claude thought" in `text-2`, show/hide in
+  `text-3`; open, an `ink-2` card with the text in `text-3` at 13 px.
+  While waiting, five pips light in turn in `facet-2`.
+- **Composer**: a Facet field the column's width, docked 16 px off the
+  foot; chips 30 px, cut 4 px, `ink-3`; send is a 34 px `facet-2` diamond
+  with an arrow (outlined in `text-3` while there is nothing to send).
+- **Drawer**: 260 px of `ink-2`; day headings in small caps; the panel
+  button at the conversation's top left hides it.
+- **Markdown** (also Feeds): code in `ink-0` panels cut 8 px, JetBrains
+  Mono 13 in 8 px cells; inline code in `facet-2` on a 2 px-cut chip;
+  bullets are diamonds in `text-2`; quotes have a `facet-2` bar; links are
+  the accent.
+
 ## 7. Checking
 
 For every screen: screenshot it at 1280x800 and 1920x1080, light and dark;

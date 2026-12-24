@@ -1,9 +1,16 @@
 /* Claude: conversations with Claude, over Anthropic's API (kernel/net/claude.c).
  *
- * The window is a list of chats down the side - newest first, by day, with
- * a search over their titles and words - and the chat that is open: what
- * was said, Claude's answers laid out from their Markdown (markdown.c), and
- * a box to write in. Enter sends, Shift+Enter starts a new line; files are
+ * The window is a drawer of chats down the left - newest first, by day,
+ * with a search over their titles and words; the button at the top left of
+ * the conversation (or Ctrl+B) shows and hides it - and the chat that is
+ * open, laid out in Facet (DESIGN.md 6): one column, Claude's turns unboxed
+ * under a small facet-2 spark (eight thin diamonds, nyrf's own mark for
+ * Claude), laid out from their Markdown (markdown.c); the person's turns in
+ * ink-3 chamfered cards on the left with a 2 px accent bar; what Claude
+ * thought, when the reply kept it, as a quiet block that opens on a click;
+ * and the composer docked at the bottom, a Facet field with the model and
+ * effort as chips and a diamond to send. Enter sends, Shift+Enter starts a
+ * new line; files are
  * attached with +, a text file as text in the message, a picture as an
  * image block. An answer streams in as it is written, and Esc or the square
  * stops it. Each answer can be copied, the last regenerated, the last
@@ -52,7 +59,8 @@ surface_t *jpeg_decode(const uint8_t *data, size_t len, const char **why);
 #define ACTIONS_H   32
 #define ENTRIES_MAX 256
 #define ATT_MAX     8
-#define TERRACOTTA  0xd97757
+#define TURN_HEAD   28 /* the spark and the name over each of Claude's turns */
+#define THINK_ROW   30 /* the line that opens what Claude thought */
 #define IMAGE_MAX   (3750u * 1024) /* the API's 5 MB, in base64 */
 #define TEXT_MAX    (384u * 1024)
 
@@ -87,8 +95,11 @@ typedef struct {
     md_doc_t  *md;
     int        md_w, md_light;
     size_t     md_len;
-    int        y, h, bw; /* where, how tall; a bubble's width */
+    int        y, h, bw; /* where, how tall; a card's width */
     surface_t *thumb[ATT_MAX];
+    /* What Claude thought, laid out once it is opened. */
+    md_doc_t *think;
+    int       think_open, think_w;
 } msg_t;
 
 typedef struct {
@@ -151,13 +162,14 @@ enum { O_NONE, O_INSTR, O_PICKER };
 enum {
     H_NONE, H_NEW, H_SEARCH, H_ROW, H_ACCOUNT, H_INSTR, H_SEND, H_ATTACH, H_MODEL, H_EFFORT, H_ATT_X, H_COPY,
     H_REGEN, H_EDIT, H_RETRY, H_CHANGE_KEY, H_TEST, H_CONSOLE, H_BACK, H_OK, H_CANCEL, H_PICK, H_PLACE, H_UP,
-    H_SIGNOUT, H_MD
+    H_SIGNOUT, H_MD, H_DRAWER, H_THINK
 };
 
 typedef struct {
     claude_config_t cfg;
     int             signed_in;
     int             view;
+    int             drawer; /* the chats shown at the left */
     chat_t          chat;
     entry_t        *ent;
     int             nent;
@@ -296,6 +308,7 @@ static void msg_free(msg_t *m)
     kfree(m->text);
     kfree(m->content);
     md_free(m->md);
+    md_free(m->think);
     for (int i = 0; i < ATT_MAX; i++) {
         surface_free(m->thumb[i]);
     }
@@ -841,7 +854,7 @@ static job_t *job_for(cl_t *a)
 static void area(const window_t *w, int *x, int *aw)
 {
     const int cw = w->content->w;
-    const int sb = A(w)->view == V_CHAT && cw >= 760 ? SIDEBAR_W : 0;
+    const int sb = A(w)->view == V_CHAT && A(w)->drawer && cw >= 760 ? SIDEBAR_W : 0;
     *x           = sb;
     *aw          = cw - sb;
 }
@@ -876,6 +889,7 @@ static int chat_empty(const cl_t *a)
     return a->chat.n == 0 && a->job == NULL;
 }
 
+/* The composer is docked at the bottom of the column, new chat or not. */
 static rect_t composer_rect(window_t *w)
 {
     cl_t *a = A(w);
@@ -883,9 +897,7 @@ static rect_t composer_rect(window_t *w)
     column(w, &cx, &colw);
     const int chips = a->natt > 0 ? 60 : 0;
     const int h     = 16 + chips + input_h(w) + 8 + 34 + 10;
-    const int ch    = w->content->h;
-    const int y     = chat_empty(a) ? ch / 2 - 20 : ch - h - 18;
-    return rect_make(cx, y, colw, h);
+    return rect_make(cx, w->content->h - h - 16, colw, h);
 }
 
 static rect_t input_rect(window_t *w)
@@ -942,14 +954,74 @@ static int view_bottom(window_t *w)
     return composer_rect(w).y;
 }
 
-static md_style_t md_user, md_claude;
+static md_style_t md_user, md_claude, md_think;
 static int        area_x_of(const window_t *w);
 
 static void styles(void)
 {
     md_style_default(&md_claude);
     md_style_default(&md_user);
-    md_user.plain = 1;
+    md_style_default(&md_think);
+    md_user.plain  = 1;
+    md_think.plain = 1;
+    md_think.size  = 13;
+    md_think.text  = UI_TEXT3;
+}
+
+/* Whether a reply kept what Claude thought, as text: its content has a
+ * thinking block that is not empty (a redacted one has none to show). */
+static int has_think(const msg_t *m)
+{
+    static const char key[] = "\"thinking\":\"";
+    if (m->role != CLAUDE_ASSISTANT || m->content == NULL) {
+        return 0;
+    }
+    for (const char *p = m->content; *p != '\0'; p++) {
+        if (p[0] == key[0] && strncmp(p, key, sizeof(key) - 1) == 0) {
+            return p[sizeof(key) - 1] != '"';
+        }
+    }
+    return 0;
+}
+
+/* The thinking block's text, unescaped: kmalloc'd, or NULL. */
+static char *think_text(const msg_t *m)
+{
+    const json_t doc = json_doc(m->content, strlen(m->content));
+    const int    n   = json_count(doc);
+    for (int k = 0; k < n; k++) {
+        char   path[32], type[24];
+        json_t v;
+        ksnprintf(path, sizeof(path), "%d.type", k);
+        if (!json_get(doc, path, &v) || !json_str(v, type, sizeof(type)) || strcmp(type, "thinking") != 0) {
+            continue;
+        }
+        ksnprintf(path, sizeof(path), "%d.thinking", k);
+        if (json_get(doc, path, &v)) {
+            char *out = kmalloc(v.n + 1);
+            if (out != NULL && json_str(v, out, v.n + 1)) {
+                return out;
+            }
+            kfree(out);
+        }
+    }
+    return NULL;
+}
+
+/* How much the thinking takes above the answer: its line, and the block
+ * when it is open. */
+static int think_h(const msg_t *m)
+{
+    if (!has_think(m)) {
+        return 0;
+    }
+    return THINK_ROW + (m->think_open && m->think != NULL ? md_height(m->think) + 32 : 0);
+}
+
+/* Where an answer's Markdown starts, below the spark and the thinking. */
+static int md_top(const msg_t *m)
+{
+    return TURN_HEAD + think_h(m);
 }
 
 /* Every message laid out at the column's width, and where each one is. */
@@ -960,12 +1032,12 @@ static void layout(window_t *w)
     int       cx, colw;
     column(w, &cx, &colw);
     styles();
-    int       y      = 28;
-    const int bubble = colw * 4 / 5 - 32;
+    int       y    = 28;
+    const int card = colw - 40;
     for (int i = 0; i < c->n; i++) {
         msg_t    *m      = &c->m[i];
         const int user   = m->role == CLAUDE_USER;
-        const int wanted = user ? bubble : colw;
+        const int wanted = user ? card : colw;
         if (m->md == NULL || m->md_w != wanted || m->md_len != m->len || m->md_light != ui_light) {
             /* The answer as it streams: laid out again at most ten times a second. */
             if (m->md != NULL && i == a->streaming && a->job != NULL && m->md_w == wanted && now_ms() - a->laid_ms < 100) {
@@ -976,20 +1048,30 @@ static void layout(window_t *w)
             m->md_w     = wanted;
             m->md_len   = m->len;
             m->md_light = ui_light;
+            md_free(m->think);
+            m->think = NULL; /* laid out again too, at the new width or in the new colours */
             if (i == a->streaming) {
                 a->laid_ms = now_ms();
             }
         }
     placed:;
+        if (m->think_open && m->think == NULL && has_think(m)) {
+            char *t = think_text(m);
+            if (t != NULL) {
+                m->think   = md_layout(t, strlen(t), colw - 32, &md_think);
+                m->think_w = colw - 32;
+                kfree(t);
+            }
+        }
         const int files = m->files[0] != '\0' ? 64 : 0;
         if (user) {
-            int bw = md_width(m->md) + 32;
-            bw     = bw < 56 ? 56 : bw;
+            int bw = md_width(m->md) + 40;
+            bw     = bw < 64 ? 64 : bw > colw ? colw : bw;
             m->bw  = bw;
-            m->h   = files + (m->len > 0 ? md_height(m->md) + 22 : 0);
+            m->h   = files + (m->len > 0 ? md_height(m->md) + 24 : 0);
         } else {
             const int empty = m->len == 0;
-            m->h            = (empty ? 30 : md_height(m->md)) + ACTIONS_H;
+            m->h            = md_top(m) + (empty ? 30 : md_height(m->md)) + ACTIONS_H;
         }
         m->y = y;
         y += m->h + MSG_GAP;
@@ -1030,18 +1112,55 @@ static void spark(canvas_t *c, int cx, int cy, int r, uint32_t color, int phase)
 {
     path_t p;
     path_init(&p, segs, 1024);
-    const int32_t x = FX(cx), y = FX(cy);
-    for (int k = 0; k < 10; k++) {
-        const int     ang = phase + k * 1024 / 10;
-        const int32_t len = (k % 2) ? FX(r) * 7 / 10 : FX(r);
-        const int32_t in  = FX(r) * 18 / 100;
-        const int32_t ex  = x + (int32_t)((int64_t)len * gfx_cos(ang) / 16384);
-        const int32_t ey  = y + (int32_t)((int64_t)len * gfx_sin(ang) / 16384);
-        const int32_t sx  = x + (int32_t)((int64_t)in * gfx_cos(ang) / 16384);
-        const int32_t sy  = y + (int32_t)((int64_t)in * gfx_sin(ang) / 16384);
-        path_stroke(&p, sx, sy, ex, ey, FX(r) * 22 / 100 > 256 ? FX(r) * 22 / 100 : 256);
+    const int32_t x = FX(cx) + 128, y = FX(cy) + 128;
+    for (int k = 0; k < 8; k++) {
+        /* Each ray a thin diamond: from near the centre out to its tip,
+         * widest a third of the way; the diagonals shorter than the four
+         * on the axes. */
+        const int     ang = phase + k * 1024 / 8;
+        const int32_t len = (k % 2) ? FX(r) * 68 / 100 : FX(r);
+        const int32_t in  = FX(r) * 12 / 100, mid = in + (len - in) / 3;
+        const int32_t hw  = FX(r) * 13 / 100 > 150 ? FX(r) * 13 / 100 : 150;
+        const int32_t cs = gfx_cos(ang), sn = gfx_sin(ang);
+#define AT(d, s) x + (int32_t)(((int64_t)(d) * cs - (int64_t)(s) * sn) / 16384), \
+                 y + (int32_t)(((int64_t)(d) * sn + (int64_t)(s) * cs) / 16384)
+        path_move(&p, AT(in, 0));
+        path_line(&p, AT(mid, hw));
+        path_line(&p, AT(len, 0));
+        path_line(&p, AT(mid, -hw));
+        path_close(&p);
+#undef AT
     }
     path_fill(c, &p, color);
+}
+
+/* Facet's pieces, drawn here: a field's box, a chip, progress as pips. */
+static void facet_field(canvas_t *c, rect_t r, int focused)
+{
+    gfx_chamfer(c, r.x, r.y, r.w, r.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_FIELD));
+    gfx_chamfer_stroke(c, r.x, r.y, r.w, r.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(focused ? ui_accent : UI_LINE));
+    if (focused) {
+        gfx_fill(c, r.x + 1, r.y + FACET_BUTTON, 2, r.h - 2 * FACET_BUTTON, GFX_RGB(ui_accent));
+    }
+}
+
+static void facet_chip(canvas_t *c, rect_t r, int hover)
+{
+    gfx_chamfer(c, r.x, r.y, r.w, r.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(hover ? UI_HOVER : UI_CARD));
+    gfx_chamfer_stroke(c, r.x, r.y, r.w, r.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(UI_LINE));
+}
+
+/* n diamonds from x, one after another lit in turn: work going on. */
+static void pips_busy(canvas_t *c, int x, int cy, int n, uint32_t color)
+{
+    const int at = (int)(now_ms() / 140) % (n + 2);
+    for (int k = 0; k < n; k++) {
+        if (k == at || k == at - 1) {
+            gfx_diamond(c, x + 4 + k * 11, cy, 4, GFX_RGB(color));
+        } else {
+            gfx_diamond_stroke(c, x + 4 + k * 11, cy, 4, GFX_RGB(UI_TEXT3));
+        }
+    }
 }
 
 static void chevron_down(canvas_t *c, int cx, int cy, uint32_t color)
@@ -1055,17 +1174,15 @@ static void chevron_down(canvas_t *c, int cx, int cy, uint32_t color)
 
 static void chip(canvas_t *c, rect_t r, const char *label, int hover)
 {
-    if (hover) {
-        gfx_rrect(c, r.x, r.y, r.w, r.h, 9, gfx_rgba(UI_INK, 20));
-    }
-    text_draw(c, face_regular, 13, r.x + 12, r.y + r.h / 2 + 5, GFX_RGB(UI_TEXT2), label);
+    facet_chip(c, r, hover);
+    text_draw(c, face_regular, 13, r.x + 12, r.y + r.h / 2 + 5, GFX_RGB(hover ? UI_TEXT : UI_TEXT2), label);
     chevron_down(c, r.x + r.w - 14, r.y + r.h / 2, GFX_RGB(UI_TEXT3));
 }
 
 static void small_button(canvas_t *c, rect_t r, const char *label, int hover)
 {
     if (hover) {
-        gfx_rrect(c, r.x, r.y, r.w, r.h, 7, gfx_rgba(UI_INK, 22));
+        gfx_chamfer(c, r.x, r.y, r.w, r.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(UI_CARD));
     }
     text_draw_centered(c, face_regular, 12, r.x + r.w / 2, r.y + r.h / 2 + 4, GFX_RGB(hover ? UI_TEXT : UI_TEXT3), label);
 }
@@ -1078,10 +1195,17 @@ static rect_t action_rect(window_t *w, const msg_t *m, int k)
     column(w, &cx, &colw);
     const int y = view_top() + m->y + m->h - ACTIONS_H + 4 - A(w)->scroll;
     if (m->role == CLAUDE_USER) {
-        const int right = cx + colw;
-        return rect_make(right - (k + 1) * 58, view_top() + m->y + m->h + 2 - A(w)->scroll, 54, 22);
+        return rect_make(cx + k * 58, view_top() + m->y + m->h + 2 - A(w)->scroll, 54, 22);
     }
     return rect_make(cx - 6 + k * 92, y, 86, 26);
+}
+
+/* The line that opens and closes what Claude thought. */
+static rect_t think_rect(window_t *w, const msg_t *m)
+{
+    int cx, colw;
+    column(w, &cx, &colw);
+    return rect_make(cx, view_top() + m->y + TURN_HEAD - A(w)->scroll, 220, THINK_ROW - 4);
 }
 
 static int last_of(const chat_t *c, int role)
@@ -1099,37 +1223,34 @@ static void thumb_draw(canvas_t *c, const surface_t *t, int x, int y, int s)
 {
     const int side = t->w < t->h ? t->w : t->h;
     gfx_blit_scaled(c, rect_make(x, y, s, s), t, rect_make((t->w - side) / 2, (t->h - side) / 2, side, side), 255);
-    gfx_rrect_stroke(c, x, y, s, s, 4, gfx_rgba(UI_INK, 30));
+    gfx_chamfer_stroke(c, x, y, s, s, 2, CORNERS_ALL, GFX_RGB(UI_LINE));
 }
 
-static void file_chips(canvas_t *c, int x, int y, int right, const msg_t *m)
+static void file_chips(canvas_t *c, int x, int y, const msg_t *m)
 {
-    /* The attachments' names, right-aligned above the message. */
+    /* The attachments' names, left-aligned above the message, as its card is. */
     char      names[sizeof(m->files)];
     ksnprintf(names, sizeof(names), "%s", m->files);
     char     *name[ATT_MAX];
-    int       count = 0, total = 0;
-    (void)x;
+    int       count = 0;
     for (char *p = names; *p != '\0' && count < ATT_MAX;) {
         char *slash = strchr(p, '/');
         if (slash != NULL) {
             *slash = '\0';
         }
         name[count++] = p;
-        const int tw  = text_width(face_regular, 12, p);
-        total += (tw < 150 ? tw : 150) + 54 + 8;
         if (slash == NULL) {
             break;
         }
         p = slash + 1;
     }
-    int xx = right - total + 8;
+    int xx = x;
     for (int k = 0; k < count; k++) {
         const char *p  = name[k];
         const int   tw = text_width(face_regular, 12, p);
         const int   cw = (tw < 150 ? tw : 150) + 54;
-        gfx_rrect(c, xx, y, cw, 52, 10, GFX_RGB(UI_CARD));
-        gfx_rrect_stroke(c, xx, y, cw, 52, 10, gfx_rgba(UI_INK, 20));
+        gfx_chamfer(c, xx, y, cw, 52, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_CARD));
+        gfx_chamfer_stroke(c, xx, y, cw, 52, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_LINE));
         if (m->thumb[k] != NULL) {
             thumb_draw(c, m->thumb[k], xx + 8, y + 8, 36);
         } else {
@@ -1172,16 +1293,17 @@ static void draw_messages(window_t *w, canvas_t *c)
         }
         const int hov = a->hover_msg == i;
         if (m->role == CLAUDE_USER) {
-            const int right = cx + colw;
-            int       yy    = y;
+            /* The person's: an ink-3 card on the left, its accent bar. */
+            int yy = y;
             if (m->files[0] != '\0') {
-                file_chips(&vc, cx, yy, right, m);
+                file_chips(&vc, cx, yy, m);
                 yy += 64;
             }
             if (m->len > 0) {
-                const int bh = md_height(m->md) + 22;
-                gfx_rrect(&vc, right - m->bw, yy, m->bw, bh, 18, GFX_RGB(UI_RAISED));
-                md_draw(&vc, m->md, right - m->bw + 16, yy + 11, NULL, -1);
+                const int bh = md_height(m->md) + 24;
+                gfx_chamfer(&vc, cx, yy, m->bw, bh, FACET_CARD, CORNERS_ALL, GFX_RGB(UI_CARD));
+                gfx_fill(&vc, cx, yy + FACET_CARD, 2, bh - 2 * FACET_CARD, GFX_RGB(ui_accent));
+                md_draw(&vc, m->md, cx + 20, yy + 12, NULL, -1);
             }
             if (hov || (i == last_user && a->editing == i)) {
                 const rect_t r0 = action_rect(w, m, 0), r1 = action_rect(w, m, 1);
@@ -1194,17 +1316,41 @@ static void draw_messages(window_t *w, canvas_t *c)
             }
             continue;
         }
-        /* Claude's: the text, then what can be done with it. */
+        /* Claude's: unboxed, under the spark and the name. */
         const int streaming = i == a->streaming && a->job != NULL;
+        spark(&vc, cx + 8, y + 9, 8, GFX_RGB(UI_FACET2), streaming ? (int)(now_ms() / 6) & 1023 : 0);
+        const int nw = text_draw(&vc, face_bold, 13, cx + 24, y + 14, GFX_RGB(UI_TEXT), "Claude");
+        text_draw(&vc, face_regular, 12, cx + 24 + nw + 8, y + 14, GFX_RGB(UI_TEXT3),
+                  model_name(m->model[0] ? m->model : ch->model));
+        if (has_think(m)) {
+            /* What it thought: one quiet line, and the block when open. */
+            const int    ty = y + TURN_HEAD;
+            const int    on = a->hover == H_THINK && a->hover_i == i;
+            gfx_diamond_stroke(&vc, cx + 5, ty + 12, 4, GFX_RGB(on ? UI_FACET2 : UI_TEXT3));
+            if (m->think_open) {
+                gfx_diamond(&vc, cx + 5, ty + 12, 2, GFX_RGB(UI_FACET2));
+            }
+            const int lw = text_draw(&vc, face_regular, 12, cx + 18, ty + 16, GFX_RGB(on ? UI_TEXT : UI_TEXT2),
+                                     "What Claude thought");
+            text_draw(&vc, face_regular, 12, cx + 18 + lw + 10, ty + 16, GFX_RGB(UI_TEXT3),
+                      m->think_open ? "hide" : "show");
+            if (m->think_open && m->think != NULL) {
+                const int bh = md_height(m->think) + 24;
+                gfx_chamfer(&vc, cx, ty + THINK_ROW - 2, colw, bh, FACET_CARD, CORNERS_ALL, GFX_RGB(UI_BAR));
+                gfx_chamfer_stroke(&vc, cx, ty + THINK_ROW - 2, colw, bh, FACET_CARD, CORNERS_ALL, GFX_RGB(UI_LINE));
+                md_draw(&vc, m->think, cx + 16, ty + THINK_ROW + 10, NULL, -1);
+            }
+        }
         if (m->len == 0 && streaming) {
-            spark(&vc, cx + 10, y + 14, 10, GFX_RGB(TERRACOTTA), (int)(now_ms() / 4) & 1023);
-            text_draw(&vc, face_regular, 14, cx + 30, y + 19, GFX_RGB(UI_TEXT3), "Thinking\xE2\x80\xA6");
+            const int ty = y + md_top(m);
+            pips_busy(&vc, cx, ty + 12, 5, UI_FACET2);
+            text_draw(&vc, face_regular, 13, cx + 66, ty + 17, GFX_RGB(UI_TEXT3), "Thinking\xE2\x80\xA6");
             continue;
         }
-        md_draw(&vc, m->md, cx, y, hov ? &a->md_hover : NULL, a->copied_msg == i ? a->copied_block : -1);
+        md_draw(&vc, m->md, cx, y + md_top(m), hov ? &a->md_hover : NULL, a->copied_msg == i ? a->copied_block : -1);
         const int ay = y + m->h - ACTIONS_H + 4;
         if (streaming) {
-            spark(&vc, cx + 10, ay + 13, 9, GFX_RGB(TERRACOTTA), (int)(now_ms() / 4) & 1023);
+            pips_busy(&vc, cx, ay + 13, 3, UI_FACET2);
             continue;
         }
         if (hov || i == last_claude) {
@@ -1224,8 +1370,7 @@ static void draw_messages(window_t *w, canvas_t *c)
                                : strcmp(m->stop, "max_tokens") == 0 ? "  \xC2\xB7  reached its length limit"
                                : strcmp(m->stop, "refusal") == 0    ? "  \xC2\xB7  declined"
                                                                     : "";
-            ksnprintf(line, sizeof(line), "%s  \xC2\xB7  %s in, %s out%s", model_name(m->model[0] ? m->model : ch->model),
-                      tin, tout, note);
+            ksnprintf(line, sizeof(line), "%s in, %s out%s", tin, tout, note);
             text_draw_ex(&vc, face_regular, 12, mx, ay + 17, GFX_RGB(UI_TEXT3), line, 0, cx + colw - mx);
         }
     }
@@ -1233,11 +1378,12 @@ static void draw_messages(window_t *w, canvas_t *c)
     if (ch->err_kind != ERR_NONE && ch->n > 0 && ch->m[ch->n - 1].role == CLAUDE_USER) {
         const int y = ch->m[ch->n - 1].y + ch->m[ch->n - 1].h + MSG_GAP - a->scroll;
         const rect_t r = rect_make(cx, y, colw, 76);
-        const uint32_t tint = ch->err_kind == ERR_STOPPED || ch->err_kind == ERR_REFUSED ? UI_TEXT3 : 0xe5484d;
-        gfx_rrect(&vc, r.x, r.y, r.w, r.h, 12, gfx_rgba(tint, 26));
-        gfx_rrect_stroke(&vc, r.x, r.y, r.w, r.h, 12, gfx_rgba(tint, 90));
-        text_draw(&vc, face_bold, 13, r.x + 16, r.y + 26, GFX_RGB(UI_TEXT), err_title(ch->err_kind));
-        text_draw_ex(&vc, face_regular, 12, r.x + 16, r.y + 48, GFX_RGB(UI_TEXT2), ch->err, 0, r.w - 150);
+        const uint32_t tint = ch->err_kind == ERR_STOPPED || ch->err_kind == ERR_REFUSED ? UI_TEXT3 : UI_EMBER;
+        gfx_chamfer(&vc, r.x, r.y, r.w, r.h, FACET_CARD, CORNERS_ALL, GFX_RGB(UI_BAR));
+        gfx_chamfer_stroke(&vc, r.x, r.y, r.w, r.h, FACET_CARD, CORNERS_ALL, GFX_RGB(tint));
+        gfx_diamond(&vc, r.x + 22, r.y + 22, 4, GFX_RGB(tint));
+        text_draw(&vc, face_bold, 13, r.x + 36, r.y + 27, GFX_RGB(UI_TEXT), err_title(ch->err_kind));
+        text_draw_ex(&vc, face_regular, 12, r.x + 36, r.y + 49, GFX_RGB(UI_TEXT2), ch->err, 0, r.w - 170);
         const rect_t b = rect_make(r.x + r.w - 116, r.y + 22, 100, 32);
         ui_button(&vc, b, ch->err_kind == ERR_KEY ? "Change key" : "Retry", 1, a->hover == H_RETRY);
     }
@@ -1248,23 +1394,18 @@ static void draw_composer(window_t *w, canvas_t *c)
 {
     cl_t        *a = A(w);
     const rect_t r = composer_rect(w);
-    if (!chat_empty(a)) {
-        /* What scrolls under the box fades out above it. */
-        gfx_gradient(c, area_x_of(w), r.y - 28, w->content->w - area_x_of(w), 28, gfx_rgba(UI_WINDOW, 0),
-                     GFX_RGB(UI_WINDOW));
-        gfx_fill(c, area_x_of(w), r.y, w->content->w - area_x_of(w), w->content->h - r.y, GFX_RGB(UI_WINDOW));
-    }
+    /* What scrolls under the composer stops short of it. */
+    gfx_fill(c, area_x_of(w), r.y - 12, w->content->w - area_x_of(w), w->content->h - r.y + 12, GFX_RGB(UI_WINDOW));
     if (a->editing >= 0) {
-        text_draw(c, face_regular, 12, r.x + 6, r.y - 10, GFX_RGB(UI_TEXT3),
+        text_draw(c, face_regular, 12, r.x + 6, r.y - 10, GFX_RGB(UI_AMBER),
                   "Editing your last message \xC2\xB7 Enter sends it again \xC2\xB7 Esc cancels");
     }
-    gfx_rrect(c, r.x, r.y, r.w, r.h, 18, GFX_RGB(UI_FIELD));
-    gfx_rrect_stroke(c, r.x, r.y, r.w, r.h, 18, gfx_rgba(UI_INK, a->focus == F_COMPOSER ? 46 : 26));
+    facet_field(c, r, a->focus == F_COMPOSER && gui_focused(w));
     for (int i = 0; i < a->natt; i++) {
         const rect_t ar = att_rect(w, i);
         const att_t *t  = &a->att[i];
-        gfx_rrect(c, ar.x, ar.y, ar.w, ar.h, 10, GFX_RGB(UI_CARD));
-        gfx_rrect_stroke(c, ar.x, ar.y, ar.w, ar.h, 10, gfx_rgba(UI_INK, 22));
+        gfx_chamfer(c, ar.x, ar.y, ar.w, ar.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_CARD));
+        gfx_chamfer_stroke(c, ar.x, ar.y, ar.w, ar.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_LINE));
         if (t->thumb != NULL) {
             thumb_draw(c, t->thumb, ar.x + 7, ar.y + 7, 36);
         } else {
@@ -1275,39 +1416,47 @@ static void draw_composer(window_t *w, canvas_t *c)
         ksnprintf(size, sizeof(size), "%s \xC2\xB7 %lu KB", t->image ? "Image" : "Text",
                   (unsigned long)((t->image ? t->len * 3 / 4 : t->len) + 1023) / 1024);
         text_draw(c, face_regular, 11, ar.x + 50, ar.y + 38, GFX_RGB(UI_TEXT3), size);
+        /* Taking it off: an outlined diamond with a cross. */
         const int hx = a->hover == H_ATT_X && a->hover_i == i;
-        gfx_circle(c, FX(ar.x + ar.w - 12), FX(ar.y + 12), FX(8), gfx_rgba(UI_INK, hx ? 60 : 30));
+        const int xc = ar.x + ar.w - 12, yc = ar.y + 12;
+        gfx_diamond_stroke(c, xc, yc, 7, GFX_RGB(hx ? UI_EMBER : UI_TEXT3));
         path_t p;
         path_init(&p, segs, 1024);
-        path_stroke(&p, FX(ar.x + ar.w - 15), FX(ar.y + 9), FX(ar.x + ar.w - 9), FX(ar.y + 15), 300);
-        path_stroke(&p, FX(ar.x + ar.w - 9), FX(ar.y + 9), FX(ar.x + ar.w - 15), FX(ar.y + 15), 300);
-        path_fill(c, &p, GFX_RGB(UI_TEXT));
+        path_stroke(&p, FX(xc - 2), FX(yc - 2), FX(xc + 2), FX(yc + 2), 280);
+        path_stroke(&p, FX(xc + 2), FX(yc - 2), FX(xc - 2), FX(yc + 2), 280);
+        path_fill(c, &p, GFX_RGB(hx ? UI_EMBER : UI_TEXT2));
     }
-    tf_draw(c, &a->input, input_rect(w), a->chat.n == 0 ? "How can I help you today?" : "Reply to Claude\xE2\x80\xA6",
+    tf_draw(c, &a->input, input_rect(w), a->chat.n == 0 ? "Ask Claude anything" : "Reply\xE2\x80\xA6",
             a->focus == F_COMPOSER && gui_focused(w));
-    /* +, the model, the effort, and send (or stop). */
+    /* +, the model, the effort, and the diamond that sends (or stops). */
     const rect_t ar = attach_rect(w);
     if (a->hover == H_ATTACH) {
-        gfx_rrect(c, ar.x, ar.y, ar.w, ar.h, 9, gfx_rgba(UI_INK, 20));
+        gfx_chamfer(c, ar.x, ar.y, ar.w, ar.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(UI_CARD));
     }
     ui_glyph(c, GLYPH_PLUS, ar.x + ar.w / 2, ar.y + ar.h / 2, 16, GFX_RGB(UI_TEXT2));
     chip(c, model_rect(w), model_name(a->chat.model), a->hover == H_MODEL);
     if (takes_effort(a->chat.model)) {
         chip(c, effort_rect(w), effort_name(a->chat.effort), a->hover == H_EFFORT);
     }
-    const rect_t s   = send_rect(w);
-    const int    can = a->job != NULL || tf_text(&a->input)[0] != '\0' || a->natt > 0;
-    gfx_circle(c, FX(s.x + 17), FX(s.y + 17), FX(17),
-               can ? (a->hover == H_SEND ? GFX_RGB(0xe58a6c) : GFX_RGB(TERRACOTTA)) : gfx_rgba(TERRACOTTA, 90));
+    const rect_t   s    = send_rect(w);
+    const int      can  = a->job != NULL || tf_text(&a->input)[0] != '\0' || a->natt > 0;
+    const int      dcx  = s.x + 17, dcy = s.y + 17;
+    const uint32_t ink  = ui_light ? UI_WINDOW : UI_GLASS; /* on facet-2 */
+    if (can) {
+        gfx_diamond(c, dcx, dcy, 17, a->hover == H_SEND ? gfx_lerp(GFX_RGB(UI_FACET2), GFX_RGB(UI_TEXT), 50)
+                                                        : GFX_RGB(UI_FACET2));
+    } else {
+        gfx_diamond_stroke(c, dcx, dcy, 17, GFX_RGB(UI_TEXT3));
+    }
     if (a->job != NULL && a->job->kind == JOB_REPLY) {
-        gfx_rrect(c, s.x + 11, s.y + 11, 12, 12, 2, GFX_RGB(0xFFFFFF));
+        gfx_fill(c, dcx - 4, dcy - 4, 8, 8, GFX_RGB(ink));
     } else {
         path_t p;
         path_init(&p, segs, 1024);
-        path_stroke(&p, FX(s.x + 17), FX(s.y + 25), FX(s.x + 17), FX(s.y + 10), 500);
-        path_stroke(&p, FX(s.x + 11), FX(s.y + 16), FX(s.x + 17), FX(s.y + 10), 500);
-        path_stroke(&p, FX(s.x + 23), FX(s.y + 16), FX(s.x + 17), FX(s.y + 10), 500);
-        path_fill(c, &p, GFX_RGB(0xFFFFFF));
+        path_stroke(&p, FX(dcx), FX(dcy + 6), FX(dcx), FX(dcy - 6), 440);
+        path_stroke(&p, FX(dcx - 5), FX(dcy - 1), FX(dcx), FX(dcy - 6), 440);
+        path_stroke(&p, FX(dcx + 5), FX(dcy - 1), FX(dcx), FX(dcy - 6), 440);
+        path_fill(c, &p, can ? GFX_RGB(ink) : GFX_RGB(UI_TEXT3));
     }
 }
 
@@ -1373,25 +1522,21 @@ static void draw_sidebar(window_t *w, canvas_t *c)
     cl_t     *a  = A(w);
     const int ch = w->content->h;
     ui_sidebar(c, rect_make(0, 0, SIDEBAR_W, ch));
-    spark(c, 26, 30, 9, GFX_RGB(TERRACOTTA), 0);
-    text_draw(c, face_bold, 16, 44, 36, GFX_RGB(UI_TEXT), "Claude");
+    spark(c, 24, 28, 9, GFX_RGB(UI_FACET2), 0);
+    text_draw(c, face_bold, 15, 42, 33, GFX_RGB(UI_TEXT), "Claude");
     const rect_t nr = new_rect();
-    gfx_rrect(c, nr.x, nr.y, nr.w, nr.h, 9, a->hover == H_NEW ? gfx_rgba(UI_INK, 24) : gfx_rgba(UI_INK, 12));
-    gfx_circle(c, FX(nr.x + 18), FX(nr.y + 17), FX(10), GFX_RGB(TERRACOTTA));
-    ui_glyph(c, GLYPH_PLUS, nr.x + 18, nr.y + 17, 11, GFX_RGB(0xFFFFFF));
-    text_draw(c, face_bold, 13, nr.x + 38, nr.y + 22, GFX_RGB(UI_TEXT), "New chat");
+    gfx_chamfer(c, nr.x, nr.y, nr.w, nr.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(a->hover == H_NEW ? UI_HOVER : UI_CARD));
+    gfx_chamfer_stroke(c, nr.x, nr.y, nr.w, nr.h, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_LINE));
+    gfx_diamond(c, nr.x + 18, nr.y + 17, 9, GFX_RGB(UI_FACET2));
+    ui_glyph(c, GLYPH_PLUS, nr.x + 18, nr.y + 17, 9, GFX_RGB(ui_light ? UI_WINDOW : UI_GLASS));
+    text_draw(c, face_bold, 13, nr.x + 36, nr.y + 22, GFX_RGB(UI_TEXT), "New chat");
     text_draw_right(c, face_regular, 11, nr.x + nr.w - 10, nr.y + 22, GFX_RGB(UI_TEXT3), "Ctrl+N");
     const rect_t sr = search_rect();
-    gfx_rrect(c, sr.x, sr.y, sr.w, sr.h, 9, GFX_RGB(UI_FIELD));
-    gfx_rrect_stroke(c, sr.x, sr.y, sr.w, sr.h, 9, gfx_rgba(UI_INK, a->focus == F_SEARCH ? 50 : 18));
-    gfx_circle(c, FX(sr.x + 15), FX(sr.y + 15), FX(5), GFX_RGB(UI_TEXT3));
-    gfx_circle(c, FX(sr.x + 15), FX(sr.y + 15), FX(5) - 360, GFX_RGB(UI_FIELD));
-    {
-        path_t p;
-        path_init(&p, segs, 1024);
-        path_stroke(&p, FX(sr.x + 19), FX(sr.y + 19), FX(sr.x + 22), FX(sr.y + 22), 360);
-        path_fill(c, &p, GFX_RGB(UI_TEXT3));
-    }
+    facet_field(c, sr, a->focus == F_SEARCH && gui_focused(w));
+    /* The search mark: a diamond for a lens, with a short handle. */
+    gfx_diamond_stroke(c, sr.x + 15, sr.y + 15, 5, GFX_RGB(UI_TEXT3));
+    gfx_fill(c, sr.x + 18, sr.y + 20, 2, 2, GFX_RGB(UI_TEXT3));
+    gfx_fill(c, sr.x + 20, sr.y + 22, 2, 2, GFX_RGB(UI_TEXT3));
     tf_draw(c, &a->search, rect_make(sr.x + 28, sr.y, sr.w - 36, sr.h), "Search chats  Ctrl+K",
             a->focus == F_SEARCH && gui_focused(w));
 
@@ -1405,13 +1550,19 @@ static void draw_sidebar(window_t *w, canvas_t *c)
             continue;
         }
         if (r->entry < 0) {
-            text_draw(&lc, face_bold, 11, 22, y + 20, GFX_RGB(UI_TEXT3), r->label);
+            /* A day's heading, in small capitals. */
+            char up[32];
+            int  k = 0;
+            for (; r->label[k] != '\0' && k < (int)sizeof(up) - 1; k++) {
+                up[k] = r->label[k] >= 'a' && r->label[k] <= 'z' ? (char)(r->label[k] - 32) : r->label[k];
+            }
+            up[k] = '\0';
+            text_draw(&lc, face_bold, 11, 22, y + 20, GFX_RGB(UI_TEXT3), up);
             continue;
         }
         const rect_t rr = rect_make(10, y, SIDEBAR_W - 20, r->h);
         if (a->renaming == r->entry) {
-            gfx_rrect(&lc, rr.x, rr.y, rr.w, rr.h, 7, GFX_RGB(UI_FIELD));
-            gfx_rrect_stroke(&lc, rr.x, rr.y, rr.w, rr.h, 7, GFX_RGB(ui_accent));
+            facet_field(&lc, rr, 1);
             tf_draw(&lc, &a->rename, rect_make(rr.x + 10, rr.y, rr.w - 20, rr.h), "Name", 1);
             continue;
         }
@@ -1422,12 +1573,15 @@ static void draw_sidebar(window_t *w, canvas_t *c)
     }
     gfx_fill(c, 12, acc.y - 4, SIDEBAR_W - 24, 1, GFX_RGB(UI_LINE));
     if (a->hover == H_ACCOUNT) {
-        gfx_rrect(c, acc.x, acc.y + 2, acc.w, acc.h - 4, 8, gfx_rgba(UI_INK, 16));
+        gfx_chamfer(c, acc.x, acc.y + 2, acc.w, acc.h - 4, FACET_BUTTON, CORNERS_ALL, GFX_RGB(UI_CARD));
     }
     char hint[48], line[80];
     claude_key_hint(&a->cfg, hint, sizeof(hint));
-    gfx_circle(c, FX(acc.x + 20), FX(acc.y + 23), FX(13), gfx_rgba(TERRACOTTA, 60));
-    text_draw_centered(c, face_bold, 12, acc.x + 20, acc.y + 28, GFX_RGB(UI_TEXT), "K");
+    /* The key: a diamond, filled when there is one. */
+    gfx_diamond_stroke(c, acc.x + 20, acc.y + 23, 9, GFX_RGB(UI_FACET2));
+    if (a->signed_in) {
+        gfx_diamond(c, acc.x + 20, acc.y + 23, 4, GFX_RGB(UI_FACET2));
+    }
     text_draw(c, face_bold, 12, acc.x + 42, acc.y + 20, GFX_RGB(UI_TEXT), "API key");
     ksnprintf(line, sizeof(line), "%s", hint);
     text_draw_ex(c, face_regular, 11, acc.x + 42, acc.y + 36, GFX_RGB(UI_TEXT3), line, 0, acc.w - 50);
@@ -1496,8 +1650,10 @@ static void draw_signin(window_t *w, canvas_t *c)
 {
     cl_t        *a = A(w);
     const rect_t r = card_rect(w);
-    ui_card(c, r);
-    spark(c, r.x + 52, r.y + 56, 20, GFX_RGB(TERRACOTTA), 0);
+    gfx_chamfer(c, r.x, r.y, r.w, r.h, FACET_CARD, CORNERS_ALL, GFX_RGB(UI_BAR));
+    gfx_chamfer_stroke(c, r.x, r.y, r.w, r.h, FACET_CARD, CORNERS_ALL, GFX_RGB(UI_LINE));
+    gfx_fill(c, r.x + 1, r.y + 40, 2, 40, GFX_RGB(UI_FACET2));
+    spark(c, r.x + 50, r.y + 56, 18, GFX_RGB(UI_FACET2), 0);
     text_draw(c, face_bold, 22, r.x + 86, r.y + 64, GFX_RGB(UI_TEXT), a->signed_in ? "Your API key" : "Sign in to Claude");
     wrap_text(c, r.x + 32, r.y + 96, r.w - 64, 13, UI_TEXT2,
               "nyrf talks to Claude through Anthropic's API, with an API key from console.anthropic.com. "
@@ -1510,8 +1666,7 @@ static void draw_signin(window_t *w, canvas_t *c)
               20);
     ui_section(c, r.x + 32, r.y + 262, "API KEY");
     const rect_t kr = key_rect(w);
-    gfx_rrect(c, kr.x, kr.y, kr.w, kr.h, 9, GFX_RGB(UI_FIELD));
-    gfx_rrect_stroke(c, kr.x, kr.y, kr.w, kr.h, 9, a->focus == F_KEY ? GFX_RGB(ui_accent) : gfx_rgba(UI_INK, 30));
+    facet_field(c, kr, a->focus == F_KEY);
     tf_draw(c, &a->key, rect_make(kr.x + 12, kr.y, kr.w - 24, kr.h), "sk-ant-api03-\xE2\x80\xA6  (Ctrl+V pastes)",
             a->focus == F_KEY && gui_focused(w));
     ui_button(c, test_rect(w), a->job != NULL && a->job->kind == JOB_TEST ? "Testing\xE2\x80\xA6" : "Test and save", 1,
@@ -1523,7 +1678,7 @@ static void draw_signin(window_t *w, canvas_t *c)
         small_button(c, so, "Sign out", a->hover == H_SIGNOUT);
     }
     if (a->status[0] != '\0') {
-        text_draw_ex(c, face_regular, 13, r.x + 32, r.y + 396, GFX_RGB(a->status_bad ? 0xff6b6b : 0x4fd18b), a->status, 0,
+        text_draw_ex(c, face_regular, 13, r.x + 32, r.y + 396, GFX_RGB(a->status_bad ? UI_EMBER : UI_LEAF), a->status, 0,
                      r.w - 64);
     }
     /* Typing a key of a hundred letters is no fun: the home partition
@@ -1582,16 +1737,16 @@ static void draw_overlay(window_t *w, canvas_t *c)
 {
     cl_t        *a = A(w);
     const rect_t s = sheet_rect(w);
-    gfx_fill(c, 0, 0, w->content->w, w->content->h, gfx_rgba(0x000000, 90));
-    gfx_rrect(c, s.x, s.y, s.w, s.h, 14, GFX_RGB(UI_CARD));
-    gfx_rrect_stroke(c, s.x, s.y, s.w, s.h, 14, gfx_rgba(UI_INK, 30));
+    gfx_fill(c, 0, 0, w->content->w, w->content->h, gfx_rgba(UI_GLASS, 150));
+    gfx_chamfer(c, s.x, s.y, s.w, s.h, FACET_WINDOW, CORNER_TL | CORNER_BR, GFX_RGB(UI_WINDOW));
+    gfx_chamfer_stroke(c, s.x, s.y, s.w, s.h, FACET_WINDOW, CORNER_TL | CORNER_BR, GFX_RGB(UI_LINE));
+    gfx_fill(c, s.x + FACET_WINDOW, s.y, s.w - FACET_WINDOW, 2, GFX_RGB(UI_FACET2));
     if (a->overlay == O_INSTR) {
         text_draw(c, face_bold, 17, s.x + 24, s.y + 38, GFX_RGB(UI_TEXT), "Instructions for this chat");
         text_draw_ex(c, face_regular, 12, s.x + 24, s.y + 62, GFX_RGB(UI_TEXT3),
                      "Claude follows these in every answer here: a role, a tone, what to keep in mind.", 0, s.w - 48);
         const rect_t f = instr_field(w);
-        gfx_rrect(c, f.x - 10, f.y - 10, f.w + 20, f.h + 20, 10, GFX_RGB(UI_FIELD));
-        gfx_rrect_stroke(c, f.x - 10, f.y - 10, f.w + 20, f.h + 20, 10, gfx_rgba(UI_INK, 30));
+        facet_field(c, rect_make(f.x - 10, f.y - 10, f.w + 20, f.h + 20), 1);
         tf_draw(c, &a->instr, f, "For example: answer briefly, and in British English.", gui_focused(w));
         ui_button(c, sheet_button(w, 0), "Save", 1, a->hover == H_OK);
         ui_button(c, sheet_button(w, 1), "Cancel", 0, a->hover == H_CANCEL);
@@ -1604,9 +1759,11 @@ static void draw_overlay(window_t *w, canvas_t *c)
     for (int i = 0; i < (int)(sizeof(places) / sizeof(places[0])); i++) {
         const rect_t pr = place_rect(w, i);
         const int    on = strcmp(a->pick_dir, places[i].path) == 0;
-        gfx_rrect(c, pr.x, pr.y, pr.w, pr.h, 8,
-                  on ? gfx_rgba(ui_accent, 70) : a->hover == H_PLACE && a->hover_i == i ? gfx_rgba(UI_INK, 26) : gfx_rgba(UI_INK, 12));
-        text_draw_centered(c, face_regular, 12, pr.x + pr.w / 2, pr.y + 18, GFX_RGB(UI_TEXT), places[i].label);
+        facet_chip(c, pr, a->hover == H_PLACE && a->hover_i == i);
+        if (on) {
+            gfx_fill(c, pr.x + FACET_CHIP, pr.y + pr.h - 2, pr.w - 2 * FACET_CHIP, 2, GFX_RGB(ui_accent));
+        }
+        text_draw_centered(c, face_regular, 12, pr.x + pr.w / 2, pr.y + 18, GFX_RGB(on ? ui_accent : UI_TEXT), places[i].label);
     }
     const rect_t l  = pick_list(w);
     canvas_t     lc = canvas_sub(c, l.x, l.y, l.w, l.h);
@@ -1615,7 +1772,7 @@ static void draw_overlay(window_t *w, canvas_t *c)
     if (strcmp(a->pick_dir, "/") != 0) {
         const int y = -a->pick_scroll;
         if (a->hover == H_UP) {
-            gfx_rrect(&lc, 0, y, l.w, PICK_ROW, 6, gfx_rgba(UI_INK, 18));
+            gfx_fill(&lc, 0, y, l.w, PICK_ROW, GFX_RGB(UI_CARD));
         }
         ui_glyph(&lc, GLYPH_UP, 22, y + PICK_ROW / 2, 12, GFX_RGB(UI_TEXT2));
         text_draw(&lc, face_regular, 13, 40, y + 20, GFX_RGB(UI_TEXT2), "Up a folder");
@@ -1628,7 +1785,7 @@ static void draw_overlay(window_t *w, canvas_t *c)
         }
         const vfs_dirent_t *e = &a->pick[i];
         if (a->hover == H_PICK && a->hover_i == i) {
-            gfx_rrect(&lc, 0, y, l.w, PICK_ROW, 6, gfx_rgba(UI_INK, 18));
+            gfx_fill(&lc, 0, y, l.w, PICK_ROW, GFX_RGB(UI_CARD));
         }
         const char *dot = strrchr(e->name, '.');
         const int   pic = dot != NULL && (strcmp(dot, ".png") == 0 || strcmp(dot, ".jpg") == 0 || strcmp(dot, ".jpeg") == 0);
@@ -1644,7 +1801,7 @@ static void draw_overlay(window_t *w, canvas_t *c)
         text_draw(&lc, face_regular, 13, 40, (row + 1) * PICK_ROW, GFX_RGB(UI_TEXT3), "Nothing here.");
     }
     if (a->note[0] != '\0') {
-        text_draw_ex(c, face_regular, 12, s.x + 24, s.y + s.h - 32, GFX_RGB(0xff8a7a), a->note, 0, s.w - 160);
+        text_draw_ex(c, face_regular, 12, s.x + 24, s.y + s.h - 32, GFX_RGB(UI_EMBER), a->note, 0, s.w - 160);
     } else {
         text_draw_ex(c, face_regular, 12, s.x + 24, s.y + s.h - 32, GFX_RGB(UI_TEXT3),
                      "A text file goes in as text; a PNG or JPEG as a picture.", 0, s.w - 160);
@@ -1672,27 +1829,47 @@ static void c_draw(window_t *w, canvas_t *c)
     layout(w);
     clamp_scroll(w);
     if (chat_empty(a)) {
-        /* A new chat: a greeting over the box, in the middle. */
-        rtc_time_t t;
-        timer_localtime(&t);
-        const char  *hello = t.hour < 5 ? "Good evening" : t.hour < 12 ? "Good morning" : t.hour < 18 ? "Good afternoon" : "Good evening";
-        const rect_t r     = composer_rect(w);
-        const int    tw    = text_width(face_light, 34, hello);
-        const int    x     = ax + (aw - tw - 52) / 2;
-        spark(c, x + 18, r.y - 56, 18, GFX_RGB(TERRACOTTA), 0);
-        text_draw(c, face_light, 34, x + 52, r.y - 44, GFX_RGB(UI_TEXT), hello);
+        /* A new chat: at the top of the column, left-aligned like the turns
+         * that will follow it - the spark, what it is, which model. */
+        int cx, colw;
+        column(w, &cx, &colw);
+        const int y = view_top() + 36;
+        spark(c, cx + 14, y + 14, 14, GFX_RGB(UI_FACET2), 0);
+        text_draw(c, face_light, 28, cx + 40, y + 24, GFX_RGB(UI_TEXT), "A new conversation");
+        char line[160];
+        int  mi = 0;
+        for (int i = 0; i < MODELS; i++) {
+            mi = strcmp(models[i].id, a->chat.model) == 0 ? i : mi;
+        }
+        ksnprintf(line, sizeof(line), "%s, %s", models[mi].name, models[mi].about);
+        text_draw_ex(c, face_regular, 13, cx + 40, y + 50, GFX_RGB(UI_TEXT2), line, 0, colw - 40);
+        text_draw_ex(c, face_regular, 12, cx + 40, y + 74, GFX_RGB(UI_TEXT3),
+                     "Enter sends \xC2\xB7 Shift+Enter starts a new line \xC2\xB7 + attaches a file or a picture", 0,
+                     colw - 40);
         if (!a->signed_in) {
-            text_draw_centered(c, face_regular, 13, ax + aw / 2, r.y + r.h + 32, GFX_RGB(UI_TEXT3),
-                               "Sign in with an API key first: the key at the bottom left.");
+            gfx_diamond(c, cx + 44, y + 100, 4, GFX_RGB(UI_AMBER));
+            text_draw_ex(c, face_regular, 12, cx + 56, y + 104, GFX_RGB(UI_TEXT2),
+                         "Sign in with an API key first: API key, at the foot of the drawer.", 0, colw - 56);
         }
     } else {
         draw_messages(w, c);
     }
-    /* The bar at the top: the chat's name, its size, its instructions. */
+    /* The bar at the top: the drawer's button, the chat's name, its size,
+     * its instructions. */
     gfx_fill(c, ax, 0, aw, HEAD_H, GFX_RGB(UI_WINDOW));
+    {
+        const rect_t dr = rect_make(ax + 12, 11, 30, 30);
+        if (a->hover == H_DRAWER) {
+            gfx_chamfer(c, dr.x, dr.y, dr.w, dr.h, FACET_CHIP, CORNERS_ALL, GFX_RGB(UI_CARD));
+        }
+        /* A panel with its left part filled: the drawer, open or not. */
+        const uint32_t ink = GFX_RGB(a->hover == H_DRAWER ? UI_TEXT : UI_TEXT2);
+        gfx_chamfer_stroke(c, dr.x + 7, dr.y + 8, 16, 14, 2, CORNERS_ALL, ink);
+        gfx_fill(c, dr.x + 9, dr.y + 10, ax > 0 ? 5 : 2, 10, ink);
+    }
     if (!chat_empty(a)) {
-        text_draw_ex(c, face_bold, 14, ax + 22, 31, GFX_RGB(UI_TEXT), a->chat.title[0] ? a->chat.title : "New chat", 0,
-                     aw - 360);
+        text_draw_ex(c, face_bold, 14, ax + 52, 31, GFX_RGB(UI_TEXT), a->chat.title[0] ? a->chat.title : "New chat", 0,
+                     aw - 390);
         const int li = last_of(&a->chat, CLAUDE_ASSISTANT);
         if (li >= 0 && a->chat.m[li].tin + a->chat.m[li].tout > 0) {
             char tok[32], line[64];
@@ -1702,14 +1879,16 @@ static void c_draw(window_t *w, canvas_t *c)
         }
     }
     const rect_t ir = rect_make(ax + aw - 136, 11, 120, 30);
-    gfx_rrect(c, ir.x, ir.y, ir.w, ir.h, 8, a->hover == H_INSTR ? gfx_rgba(UI_INK, 26) : gfx_rgba(UI_INK, 12));
+    facet_chip(c, ir, a->hover == H_INSTR);
     const int has = a->chat.system != NULL && a->chat.system[0] != '\0';
-    text_draw_centered(c, face_regular, 12, ir.x + ir.w / 2 + (has ? 6 : 0), ir.y + 20, GFX_RGB(UI_TEXT2), "Instructions");
     if (has) {
-        gfx_circle(c, FX(ir.x + 14), FX(ir.y + 15), FX(3), GFX_RGB(TERRACOTTA));
+        gfx_diamond(c, ir.x + 14, ir.y + 15, 3, GFX_RGB(UI_FACET2));
+    } else {
+        gfx_diamond_stroke(c, ir.x + 14, ir.y + 15, 3, GFX_RGB(UI_TEXT3));
     }
+    text_draw(c, face_regular, 12, ir.x + 26, ir.y + 20, GFX_RGB(UI_TEXT2), "Instructions");
     if (!chat_empty(a)) {
-        gfx_fill(c, ax, HEAD_H - 1, aw, 1, gfx_rgba(UI_INK, 14));
+        gfx_fill(c, ax, HEAD_H - 1, aw, 1, GFX_RGB(UI_LINE));
     }
     draw_composer(w, c);
     if (a->overlay != O_NONE) {
@@ -2460,6 +2639,9 @@ static int hit(window_t *w, int x, int y, int *index)
     }
     int ax, aw;
     area(w, &ax, &aw);
+    if (rect_contains(rect_make(ax + 12, 11, 30, 30), x, y)) {
+        return H_DRAWER;
+    }
     if (rect_contains(rect_make(ax + aw - 136, 11, 120, 30), x, y)) {
         return H_INSTR;
     }
@@ -2498,6 +2680,10 @@ static int hit(window_t *w, int x, int y, int *index)
     }
     for (int i = 0; i < c->n; i++) {
         const msg_t *m = &c->m[i];
+        if (has_think(m) && rect_contains(think_rect(w, m), x, y)) {
+            *index = i;
+            return H_THINK;
+        }
         if (a->hover_msg == i || i == lc) {
             if (rect_contains(action_rect(w, m, 0), x, y)) {
                 *index = i;
@@ -2529,7 +2715,7 @@ static int msg_at(window_t *w, int x, int y, md_hit_t *mh)
         const msg_t *m = &a->chat.m[i];
         if (vy >= m->y && vy < m->y + m->h + MSG_GAP) {
             if (m->role == CLAUDE_ASSISTANT) {
-                md_hit(m->md, x - cx, vy - m->y, mh);
+                md_hit(m->md, x - cx, vy - m->y - md_top(m), mh);
             }
             return i;
         }
@@ -2594,6 +2780,12 @@ static void click(window_t *w, int k, int index, const gui_event_t *e)
     cl_t   *a = A(w);
     chat_t *c = &a->chat;
     switch (k) {
+    case H_DRAWER: a->drawer = !a->drawer; break;
+    case H_THINK:
+        if (index >= 0 && index < c->n) {
+            c->m[index].think_open = !c->m[index].think_open;
+        }
+        break;
     case H_NEW: new_chat(w); break;
     case H_SEARCH: a->focus = F_SEARCH; break;
     case H_ROW:
@@ -2756,6 +2948,10 @@ static void key(window_t *w, const gui_event_t *e)
     }
     if (k == 0x0E) { /* Ctrl+N */
         new_chat(w);
+        return;
+    }
+    if (k == 0x02) { /* Ctrl+B: the drawer */
+        a->drawer = !a->drawer;
         return;
     }
     if (k == 0x0B) { /* Ctrl+K */
@@ -3002,6 +3198,7 @@ static void c_open(window_t *w)
     tf_init(&a->key, 0, 250);
     tf_init(&a->instr, 1, 16 * 1024);
     a->key.secret  = 1;
+    a->drawer      = 1;
     a->renaming    = -1;
     a->editing     = -1;
     a->streaming   = -1;
