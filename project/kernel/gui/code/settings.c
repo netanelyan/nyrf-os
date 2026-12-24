@@ -340,7 +340,7 @@ void settings_mouse(const gui_event_t *e, int id, int a, int b)
         return;
     }
     if (a == 103) {
-        chat_show(1);
+        chat_show_signin(); /* the connect sheet, or the account */
         return;
     }
     const int sx = C->w->frame.x + e->x, sy = C->w->frame.y + TITLE_H + e->y;
