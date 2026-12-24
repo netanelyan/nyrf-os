@@ -25,7 +25,9 @@
 #define BLOCK_HDR   64u
 #define SMALL_MAX   4096u
 #define GROW_BLOCKS 32u
-#define GC_MIN      (4u << 20)
+#ifndef GC_MIN
+#define GC_MIN (4u << 20) /* a smaller one, for testing the collector hard */
+#endif
 
 enum { CELL_FREE = 0, CELL_LIVE = 1, CELL_MARKED = 2 };
 enum { KIND_OBJ = 1, KIND_RAW = 2 };
@@ -228,15 +230,23 @@ static int      large_sorted;
 static void  **mstack;
 static size_t  msp, mcap;
 
+/* When the mark stack cannot grow - the heap is full, which is just when a
+ * collection matters most - the push is dropped and remembered: after the
+ * stack drains, every marked object is traced again until nothing was
+ * dropped. Slower, but marking never needs memory it cannot have. */
+static int mark_overflow;
+
 static void mpush(void *o)
 {
     if (msp == mcap) {
-        mcap   = mcap ? mcap * 2 : 4096;
-        mstack = realloc(mstack, mcap * sizeof(*mstack));
-        if (mstack == NULL) {
-            plat_write(2, "out of memory (marking)\n", 24);
-            plat_exit(1);
+        const size_t ncap = mcap ? mcap * 2 : 65536;
+        void       **n    = realloc(mstack, ncap * sizeof(*mstack));
+        if (n == NULL) {
+            mark_overflow = 1;
+            return;
         }
+        mstack = n;
+        mcap   = ncap;
     }
     mstack[msp++] = o;
 }
@@ -353,6 +363,32 @@ static void drain(void)
     }
 }
 
+static void retrace_marked(void)
+{
+    while (mark_overflow) {
+        mark_overflow = 0;
+        for (size_t bi = 0; bi < nobj_blocks; bi++) {
+            block_t     *b    = obj_blocks[bi];
+            pool_t      *p    = &obj_pool[b->cls];
+            char        *cell = (char *)b + BLOCK_HDR;
+            const size_t sz   = b->cell;
+            char        *end  = p->bump_block == b ? p->bump : cell + (size_t)b->ncells * sz;
+            for (char *c = cell; c < end; c += sz) {
+                if (((gc_hdr_t *)c)->state == CELL_MARKED) {
+                    hooks->trace(c);
+                    drain();
+                }
+            }
+        }
+        for (size_t i = 0; i < nlarge; i++) {
+            if (((gc_hdr_t *)large[i].p)->state == CELL_MARKED) {
+                hooks->trace(large[i].p);
+                drain();
+            }
+        }
+    }
+}
+
 static void sweep(void)
 {
     for (int c = 0; c < nclass; c++) {
@@ -412,6 +448,7 @@ void gc_collect(void)
     drain();
     scan_c_stack();
     drain();
+    retrace_marked();
     if (hooks->weak != NULL) {
         hooks->weak();
     }
