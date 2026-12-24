@@ -2,9 +2,18 @@
  *
  * Flow (section 3.3 of the research document):
  *
- *   efi_main -> disable watchdog -> init UART -> locate GOP -> read memory map
- *   -> find RSDP -> open kernel.elf on the ESP -> load PT_LOAD segments
- *   -> refresh memory map -> ExitBootServices -> jump to the kernel
+ *   efi_main -> disable watchdog -> init UART -> find the system and pick a
+ *   slot (or the menu) -> locate GOP -> read memory map -> find RSDP
+ *   -> load kernel.elf's PT_LOAD segments -> refresh memory map
+ *   -> ExitBootServices -> jump to the kernel
+ *
+ * Two layouts, one binary. Installed, the loader is \EFI\nyrf\nyrfboot.efi
+ * on the ESP, and the system is on a partition of its own with
+ * \system\boot.cfg on it: boot/system.c finds it and checks the slot,
+ * boot/menu.c offers the other systems, and this file loads what they
+ * chose. In development - make run, QEMU's build/esp - no volume has a
+ * \system, and the kernel and initrd are \kernel.elf and \initrd.tar beside
+ * the loader, with no menu and no wait, as before.
  *
  * Nothing after ExitBootServices may touch a boot service, print through
  * ConOut, or allocate. Everything the kernel needs is collected before that
@@ -23,6 +32,7 @@
 #include <uefi.h>
 #include <bootinfo.h>
 #include "elf.h"
+#include "loader.h"
 #include <kernel/serial.h>
 
 /* The u"" prefix gives a UTF-16 literal, which is what UEFI paths are; the
@@ -481,7 +491,8 @@ static EFI_FILE_PROTOCOL *open_esp_file(EFI_HANDLE image_handle, CHAR16 *path, i
     status = root->Open(root, &file, path, EFI_FILE_MODE_READ, 0);
     if (EFI_ERROR(status)) {
         if (required) {
-            fatal("kernel.elf not found on the ESP", status);
+            fatal("no system to boot: no \\system\\boot.cfg on any volume, nor \\kernel.elf beside the loader",
+                  status);
         }
         root->Close(root);
         return NULL;
@@ -520,33 +531,82 @@ static void load_initrd(EFI_HANDLE image_handle, UINT64 *ptr, UINT64 *size)
         return;
     }
 
-    EFI_PHYSICAL_ADDRESS base  = 0;
-    const UINTN          pages = (UINTN)((length + 4095) / 4096);
-    if (EFI_ERROR(BS->AllocatePages(AllocateAnyPages, EfiLoaderData, pages, &base))) {
-        serial_puts("[boot]  initrd.tar: no memory for it; skipped\n");
-        file->Close(file);
-        return;
-    }
-
-    /* Read may return less than asked for, so it loops - as read_at() in
-     * elf.c does. */
-    UINT64 done = 0;
-    while (done < length) {
-        UINTN chunk = (UINTN)(length - done);
-        if (EFI_ERROR(file->Read(file, &chunk, (VOID *)(UINTN)(base + done))) || chunk == 0) {
-            break;
-        }
-        done += chunk;
-    }
+    const EFI_STATUS st = load_pages(BS, file, ptr, size);
     file->Close(file);
-    if (done != length) {
-        serial_puts("[boot]  initrd.tar: short read; skipped\n");
-        BS->FreePages(base, pages);
+    if (EFI_ERROR(st)) {
+        serial_puts("[boot]  initrd.tar: could not be read whole; skipped\n");
         return;
     }
-    *ptr  = (UINT64)base;
-    *size = length;
-    serial_printf("[boot]  initrd.tar: %u bytes at %x\n", length, (UINT64)base);
+    serial_printf("[boot]  initrd.tar: %u bytes at %x\n", *size, *ptr);
+}
+
+/* -- stage 1: the installed system, and which of its slots ------------------------------ */
+
+/* Which slot of the installed system boots, checked and ready: its kernel
+ * open, its initrd loaded. boot.cfg decides, unless the menu is opened;
+ * see include/kernel/sysvol.h for the turns it takes with the kernel.
+ *
+ *   - A slot an update asked to try, whose tries are used up, never came
+ *     up: the kernel confirms a try once its desktop is up, and nothing
+ *     did. It is marked failed, and the default boots.
+ *   - A try with tries left is counted down in boot.cfg before it boots,
+ *     so that a kernel that hangs gets no second go. If the count cannot be
+ *     written, it is not tried at all.
+ *   - A slot that fails its check against its manifest is not booted: the
+ *     other is, and the kernel is told it is a fallback.
+ *
+ * Every write here is to boot.cfg on the system partition. */
+static char pick_slot(EFI_HANDLE image_handle, boot_system_t *sys, UINT8 *flags, EFI_FILE_PROTOCOL **kernel,
+                      UINT64 *initrd_ptr, UINT64 *initrd_size)
+{
+    boot_cfg_t *c = &sys->cfg;
+    if (c->try_slot == c->default_slot) {
+        c->try_slot = 0; /* a try of what boots anyway is no try */
+    }
+    if (c->try_slot != 0 && c->tries <= 0) {
+        serial_printf("[boot]  slot %c was tried and never came up: back to slot %c\n", (UINT64)c->try_slot,
+                      (UINT64)c->default_slot);
+        c->failed_slot = c->try_slot;
+        c->try_slot    = 0;
+        system_cfg_write(sys); /* if it fails, the try is still used up: it is not booted either way */
+    }
+    const char want   = c->try_slot != 0 ? c->try_slot : c->default_slot;
+    int        chosen = 0;
+    char       slot   = menu_run(ST, image_handle, sys, want, &chosen);
+    *flags            = chosen ? NYRF_BOOT_CHOSEN : 0;
+    if (slot == c->try_slot) {
+        c->tries--;
+        if (system_cfg_write(sys) == 0) {
+            *flags |= NYRF_BOOT_TRYING;
+            serial_printf("[boot]  trying slot %c: %u tries left after this one\n", (UINT64)slot, (UINT64)c->tries);
+        } else {
+            c->tries++;
+            serial_printf("[boot]  the try of slot %c could not be counted in boot.cfg: not trying it\n",
+                          (UINT64)slot);
+            slot   = c->default_slot;
+            *flags = 0;
+        }
+    }
+    if (!EFI_ERROR(system_prepare_slot(sys, slot, kernel, initrd_ptr, initrd_size))) {
+        return slot;
+    }
+    if (slot == c->try_slot) {
+        c->failed_slot = slot;
+        c->try_slot    = 0;
+        c->tries       = 0;
+        system_cfg_write(sys);
+    }
+    const char alt = slot == c->default_slot ? (slot == 'a' ? 'b' : 'a') : c->default_slot;
+    serial_printf("[boot]  slot %c cannot be booted: slot %c instead\n", (UINT64)slot, (UINT64)alt);
+    con_print("nyrf: the slot asked for failed its check; starting the other one\n");
+    *flags = NYRF_BOOT_FALLBACK | (alt != c->default_slot ? NYRF_BOOT_CHOSEN : 0);
+    if (!EFI_ERROR(system_prepare_slot(sys, alt, kernel, initrd_ptr, initrd_size))) {
+        return alt;
+    }
+    fatal("neither slot of \\system can be booted. Start Windows or Linux from the firmware's boot menu, and "
+          "install nyrf again",
+          EFI_NOT_FOUND);
+    return 0;
 }
 
 /* -- entry point ---------------------------------------------------------- */
@@ -574,8 +634,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_tab
     /* Serial before anything that can fail, so that a failure has somewhere to
      * report itself. Until this line a fault is completely silent. */
     serial_init();
-    serial_puts("\n[boot]  nyrf OS bootloader, POC 1\n");
-    con_print("nyrf OS bootloader, POC 1\n");
+    serial_printf("\n[boot]  nyrf OS loader %s\n", loader_version);
+    con_print("nyrf OS loader\n");
 
     /* Purely informational: where the firmware chose to relocate us. Worth a
      * line because it is otherwise invisible, and it is the number to compare
@@ -586,6 +646,24 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_tab
     if (!EFI_ERROR(BS->HandleProtocol(image_handle, &li_guid, (VOID **)&self))) {
         serial_printf("[boot]  ImageBase=%x size=%x\n",
                       (UINT64)(UINTN)self->ImageBase, self->ImageSize);
+    }
+
+    /* Stage 1: what to boot. Before the display mode is touched, because the
+     * menu may start another system instead, which should find the screen
+     * as the firmware left it. Static: the struct is a few kilobytes, and
+     * the firmware's stack is of a size nobody promises. */
+    static boot_system_t sys;
+    const int            installed   = system_find(ST, image_handle, &sys);
+    char                 slot        = 0;
+    UINT8                boot_flags  = 0;
+    EFI_FILE_PROTOCOL   *kernel_file = NULL;
+    UINT64               initrd_ptr = 0, initrd_size = 0;
+    if (installed) {
+        slot = pick_slot(image_handle, &sys, &boot_flags, &kernel_file, &initrd_ptr, &initrd_size);
+    } else {
+        serial_puts("[boot]  no \\system\\boot.cfg on any volume: the development layout\n");
+        kernel_file = open_kernel(image_handle);
+        load_initrd(image_handle, &initrd_ptr, &initrd_size);
     }
 
     /* Stage 2: framebuffer. */
@@ -623,11 +701,21 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_tab
 
     /* Stage 4: load the kernel. The file handle is closed as soon as the
      * segments are in memory - nothing later reads from it. */
-    EFI_FILE_PROTOCOL *kernel_file = open_kernel(image_handle);
-    UINT64             kernel_entry = 0;
+    UINT64 kernel_entry = 0;
 
     status = elf_load_kernel(BS, kernel_file, &kernel_entry);
     kernel_file->Close(kernel_file);
+    if (EFI_ERROR(status) && (boot_flags & NYRF_BOOT_TRYING)) {
+        /* A kernel that matched its manifest and still would not load: the
+         * update itself is broken. Its one try is spent already, so a reset
+         * boots the slot before it; the pages placed so far cannot be
+         * taken back to try that slot here. */
+        sys.cfg.failed_slot = slot;
+        sys.cfg.try_slot    = 0;
+        system_cfg_write(&sys);
+        serial_puts("[boot]  the new kernel would not load: restarting into the slot before it\n");
+        ST->RuntimeServices->ResetSystem(EFI_RESET_WARM, EFI_SUCCESS, 0, NULL);
+    }
     if (EFI_ERROR(status)) {
         fatal("could not load kernel.elf", status);
     }
@@ -659,12 +747,25 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_tab
     bi->stride       = info->PixelsPerScanLine;
     bi->pixel_format = fmt;
     bi->rsdp         = rsdp;
-    /* Through locals: the struct is packed, and the address of a packed
-     * member is not one a compiler will promise is aligned. */
-    UINT64 initrd_ptr = 0, initrd_size = 0;
-    load_initrd(image_handle, &initrd_ptr, &initrd_size);
+    /* The initrd was loaded in stage 1, into locals: the struct is packed,
+     * and the address of a packed member is not one a compiler will
+     * promise is aligned. */
     bi->initrd_ptr  = initrd_ptr;
     bi->initrd_size = initrd_size;
+    /* Where it came from, for the kernel's sysvol.c; zero in development. */
+    bi->boot_magic = NYRF_BOOT_MAGIC;
+    bi->boot_slot  = (uint8_t)slot;
+    bi->boot_flags = boot_flags;
+    for (int k = 0; k < 16; k++) {
+        bi->system_guid[k] = installed ? sys.guid[k] : 0;
+    }
+    UINTN v = 0;
+    for (; loader_version[v] != '\0' && v + 1 < sizeof(bi->loader_version); v++) {
+        bi->loader_version[v] = loader_version[v];
+    }
+    for (; v < sizeof(bi->loader_version); v++) {
+        bi->loader_version[v] = '\0';
+    }
     bi->mode_count  = mode_count;
     for (UINT32 k = 0; k < mode_count; k++) {
         bi->mode_w[k] = mode_w[k];
