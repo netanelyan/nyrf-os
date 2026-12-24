@@ -22,7 +22,8 @@ struct _FILE {
     size_t        cap;
     size_t        wlen;       /* bytes waiting to be written */
     size_t        rpos, rlen; /* the part of buf read but not yet handed out */
-    int           ungot;      /* ungetc's character, or -1 */
+    int           ungot[4];   /* what ungetc gave back, the last first: C promises one, scanf needs a few */
+    int           nungot;
     int           own_buf;
     char         *mem;        /* a string's bytes, for fmemopen */
     size_t        mem_size, mem_pos, mem_len;
@@ -30,9 +31,9 @@ struct _FILE {
 };
 
 static char  stdin_buf[4096], stdout_buf[4096];
-static FILE  stdin_file  = { 0, F_READ, _IOLBF, 0, 0, stdin_buf, sizeof(stdin_buf), 0, 0, 0, -1 };
-static FILE  stdout_file = { 1, F_WRITE, _IOLBF, 0, 0, stdout_buf, sizeof(stdout_buf), 0, 0, 0, -1 };
-static FILE  stderr_file = { 2, F_WRITE, _IONBF, 0, 0, NULL, 0, 0, 0, 0, -1 };
+static FILE  stdin_file  = { 0, F_READ, _IOLBF, 0, 0, stdin_buf, sizeof(stdin_buf), 0, 0, 0, { 0 }, 0 };
+static FILE  stdout_file = { 1, F_WRITE, _IOLBF, 0, 0, stdout_buf, sizeof(stdout_buf), 0, 0, 0, { 0 }, 0 };
+static FILE  stderr_file = { 2, F_WRITE, _IONBF, 0, 0, NULL, 0, 0, 0, 0, { 0 }, 0 };
 FILE        *stdin  = &stdin_file;
 FILE        *stdout = &stdout_file;
 FILE        *stderr = &stderr_file;
@@ -152,10 +153,8 @@ static size_t put_bytes(FILE *f, const char *p, size_t n)
 /* The next byte, or EOF; the buffer filled as needed. */
 static int get_byte(FILE *f)
 {
-    if (f->ungot >= 0) {
-        const int c = f->ungot;
-        f->ungot    = -1;
-        return c;
+    if (f->nungot > 0) {
+        return f->ungot[--f->nungot];
     }
     if (!(f->flags & F_READ)) {
         f->err = 1;
@@ -215,7 +214,7 @@ static FILE *new_file(int fd, int flags)
     f->fd       = fd;
     f->flags    = flags;
     f->buf_mode = _IOFBF;
-    f->ungot    = -1;
+    f->nungot   = 0;
     f->cap      = BUFSIZ;
     f->buf      = malloc(f->cap);
     f->own_buf  = 1;
@@ -282,7 +281,7 @@ FILE *fmemopen(void *buf, size_t size, const char *mode)
     }
     f->fd       = -1;
     f->flags    = flags;
-    f->ungot    = -1;
+    f->nungot   = 0;
     f->mem      = buf;
     f->mem_size = size;
     f->mem_len  = mode[0] == 'r' ? size : 0;
@@ -340,7 +339,7 @@ FILE *freopen(const char *path, const char *mode, FILE *f)
     f->flags = flags;
     f->eof = f->err = 0;
     f->rpos = f->rlen = f->wlen = 0;
-    f->ungot                    = -1;
+    f->nungot                   = 0;
     return f;
 }
 
@@ -416,16 +415,16 @@ int fseek(FILE *f, long offset, int whence)
             return -1;
         }
         f->mem_pos = (size_t)(base + offset);
-        f->ungot   = -1;
+        f->nungot  = 0;
         f->eof     = 0;
         return 0;
     }
     if (whence == SEEK_CUR) {
-        offset -= (long)(f->rlen - f->rpos) + (f->ungot >= 0 ? 1 : 0);
+        offset -= (long)(f->rlen - f->rpos) + f->nungot;
     }
     flush_writes(f);
     f->rpos = f->rlen = 0;
-    f->ungot          = -1;
+    f->nungot         = 0;
     const long r      = lseek(f->fd, offset, whence);
     if (r < 0) {
         errno = (int)-r;
@@ -438,14 +437,14 @@ int fseek(FILE *f, long offset, int whence)
 long ftell(FILE *f)
 {
     if (f->fd < 0) {
-        return (long)f->mem_pos - (f->ungot >= 0 ? 1 : 0);
+        return (long)f->mem_pos - f->nungot;
     }
     const long r = lseek(f->fd, 0, SEEK_CUR);
     if (r < 0) {
         errno = (int)-r;
         return -1;
     }
-    return r - (long)(f->rlen - f->rpos) + (long)f->wlen - (f->ungot >= 0 ? 1 : 0);
+    return r - (long)(f->rlen - f->rpos) + (long)f->wlen - f->nungot;
 }
 
 void rewind(FILE *f)
@@ -500,10 +499,10 @@ int getchar(void) { return get_byte(stdin); }
 
 int ungetc(int c, FILE *f)
 {
-    if (c == EOF || f->ungot >= 0) {
+    if (c == EOF || f->nungot == 4) {
         return EOF;
     }
-    f->ungot = (unsigned char)c;
+    f->ungot[f->nungot++] = (unsigned char)c;
     f->eof   = 0;
     return (unsigned char)c;
 }
@@ -594,9 +593,8 @@ size_t fread(void *p, size_t size, size_t n, FILE *f)
     char        *out   = p;
     const size_t total = size * n;
     size_t       got   = 0;
-    if (f->ungot >= 0 && got < total) {
-        out[got++] = (char)f->ungot;
-        f->ungot   = -1;
+    while (f->nungot > 0 && got < total) {
+        out[got++] = (char)f->ungot[--f->nungot];
     }
     while (got < total) {
         if (f->rpos < f->rlen) {
@@ -609,7 +607,7 @@ size_t fread(void *p, size_t size, size_t n, FILE *f)
             got += k;
             continue;
         }
-        if (f->fd >= 0 && total - got >= f->cap && f->ungot < 0) {
+        if (f->fd >= 0 && total - got >= f->cap && f->nungot == 0) {
             /* big reads straight in */
             if (f->fd == 0) {
                 __flush_stdout();
@@ -1334,6 +1332,81 @@ static void store_int(void *p, int len, unsigned long v)
     }
 }
 
+/* How far s[0..n) is a floating number, as strtod reads one: 0 if it cannot
+ * begin one, 1 if it begins one that is not finished, 2 if it is one. scanf
+ * takes characters while they can still make a number, as C says it must,
+ * so what follows is never more than one character to give back: "1e+" is
+ * a matching failure, as C's "100ergs" example says, not 1 and "e+". */
+static int float_prefix(const char *s, int n)
+{
+    int i = 0;
+    if (s[0] == '+' || s[0] == '-') {
+        i++;
+    }
+    if (i == n) {
+        return 1;
+    }
+    const char first = (char)(s[i] | 32);
+    if (first == 'i' || first == 'n') {
+        const char *word = first == 'i' ? "infinity" : "nan";
+        int         k    = 0;
+        while (i < n && word[k] != 0 && (s[i] | 32) == word[k]) {
+            i++;
+            k++;
+        }
+        if (first == 'n' && word[k] == 0 && i < n) {
+            /* nan(letters, digits and _) */
+            if (s[i] != '(') {
+                return 0;
+            }
+            for (i++; i < n && (isalnum((unsigned char)s[i]) || s[i] == '_'); i++) {
+            }
+            if (i == n) {
+                return 1;
+            }
+            return s[i] == ')' && i + 1 == n ? 2 : 0;
+        }
+        if (i < n) {
+            return 0;
+        }
+        return k == 3 || k == 8 ? 2 : 1;
+    }
+    int hex = 0;
+    if (s[i] == '0' && i + 1 < n && (s[i + 1] | 32) == 'x') {
+        hex = 1;
+        i += 2;
+    }
+    int digits = 0, dot = 0;
+    for (; i < n; i++) {
+        const unsigned char ch = (unsigned char)s[i];
+        if (hex ? isxdigit(ch) : isdigit(ch)) {
+            digits++;
+        } else if (ch == '.' && !dot) {
+            dot = 1;
+        } else {
+            break;
+        }
+    }
+    if (i == n) {
+        return digits > 0 ? 2 : 1;
+    }
+    if (digits == 0 || (s[i] | 32) != (hex ? 'p' : 'e')) {
+        return 0;
+    }
+    i++;
+    if (i < n && (s[i] == '+' || s[i] == '-')) {
+        i++;
+    }
+    int exp_digits = 0;
+    for (; i < n && isdigit((unsigned char)s[i]); i++) {
+        exp_digits++;
+    }
+    if (i < n) {
+        return 0;
+    }
+    return exp_digits > 0 ? 2 : 1;
+}
+
 static int __vscan(__src *r, const char *f, va_list ap)
 {
     int assigned = 0, any_input = 0;
@@ -1451,23 +1524,21 @@ static int __vscan(__src *r, const char *f, va_list ap)
         case 'f': case 'e': case 'g': case 'a': case 'E': case 'G': case 'F': case 'A': {
             char buf[512];
             int  n = 0, c = src_get(r);
-            /* what can be part of a number: strtod finds where it ends */
-            while (c != EOF && n < width && n < 510 &&
-                   (isalnum(c) || c == '.' || ((c == '+' || c == '-') && (n == 0 || (buf[n - 1] | 32) == 'e' || (buf[n - 1] | 32) == 'p')))) {
-                buf[n++] = (char)c;
-                c        = src_get(r);
+            /* as long as the characters can still make a number */
+            while (c != EOF && n < width && n < 510) {
+                buf[n] = (char)c;
+                if (float_prefix(buf, n + 1) == 0) {
+                    break;
+                }
+                n++;
+                c = src_get(r);
             }
-            buf[n]    = 0;
-            char *end;
-            const double d = strtod(buf, &end);
-            /* what strtod did not take goes back */
+            buf[n] = 0;
             src_unget(r, c);
-            for (int i = n - 1; i >= (int)(end - buf); i--) {
-                src_unget(r, (unsigned char)buf[i]);
+            if (n == 0 || float_prefix(buf, n) != 2) {
+                return n == 0 && c == EOF && !any_input ? EOF : assigned;
             }
-            if (end == buf) {
-                return any_input || c != EOF ? assigned : EOF;
-            }
+            const double d = strtod(buf, NULL);
             any_input = 1;
             if (!suppress) {
                 if (len == 3 || len == 4) {

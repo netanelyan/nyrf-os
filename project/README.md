@@ -658,8 +658,8 @@ variadic functions, C11's newer parts, everyday idioms (a hash map, a
 tree, `container_of`, tables of functions), a program of two files, and
 `tools.c`, which runs cc, `as`, `make` and `c` as a person would and checks
 their statuses and the files they write. `run.c` - a `#!/bin/cc -run`
-script - compiles and runs them all on nyrf: **15 of 15 passed, 733
-checks, in 1.4 s**. gcc's builds of the same tests pass the same checks on
+script - compiles and runs them all on nyrf: **15 of 15 passed, 749
+checks, in under a second**. gcc's builds of the same tests pass the same checks on
 Linux, and their output is byte for byte cc's. Every program in `/usr/src`
 that `/bin` has was built by cc on nyrf in the same session - cc, `c`,
 `make` and `as` among them - and the ones that run without a person ran as

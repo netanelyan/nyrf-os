@@ -82,6 +82,19 @@ int main(void)
     int consumed;
     CHECK_INT(sscanf("42abc", "%d%n", &a, &consumed), 1);
     CHECK_INT(consumed, 2);
+    /* a number is read as far as it can still be one, and a prefix that is
+     * not one is a matching failure: C's own "100ergs" */
+    CHECK_INT(sscanf("100ergs", "%lf%15s", &d, word), 0);
+    CHECK_INT(sscanf("1e+5x", "%lf%15s", &d, word), 2);
+    CHECK(d == 1e5);
+    CHECK_STR(word, "x");
+    CHECK_INT(sscanf("0x1.8p1q", "%lf%15s", &d, word), 2);
+    CHECK(d == 3.0);
+    CHECK_INT(sscanf("3.14.15", "%lf%15s", &d, word), 2);
+    CHECK_STR(word, ".15");
+    CHECK_INT(sscanf("infinity!", "%lf%15s", &d, word), 2);
+    CHECK(d > 1e308);
+    CHECK_INT(sscanf("infix", "%lf", &d), 0);
 
     /* files */
     const char *path = "/tmp/cc-stdio-test.txt";
@@ -112,6 +125,12 @@ int main(void)
     CHECK_INT(fgetc(fp), 'l');
     CHECK_INT(ungetc('L', fp), 'L');
     CHECK_INT(fgetc(fp), 'L');
+    CHECK_INT(ftell(fp), 1);
+    /* more than C promises: the last given back comes first */
+    CHECK_INT(ungetc('b', fp), 'b');
+    CHECK_INT(ungetc('a', fp), 'a');
+    CHECK_INT(fgetc(fp), 'a');
+    CHECK_INT(fgetc(fp), 'b');
     CHECK_INT(ftell(fp), 1);
     CHECK_INT(fseek(fp, 5, SEEK_SET), 0);
     CHECK(fgets(line, sizeof line, fp) != NULL);
