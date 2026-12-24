@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <math.h>
 
 #define O_READ   0
 #define O_WRITE  1 /* created, emptied */

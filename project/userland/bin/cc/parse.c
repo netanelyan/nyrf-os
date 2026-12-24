@@ -1299,6 +1299,7 @@ static long const_expr(Token **rest, Token *t)
  * where the statement began, so the ones it opened are closed first. */
 static Token *resync(Token *start, Token *err)
 {
+    char   open[64]; /* what is open, innermost last: a } closes back to its { */
     int    sp = 0;
     Token *t  = start;
     if (err == NULL) {
@@ -1307,6 +1308,9 @@ static Token *resync(Token *start, Token *err)
     /* the depth at the error, from the start */
     for (; t != err && t->kind != TK_EOF; t = t->next) {
         if (equal(t, "(") || equal(t, "[") || equal(t, "{")) {
+            if (sp < 64) {
+                open[sp] = t->loc[0];
+            }
             sp++;
         } else if ((equal(t, ")") || equal(t, "]") || equal(t, "}")) && sp > 0) {
             sp--;
@@ -1318,6 +1322,9 @@ static Token *resync(Token *start, Token *err)
     }
     for (; t->kind != TK_EOF; t = t->next) {
         if (equal(t, "(") || equal(t, "[") || equal(t, "{")) {
+            if (sp < 64) {
+                open[sp] = t->loc[0];
+            }
             sp++;
             continue;
         }
@@ -1328,6 +1335,10 @@ static Token *resync(Token *start, Token *err)
             continue;
         }
         if (equal(t, "}")) {
+            /* ( and [ the error left open are given up on */
+            while (sp > 0 && sp <= 64 && open[sp - 1] != '{') {
+                sp--;
+            }
             if (sp == 0) {
                 return t; /* the block's own */
             }

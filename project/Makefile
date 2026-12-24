@@ -246,7 +246,7 @@ USER_PROGS   := $(basename $(notdir $(wildcard userland/bin/*.c)))
 USER_BINS    := $(USER_PROGS:%=$(BUILD)/userroot/bin/%)
 # The programs cc can compile on nyrf itself, their source in /usr/src -
 # cc's own among them, with its parts in /usr/src/cc.
-CC_SOURCES   := hello primes guess words dirtree snake sysinfo sysbench fault fstest cc c make as
+CC_SOURCES   := hello primes guess words dirtree snake sysinfo sysbench fault fstest calc mandel cc c make as
 CC_SRC_FILES := $(CC_SOURCES:%=$(BUILD)/userroot/usr/src/%.c) \
                 $(patsubst userland/bin/cc/%,$(BUILD)/userroot/usr/src/cc/%,$(wildcard userland/bin/cc/*))
 
@@ -261,6 +261,10 @@ $(BUILD)/userroot/usr/src/cc/%: userland/bin/cc/%
 $(BUILD)/user/%.o: userland/%.c userland/include/nyrf.h
 	@mkdir -p $(dir $@)
 	$(KERNEL_CC) $(USER_CFLAGS) -MMD -MP -c $< -o $@
+
+# What each program's source includes, as -MMD wrote it down: c and as are
+# built of cc's parts, and must be built again when one of those changes.
+-include $(USER_PROGS:%=$(BUILD)/user/bin/%.d) $(BUILD)/user/lib/libc.d $(BUILD)/user/lib/math.d
 
 $(BUILD)/userroot/bin/%: $(BUILD)/user/bin/%.o $(USER_LIB_OBJ) userland/user.ld
 	@mkdir -p $(dir $@)

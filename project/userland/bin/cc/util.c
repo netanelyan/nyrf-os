@@ -212,13 +212,17 @@ static Token   *error_token;  /* the last error's place, for the skip after it *
 static int      max_errors = 20;
 static Buf     *diag_capture; /* the messages kept here instead of printed (the REPL's trial parses) */
 
+/* Where the messages go: stderr, or the file -fdiagnostics-file names - for
+ * a program such as an editor, which on nyrf has no pipe to read them from. */
+static int diag_fd = 2;
+
 static void diag_write(const char *s, int n)
 {
     if (diag_capture != NULL) {
         buf_add(diag_capture, s, n);
         return;
     }
-    write(2, s, (size_t)n);
+    write(diag_fd, s, (size_t)n);
 }
 
 /* Where t came from in what the program wrote: a macro's token is placed

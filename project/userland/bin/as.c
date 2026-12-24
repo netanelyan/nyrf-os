@@ -85,6 +85,7 @@ static const char *src_name;
 static char       *src_text;
 static int         line_no;
 static char       *line_start; /* the current line, for the caret */
+static const char *line_copy;  /* the same, as it is being read: where the scanner's pointers point */
 static int         as_errors;
 
 static void as_error(const char *at, const char *fmt, ...)
@@ -94,7 +95,9 @@ static void as_error(const char *at, const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
-    const int col = at != NULL && at >= line_start ? (int)(at - line_start) + 1 : 1;
+    const int col = at != NULL && line_copy != NULL && at >= line_copy && at <= line_copy + strlen(line_copy)
+                        ? (int)(at - line_copy) + 1
+                        : 1;
     printf("%s%s:%d:%d:%s %serror:%s %s\n", colour ? "\x1b[1m" : "", src_name, line_no, col, colour ? "\x1b[0m" : "",
            colour ? "\x1b[1;31m" : "", colour ? "\x1b[0m" : "", msg);
     const char *e = line_start;
@@ -1525,6 +1528,7 @@ static void assemble_pass(void)
         line_no++;
         line_start = s;
         char *line = xstrndup(s, (int)(e - s));
+        line_copy  = line;
         /* the comment off: a ; outside quotes */
         char q = 0;
         for (char *c = line; *c; c++) {

@@ -7,6 +7,7 @@
  *   cc -E file.c                        the preprocessed tokens, to see what came of the macros
  *
  *   -Wall -w -Werror -Dname[=value] -Uname -Idir -v; -O, -g, -std= and -l are taken and ignored
+ *   -fdiagnostics-file=path    the messages into a file instead (nyrf has no pipes to read them through)
  *
  * The C is C11 without its optional parts - no complex numbers, atomics or
  * threads - and without variable-length arrays: every integer type,
@@ -190,7 +191,7 @@ static void usage(void)
            "       cc -run file.c [args...]   compile and run it\n"
            "       cc -fsyntax-only file.c    the messages only\n"
            "       cc -E file.c               the preprocessed text\n"
-           "options: -Wall -w -Werror -Dname[=value] -Uname -Idir -v\n");
+           "options: -Wall -w -Werror -Dname[=value] -Uname -Idir -v -fdiagnostics-file=path\n");
 }
 
 #endif
@@ -308,6 +309,13 @@ int main(int argc, char **argv)
             }
         } else if (strcmp(a, "-nostdlib") == 0) {
             nostdlib = 1;
+        } else if (strncmp(a, "-fdiagnostics-file=", 19) == 0) {
+            diag_fd = open(a + 19, O_WRITE);
+            if (diag_fd < 0) {
+                printf("cc: %s cannot be written\n", a + 19);
+                return 2;
+            }
+            colour_mode = 0;
         } else if (strncmp(a, "-fdiagnostics-color", 19) == 0) {
             colour_mode = strstr(a, "never") != NULL ? 0 : 1;
         } else if (strcmp(a, "-fno-color-diagnostics") == 0) {

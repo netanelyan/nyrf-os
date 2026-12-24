@@ -1867,7 +1867,9 @@ int main(int argc, char **argv)
                 printf("make: %s: no such directory\n", argv[i]);
                 return 2;
             }
-            printf("make: Entering directory '%s'\n", argv[i]);
+            if (!silent) {
+                printf("make: Entering directory '%s'\n", argv[i]);
+            }
         } else if (strcmp(a, "-n") == 0 || strcmp(a, "--dry-run") == 0) {
             dry_run = 1;
         } else if (strcmp(a, "-s") == 0 || strcmp(a, "--silent") == 0) {
