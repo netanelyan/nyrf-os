@@ -1542,16 +1542,24 @@ static void title_screen(void)
         title_save = game_has_save(&title_save_day);
     }
     const int has_save = title_save, has_save_day = title_save_day;
-    /* from the bottom up, as the page aligned it */
-    const int lsc = js(clampd(V.W * 0.14, 72, 160));
-    const int logo_line = (int)(lsc * 15 * 1350 / 750.0 * 0.82);
+    /* From the bottom up, as the page aligned it. The page scrolled when a
+     * short window could not hold it all; here the logo, sized by the
+     * width, comes down a step at a time until the block fits. */
     char      lede[MAX_LINES][160];
     const int lede_n = wrap(TINY, ts(19), "Gather by day, keep your fire burning, and hold out against the predators that come each night. Every night brings more of them.", 42 * 10, lede);
-    const int nb = has_save ? 3 : 2;
-    const int h  = 20 + 10 + logo_line * 2 + 18 + lede_n * 28 + 22 + nb * 48 + (nb - 1) * 10 + 6 + 14 + 22;
-    int       y  = V.H - pb - h;
-    if (y < 32) {
-        y = 32;
+    const int nb  = has_save ? 3 : 2;
+    int       lsc = js(clampd(V.W * 0.14, 72, 160)), logo_line, h;
+    for (;;) {
+        logo_line = (int)(lsc * 15 * 1350 / 750.0 * 0.82);
+        h         = 20 + 10 + logo_line * 2 + 18 + lede_n * 28 + 22 + nb * 48 + (nb - 1) * 10 + 6 + 14 + 22;
+        if (h <= V.H - pb - 24 || lsc <= 2) {
+            break;
+        }
+        lsc--;
+    }
+    int y = V.H - pb - h;
+    if (y < 24) {
+        y = 24;
     }
     text_sp(TINY, ts(13), px, y + 14, "HUNT \xc2\xb7 CAMP \xc2\xb7 BUILD \xc2\xb7 SURVIVE THE NIGHT", C_LICHEN, 2);
     y += 20 + 10;
