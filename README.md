@@ -6,6 +6,10 @@ project, Magshimim.
 
 ![The desktop](project/desktop.png)
 
+The core is the project: bootloader, memory, interrupts, scheduler, terminal
+and shell. The desktop, browser, networking and compiler on top are extras,
+built with AI agents for fun.
+
 The goal is to implement, from the ground up, the layers every modern operating
 system rests on: from power-on (UEFI), through the kernel, memory management
 and scheduling, down to input and output drivers — and to see how far overhead
